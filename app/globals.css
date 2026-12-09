@@ -1,26 +1,76 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --surface-canvas: #f7f9fc;
+  --surface-card: #ffffff;
+  --surface-muted: #eef2f8;
+  --border-hairline: #e2e8f0;
+  --ink-primary: #0f172a;
+  --ink-secondary: #475569;
+  --ink-muted: #64748b;
+
+  /* Official Samik Shopping Brand Palette */
+  --brand-primary: #0049c9;
+  --brand-primary-dark: #00389e;
+  --brand-primary-deep: #00266b;
+  --brand-primary-soft: #e8f0fe;
+  --brand-accent: #ffea05;
+  --brand-accent-dark: #f0d400;
+  --brand-accent-ink: #8a6400;
+  --brand-accent-soft: #fefce8;
+
+  /* Legacy alias mapped cleanly to brand primary/accent */
+  --brand-crimson: var(--brand-primary);
+  --brand-crimson-dark: var(--brand-primary-dark);
+  --brand-crimson-soft: var(--brand-primary-soft);
+
+  --trust-emerald: #0f766e;
+  --trust-emerald-soft: #effaf8;
+  --warn-amber: #b45309;
+  --warn-amber-soft: #fef8ec;
 }
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --color-canvas: var(--surface-canvas);
+  --color-surface: var(--surface-card);
+  --color-muted-surface: var(--surface-muted);
+  --color-hairline: var(--border-hairline);
+  --color-ink: var(--ink-primary);
+  --color-ink-secondary: var(--ink-secondary);
+  --color-ink-muted: var(--ink-muted);
+  --color-brand: var(--brand-primary);
+  --color-brand-dark: var(--brand-primary-dark);
+  --color-brand-soft: var(--brand-primary-soft);
+  --color-accent: var(--brand-accent);
+  --color-accent-dark: var(--brand-accent-dark);
+  --color-accent-soft: var(--brand-accent-soft);
+  --color-trust: var(--trust-emerald);
+  --color-trust-soft: var(--trust-emerald-soft);
+  --font-sans: var(--font-jakarta);
+  --font-mono: var(--font-mono-code);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+html {
+  scroll-behavior: smooth;
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  background-color: var(--surface-canvas);
+  color: var(--ink-primary);
+  font-family: var(--font-jakarta), system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
