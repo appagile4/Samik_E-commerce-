@@ -1,0 +1,27 @@
+export const API_TAGS = [
+  'Auth',
+  'Profile',
+  'Addresses',
+  'Categories',
+  'Brands',
+  'Products',
+  'Banners',
+  'Stores',
+  'Reviews',
+  'Questions',
+  'Cart',
+  'Wishlist',
+  'Settings',
+  'Checkout',
+  'Gateways',
+  'Orders',
+  'Payments',
+  'ReturnPolicies',
+  'Returns',
+  'Notifications',
+  'Support',
+  'Policies',
+  'Consents',
+] as const;
+
+export type ApiTag = (typeof API_TAGS)[number];
