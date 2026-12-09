@@ -1,0 +1,27 @@
+# Dependencies & build
+node_modules/
+dist/
+coverage/
+.tsbuildinfo
+
+# Environment & secret credential files
+.env
+.env.backup
+.env.local
+.env.*.local
+secrets/
+*.p8
+firebase-service-account*.json
+
+# Logs
+logs/
+*.log
+
+# OS & IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Prisma generated artifacts if outside node_modules
+prisma/*.db

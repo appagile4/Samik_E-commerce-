@@ -1,0 +1,305 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: shopixo-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-shopixo_pg}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-example_pg_password_change_me}
+      POSTGRES_DB: ${POSTGRES_DB:-shopixo_finance}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - shopixo-internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-shopixo_pg} -d ${POSTGRES_DB:-shopixo_finance}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  mongodb:
+    image: mongo:7
+    container_name: shopixo-mongodb
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_USER:-shopixo_mongo}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASSWORD:-example_mongo_password_change_me}
+      MONGO_INITDB_DATABASE: ${MONGO_DB:-shopixo_marketplace}
+    volumes:
+      - mongo_data:/data/db
+    networks:
+      - shopixo-internal
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: shopixo-redis
+    restart: unless-stopped
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:-example_redis_password_change_me}", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    networks:
+      - shopixo-internal
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-example_redis_password_change_me}", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    container_name: shopixo-rabbitmq
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-shopixo_mq}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASS:-example_rabbit_password_change_me}
+      RABBITMQ_DEFAULT_VHOST: ${RABBITMQ_VHOST:-shopixo}
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    networks:
+      - shopixo-internal
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "ping"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  api-gateway:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/Dockerfile.service
+      args:
+        SERVICE_NAME: api-gateway
+        SERVICE_PORT: 3000
+    env_file: .env
+    environment:
+      IDENTITY_SERVICE_URL: http://identity-service:3001
+      USER_SERVICE_URL: http://user-service:3002
+      SELLER_SERVICE_URL: http://seller-service:3003
+      CATALOG_SERVICE_URL: http://catalog-service:3004
+      COMMERCE_SERVICE_URL: http://commerce-service:3005
+      ORDER_SERVICE_URL: http://order-service:3006
+      INVENTORY_SERVICE_URL: http://inventory-service:3007
+      FINANCE_SERVICE_URL: http://finance-service:3008
+      LOGISTICS_SERVICE_URL: http://logistics-service:3009
+      ENGAGEMENT_SERVICE_URL: http://engagement-service:3010
+      REDIS_HOST: redis
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - shopixo-internal
+    restart: unless-stopped
+
+  identity-service:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/Dockerfile.service
+      args:
+        SERVICE_NAME: identity-service
+        SERVICE_PORT: 3001
+    env_file: .env
+    environment:
+      MONGODB_URI: mongodb://${MONGO_USER:-shopixo_mongo}:${MONGO_PASSWORD:-example_mongo_password_change_me}@mongodb:27017/${MONGO_DB:-shopixo_marketplace}?authSource=admin
+      REDIS_HOST: redis
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-shopixo_mq}:${RABBITMQ_PASS:-example_rabbit_password_change_me}@rabbitmq:5672/${RABBITMQ_VHOST:-shopixo}
+    depends_on:
+      mongodb: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+    networks: [shopixo-internal]
+    restart: unless-stopped
+
+  user-service:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/Dockerfile.service
+      args:
+        SERVICE_NAME: user-service
+        SERVICE_PORT: 3002
+    env_file: .env
+    environment:
+      MONGODB_URI: mongodb://${MONGO_USER:-shopixo_mongo}:${MONGO_PASSWORD:-example_mongo_password_change_me}@mongodb:27017/${MONGO_DB:-shopixo_marketplace}?authSource=admin
+    depends_on:
+      mongodb: { condition: service_healthy }
+    networks: [shopixo-internal]
+    restart: unless-stopped
+
+  seller-service:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/Dockerfile.service
+      args:
+        SERVICE_NAME: seller-service
+        SERVICE_PORT: 3003
+    env_file: .env
+    environment:
+      MONGODB_URI: mongodb://${MONGO_USER:-shopixo_mongo}:${MONGO_PASSWORD:-example_mongo_password_change_me}@mongodb:27017/${MONGO_DB:-shopixo_marketplace}?authSource=admin
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-shopixo_mq}:${RABBITMQ_PASS:-example_rabbit_password_change_me}@rabbitmq:5672/${RABBITMQ_VHOST:-shopixo}
+    depends_on:
+      mongodb: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+    networks: [shopixo-internal]
+    restart: unless-stopped
+
+  catalog-service:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/Dockerfile.service
+      args:
+        SERVICE_NAME: catalog-service
+        SERVICE_PORT: 3004
+    env_file: .env
+    environment:
+      MONGODB_URI: mongodb://${MONGO_USER:-shopixo_mongo}:${MONGO_PASSWORD:-example_mongo_password_change_me}@mongodb:27017/${MONGO_DB:-shopixo_marketplace}?authSource=admin
+      REDIS_HOST: redis
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-shopixo_mq}:${RABBITMQ_PASS:-example_rabbit_password_change_me}@rabbitmq:5672/${RABBITMQ_VHOST:-shopixo}
+    depends_on:
+      mongodb: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+    networks: [shopixo-internal]
+    restart: unless-stopped
+
+  commerce-service:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/Dockerfile.service
+      args:
+        SERVICE_NAME: commerce-service
+        SERVICE_PORT: 3005
+    env_file: .env
+    environment:
+      MONGODB_URI: mongodb://${MONGO_USER:-shopixo_mongo}:${MONGO_PASSWORD:-example_mongo_password_change_me}@mongodb:27017/${MONGO_DB:-shopixo_marketplace}?authSource=admin
+    depends_on:
+      mongodb: { condition: service_healthy }
+    networks: [shopixo-internal]
+    restart: unless-stopped
+
+  order-service:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/Dockerfile.service
+      args:
+        SERVICE_NAME: order-service
+        SERVICE_PORT: 3006
+    env_file: .env
+    environment:
+      POSTGRESQL_DATABASE_URL: postgresql://${POSTGRES_USER:-shopixo_pg}:${POSTGRES_PASSWORD:-example_pg_password_change_me}@postgres:5432/${POSTGRES_DB:-shopixo_finance}?schema=public
+      COMMERCE_SERVICE_URL: http://commerce-service:3005
+      INVENTORY_SERVICE_URL: http://inventory-service:3007
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-shopixo_mq}:${RABBITMQ_PASS:-example_rabbit_password_change_me}@rabbitmq:5672/${RABBITMQ_VHOST:-shopixo}
+    depends_on:
+      postgres: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+    networks: [shopixo-internal]
+    restart: unless-stopped
+
+  inventory-service:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/Dockerfile.service
+      args:
+        SERVICE_NAME: inventory-service
+        SERVICE_PORT: 3007
+    env_file: .env
+    environment:
+      POSTGRESQL_DATABASE_URL: postgresql://${POSTGRES_USER:-shopixo_pg}:${POSTGRES_PASSWORD:-example_pg_password_change_me}@postgres:5432/${POSTGRES_DB:-shopixo_finance}?schema=public
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-shopixo_mq}:${RABBITMQ_PASS:-example_rabbit_password_change_me}@rabbitmq:5672/${RABBITMQ_VHOST:-shopixo}
+    depends_on:
+      postgres: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+    networks: [shopixo-internal]
+    restart: unless-stopped
+
+  finance-service:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/Dockerfile.service
+      args:
+        SERVICE_NAME: finance-service
+        SERVICE_PORT: 3008
+    env_file: .env
+    environment:
+      POSTGRESQL_DATABASE_URL: postgresql://${POSTGRES_USER:-shopixo_pg}:${POSTGRES_PASSWORD:-example_pg_password_change_me}@postgres:5432/${POSTGRES_DB:-shopixo_finance}?schema=public
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-shopixo_mq}:${RABBITMQ_PASS:-example_rabbit_password_change_me}@rabbitmq:5672/${RABBITMQ_VHOST:-shopixo}
+    depends_on:
+      postgres: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+    networks: [shopixo-internal]
+    restart: unless-stopped
+
+  logistics-service:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/Dockerfile.service
+      args:
+        SERVICE_NAME: logistics-service
+        SERVICE_PORT: 3009
+    env_file: .env
+    environment:
+      MONGODB_URI: mongodb://${MONGO_USER:-shopixo_mongo}:${MONGO_PASSWORD:-example_mongo_password_change_me}@mongodb:27017/${MONGO_DB:-shopixo_marketplace}?authSource=admin
+      REDIS_HOST: redis
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-shopixo_mq}:${RABBITMQ_PASS:-example_rabbit_password_change_me}@rabbitmq:5672/${RABBITMQ_VHOST:-shopixo}
+    depends_on:
+      mongodb: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+    networks: [shopixo-internal]
+    restart: unless-stopped
+
+  engagement-service:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/Dockerfile.service
+      args:
+        SERVICE_NAME: engagement-service
+        SERVICE_PORT: 3010
+    env_file: .env
+    environment:
+      MONGODB_URI: mongodb://${MONGO_USER:-shopixo_mongo}:${MONGO_PASSWORD:-example_mongo_password_change_me}@mongodb:27017/${MONGO_DB:-shopixo_marketplace}?authSource=admin
+      POSTGRESQL_DATABASE_URL: postgresql://${POSTGRES_USER:-shopixo_pg}:${POSTGRES_PASSWORD:-example_pg_password_change_me}@postgres:5432/${POSTGRES_DB:-shopixo_finance}?schema=public
+      RABBITMQ_URL: amqp://${RABBITMQ_USER:-shopixo_mq}:${RABBITMQ_PASS:-example_rabbit_password_change_me}@rabbitmq:5672/${RABBITMQ_VHOST:-shopixo}
+    depends_on:
+      mongodb: { condition: service_healthy }
+      postgres: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+    networks: [shopixo-internal]
+    restart: unless-stopped
+
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: shopixo-nginx
+    ports:
+      - "80:80"
+    volumes:
+      - ./infrastructure/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - api-gateway
+      - engagement-service
+    networks:
+      - shopixo-internal
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: shopixo-prometheus
+    volumes:
+      - ./infrastructure/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    networks:
+      - shopixo-internal
+    restart: unless-stopped
+
+networks:
+  shopixo-internal:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  mongo_data:
+  redis_data:
+  rabbitmq_data:

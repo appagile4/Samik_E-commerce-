@@ -1,0 +1,24 @@
+name: Shopixo Backend CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci
+      - run: npx prisma validate --schema=libs/postgresql/prisma/schema.prisma
+      - run: npx prisma generate --schema=libs/postgresql/prisma/schema.prisma
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm run build:all
+      - run: npm test

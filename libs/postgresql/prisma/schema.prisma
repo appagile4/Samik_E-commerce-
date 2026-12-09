@@ -1,0 +1,1393 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("POSTGRESQL_DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+// ============================================================================
+// ENUMS (Financial, Orders, Inventory, Payments, Wallets, Delivery Finance)
+// ============================================================================
+
+enum PaymentMethodType {
+  ESEWA
+  KHALTI
+  FONEPAY
+  RAZORPAY
+  CASHFREE
+  PAYU
+  UPI
+  CREDIT_CARD
+  DEBIT_CARD
+  NET_BANKING
+  WALLET
+  GIFT_CARD
+  COD
+}
+
+enum PaymentStatusType {
+  CREATED
+  PENDING
+  INITIATED
+  PROCESSING
+  AUTHORIZED
+  PAID
+  FAILED
+  EXPIRED
+  CANCELLED
+  REFUND_PENDING
+  PARTIALLY_REFUNDED
+  REFUNDED
+}
+
+enum OrderStatusType {
+  PENDING_PAYMENT
+  CONFIRMED
+  PARTIALLY_FULFILLED
+  COMPLETED
+  CANCELLED
+  REFUNDED
+}
+
+enum SuborderStatusType {
+  PENDING_PAYMENT
+  PLACED
+  ACCEPTED
+  PROCESSING
+  READY_FOR_PICKUP
+  DISPATCHED
+  DELIVERED
+  CANCELLED
+  RETURN_REQUESTED
+  RETURNED
+  REFUNDED
+}
+
+enum ReservationStatusType {
+  RESERVED
+  COMMITTED
+  RELEASED
+  EXPIRED
+}
+
+enum LedgerDirection {
+  CREDIT
+  DEBIT
+}
+
+enum WithdrawalStatusType {
+  REQUESTED
+  UNDER_REVIEW
+  APPROVED
+  PROCESSING
+  PAID
+  REJECTED
+  FAILED
+}
+
+enum PayoutCycleType {
+  DAILY
+  WEEKLY
+  BIWEEKLY
+  MONTHLY
+  CUSTOM
+}
+
+enum ReturnStatusType {
+  REQUESTED
+  ELIGIBILITY_CHECK
+  PENDING_SELLER_REVIEW
+  PENDING_ADMIN_REVIEW
+  UNDER_REVIEW
+  APPROVED
+  REJECTED
+  PICKUP_PENDING
+  PICKUP_ASSIGNED
+  PICKUP_SCHEDULED
+  PICKED_UP
+  IN_TRANSIT
+  RECEIVED_AT_WAREHOUSE
+  INSPECTION_PENDING
+  INSPECTED
+  RESOLUTION_PENDING
+  COMPLETED
+  DISPUTED
+  CANCELLED
+  REFUNDED
+}
+
+enum CompensationModelType {
+  PER_DELIVERY
+  DISTANCE_BASED
+  BASE_PLUS_DISTANCE
+  FIXED_DAILY
+  FIXED_WEEKLY
+  FIXED_MONTHLY
+  HYBRID
+}
+
+enum PolicyDocumentType {
+  CUSTOMER_TERMS
+  SELLER_AGREEMENT
+  DELIVERY_PARTNER_AGREEMENT
+  DELIVERY_EARNINGS_POLICY
+  DELIVERY_INCENTIVE_POLICY
+  DELIVERY_COD_POLICY
+  RETURNS_REFUNDS_POLICY
+  REPLACEMENT_EXCHANGE_POLICY
+  PAYMENT_POLICY
+  ADVERTISEMENT_TERMS
+  ADVERTISEMENT_BILLING_POLICY
+  PRIVACY_POLICY
+  CANCELLATION_POLICY
+  PROHIBITED_PRODUCTS_POLICY
+  DISPUTE_RESOLUTION_POLICY
+}
+
+// ============================================================================
+// ORDERS & SUBORDERS (Multi-vendor Checkout + Financial Snapshots)
+// ============================================================================
+
+model Order {
+  id                   String            @id @default(uuid()) @db.Uuid
+  orderNumber          String            @unique @db.VarChar(40)
+  customerId           String            @db.VarChar(64)
+  currency             String            @default("NPR") @db.VarChar(8)
+  paymentMethod        PaymentMethodType
+  paymentStatus        PaymentStatusType @default(PENDING)
+  status               OrderStatusType   @default(PENDING_PAYMENT)
+  productSubtotal      Decimal           @db.Decimal(14, 2)
+  productDiscount      Decimal           @default(0) @db.Decimal(14, 2)
+  vendorDiscount       Decimal           @default(0) @db.Decimal(14, 2)
+  platformDiscount     Decimal           @default(0) @db.Decimal(14, 2)
+  couponDiscount       Decimal           @default(0) @db.Decimal(14, 2)
+  couponCode           String?           @db.VarChar(64)
+  discountFundingType  String?           @db.VarChar(32)
+  shippingFee          Decimal           @default(0) @db.Decimal(14, 2)
+  deliveryFee          Decimal           @default(0) @db.Decimal(14, 2)
+  packagingFee         Decimal           @default(0) @db.Decimal(14, 2)
+  platformServiceFee   Decimal           @default(0) @db.Decimal(14, 2)
+  taxAmount            Decimal           @default(0) @db.Decimal(14, 2)
+  paymentProcessingFee Decimal           @default(0) @db.Decimal(14, 2)
+  codFee               Decimal           @default(0) @db.Decimal(14, 2)
+  finalPayableAmount   Decimal           @db.Decimal(14, 2)
+  codEligible          Boolean           @default(false)
+  codIneligibleReason  String?           @db.VarChar(255)
+  pricingSnapshotJson  Json
+  idempotencyKey       String?           @unique @db.VarChar(128)
+  placedAt             DateTime?         @db.Timestamptz(6)
+  createdAt            DateTime          @default(now()) @db.Timestamptz(6)
+  updatedAt            DateTime          @updatedAt @db.Timestamptz(6)
+
+  addressSnapshot DeliveryAddressSnapshot?
+  suborders       VendorSuborder[]
+  payments        Payment[]
+  cancellations   OrderCancellation[]
+
+  @@index([customerId, createdAt(sort: Desc)])
+  @@index([status, createdAt(sort: Desc)])
+}
+
+model DeliveryAddressSnapshot {
+  id                   String   @id @default(uuid()) @db.Uuid
+  orderId              String   @unique @db.Uuid
+  fullName             String   @db.VarChar(150)
+  phone                String   @db.VarChar(30)
+  province             String   @db.VarChar(80)
+  district             String   @db.VarChar(80)
+  municipality         String   @db.VarChar(120)
+  wardNumber           Int
+  street               String   @db.VarChar(200)
+  houseNumber          String?  @db.VarChar(60)
+  landmark             String?  @db.VarChar(200)
+  latitude             Decimal  @db.Decimal(10, 7)
+  longitude            Decimal  @db.Decimal(10, 7)
+  deliveryInstructions String?  @db.VarChar(500)
+  createdAt            DateTime @default(now()) @db.Timestamptz(6)
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+}
+
+model VendorSuborder {
+  id                String             @id @default(uuid()) @db.Uuid
+  suborderNumber    String             @unique @db.VarChar(48)
+  orderId           String             @db.Uuid
+  vendorId          String             @db.VarChar(64)
+  storeId           String             @db.VarChar(64)
+  status            SuborderStatusType @default(PENDING_PAYMENT)
+  subtotalAmount    Decimal            @db.Decimal(14, 2)
+  discountAmount    Decimal            @default(0) @db.Decimal(14, 2)
+  deliveryFee       Decimal            @default(0) @db.Decimal(14, 2)
+  packagingFee      Decimal            @default(0) @db.Decimal(14, 2)
+  taxAmount         Decimal            @default(0) @db.Decimal(14, 2)
+  commissionAmount  Decimal            @default(0) @db.Decimal(14, 2)
+  commissionRatePct Decimal            @default(0) @db.Decimal(6, 3)
+  vendorNetPayable  Decimal            @db.Decimal(14, 2)
+  payableAmount     Decimal            @db.Decimal(14, 2)
+  distanceKm        Decimal            @db.Decimal(8, 3)
+  deliveryPartnerId String?            @db.VarChar(64)
+  deliveryOtpHash   String?            @db.VarChar(128)
+  acceptedAt        DateTime?          @db.Timestamptz(6)
+  readyForPickupAt  DateTime?          @db.Timestamptz(6)
+  dispatchedAt      DateTime?          @db.Timestamptz(6)
+  deliveredAt       DateTime?          @db.Timestamptz(6)
+  createdAt         DateTime           @default(now()) @db.Timestamptz(6)
+  updatedAt         DateTime           @updatedAt @db.Timestamptz(6)
+
+  order             Order                @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  items             OrderItem[]
+  statusHistory     OrderStatusHistory[]
+  cancellations     OrderCancellation[]
+  returnRequests    ReturnRequest[]
+  settlements       VendorSettlement[]
+  codReconciliation CodReconciliation?
+
+  @@index([orderId])
+  @@index([vendorId, status, createdAt(sort: Desc)])
+  @@index([storeId, status])
+}
+
+model OrderItem {
+  id                String   @id @default(uuid()) @db.Uuid
+  suborderId        String   @db.Uuid
+  productId         String   @db.VarChar(64)
+  variantId         String   @db.VarChar(64)
+  sku               String   @db.VarChar(80)
+  productTitle      String   @db.VarChar(255)
+  variantLabel      String?  @db.VarChar(255)
+  categoryId        String   @db.VarChar(64)
+  quantity          Int
+  unitMrp           Decimal  @db.Decimal(14, 2)
+  unitSellingPrice  Decimal  @db.Decimal(14, 2)
+  discountAmount    Decimal  @default(0) @db.Decimal(14, 2)
+  taxAmount         Decimal  @default(0) @db.Decimal(14, 2)
+  lineTotal         Decimal  @db.Decimal(14, 2)
+  commissionRatePct Decimal  @default(0) @db.Decimal(6, 3)
+  commissionAmount  Decimal  @default(0) @db.Decimal(14, 2)
+  createdAt         DateTime @default(now()) @db.Timestamptz(6)
+
+  suborder       VendorSuborder  @relation(fields: [suborderId], references: [id], onDelete: Cascade)
+  returnRequests ReturnRequest[]
+
+  @@index([suborderId])
+  @@index([productId, variantId])
+}
+
+model OrderStatusHistory {
+  id           String              @id @default(uuid()) @db.Uuid
+  suborderId   String              @db.Uuid
+  fromStatus   SuborderStatusType?
+  toStatus     SuborderStatusType
+  actorId      String              @db.VarChar(64)
+  actorRole    String              @db.VarChar(48)
+  reason       String?             @db.VarChar(500)
+  metadataJson Json?
+  createdAt    DateTime            @default(now()) @db.Timestamptz(6)
+
+  suborder VendorSuborder @relation(fields: [suborderId], references: [id], onDelete: Cascade)
+
+  @@index([suborderId, createdAt])
+}
+
+model OrderCancellation {
+  id            String   @id @default(uuid()) @db.Uuid
+  orderId       String   @db.Uuid
+  suborderId    String?  @db.Uuid
+  requestedBy   String   @db.VarChar(64)
+  requesterRole String   @db.VarChar(48)
+  reason        String   @db.VarChar(500)
+  refundAmount  Decimal  @default(0) @db.Decimal(14, 2)
+  createdAt     DateTime @default(now()) @db.Timestamptz(6)
+
+  order    Order           @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  suborder VendorSuborder? @relation(fields: [suborderId], references: [id], onDelete: SetNull)
+
+  @@index([orderId])
+}
+
+model ReturnRequest {
+  id                  String           @id @default(uuid()) @db.Uuid
+  suborderId          String           @db.Uuid
+  orderItemId         String?          @db.Uuid
+  customerId          String           @db.VarChar(64)
+  quantity            Int
+  reason              String           @db.VarChar(200)
+  description         String?          @db.Text
+  evidenceUrls        String[]
+  refundPreference    String           @db.VarChar(40)
+  resolutionType      String           @default("REFUND") @db.VarChar(24) // REFUND | REPLACEMENT | EXCHANGE
+  pickupAddressJson   Json?
+  pickupSlot          String?          @db.VarChar(120)
+  reverseDeliveryId   String?          @db.VarChar(64)
+  requestedAmount     Decimal          @db.Decimal(14, 2)
+  approvedAmount      Decimal?         @db.Decimal(14, 2)
+  status              ReturnStatusType @default(REQUESTED)
+  inspectionStatus    String?          @db.VarChar(40)
+  sellerDisputeReason String?          @db.VarChar(500)
+  reviewedBy          String?          @db.VarChar(64)
+  reviewNote          String?          @db.VarChar(500)
+  createdAt           DateTime         @default(now()) @db.Timestamptz(6)
+  updatedAt           DateTime         @updatedAt @db.Timestamptz(6)
+
+  suborder   VendorSuborder    @relation(fields: [suborderId], references: [id], onDelete: Cascade)
+  orderItem  OrderItem?        @relation(fields: [orderItemId], references: [id], onDelete: SetNull)
+  inspection ReturnInspection?
+
+  @@index([suborderId, status])
+  @@index([customerId])
+}
+
+model ReturnPolicyConfig {
+  id                 String   @id @default(uuid()) @db.Uuid
+  scopeType          String   @db.VarChar(32) // GLOBAL | CATEGORY | SELLER | PRODUCT
+  scopeId            String?  @db.VarChar(64)
+  returnWindowDays   Int      @default(7)
+  isReturnable       Boolean  @default(true)
+  replacementAllowed Boolean  @default(true)
+  exchangeAllowed    Boolean  @default(true)
+  evidenceRequired   Boolean  @default(false)
+  restockingFeePct   Decimal  @default(0) @db.Decimal(6, 3)
+  allowedReasons     String[]
+  exclusionsNote     String?  @db.VarChar(500)
+  isActive           Boolean  @default(true)
+  updatedBy          String   @db.VarChar(64)
+  createdAt          DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt          DateTime @updatedAt @db.Timestamptz(6)
+
+  @@index([scopeType, scopeId, isActive])
+}
+
+model ReturnInspection {
+  id                 String   @id @default(uuid()) @db.Uuid
+  returnRequestId    String   @unique @db.Uuid
+  sku                String   @db.VarChar(80)
+  serialOrImei       String?  @db.VarChar(120)
+  productCondition   String   @db.VarChar(80)
+  accessoriesPresent Boolean  @default(true)
+  packagingCondition String   @db.VarChar(80)
+  missingItems       String?  @db.VarChar(300)
+  damageDetails      String?  @db.VarChar(500)
+  photoUrls          String[]
+  inspectorId        String   @db.VarChar(64)
+  result             String   @db.VarChar(40) // ACCEPTED | DAMAGED | WRONG_ITEM | MISSING_ACCESSORIES | NOT_MATCHING_ORDER | NEEDS_MANUAL_REVIEW
+  notes              String?  @db.VarChar(500)
+  inspectedAt        DateTime @default(now()) @db.Timestamptz(6)
+
+  returnRequest ReturnRequest @relation(fields: [returnRequestId], references: [id], onDelete: Cascade)
+}
+
+model ReplacementExchangeRequest {
+  id                    String   @id @default(uuid()) @db.Uuid
+  requestNumber         String   @unique @db.VarChar(48)
+  requestType           String   @db.VarChar(24) // REPLACEMENT | EXCHANGE
+  returnRequestId       String?  @db.Uuid
+  originalOrderId       String   @db.Uuid
+  originalSuborderId    String   @db.Uuid
+  originalOrderItemId   String?  @db.Uuid
+  customerId            String   @db.VarChar(64)
+  vendorId              String   @db.VarChar(64)
+  originalVariantId     String   @db.VarChar(64)
+  targetVariantId       String   @db.VarChar(64)
+  quantity              Int      @default(1)
+  originalUnitPrice     Decimal  @db.Decimal(14, 2)
+  targetUnitPrice       Decimal  @db.Decimal(14, 2)
+  priceDifference       Decimal  @default(0) @db.Decimal(14, 2)
+  adjustmentDirection   String   @default("NONE") @db.VarChar(24) // NONE | CUSTOMER_PAY | REFUND_DIFF
+  paymentId             String?  @db.Uuid
+  status                String   @default("REQUESTED") @db.VarChar(40)
+  stockReserved         Boolean  @default(false)
+  reverseDeliveryId     String?  @db.VarChar(64)
+  replacementSuborderId String?  @db.VarChar(64)
+  reason                String   @db.VarChar(300)
+  reviewedBy            String?  @db.VarChar(64)
+  reviewNote            String?  @db.VarChar(500)
+  createdAt             DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt             DateTime @updatedAt @db.Timestamptz(6)
+
+  @@index([customerId, createdAt(sort: Desc)])
+  @@index([vendorId, status])
+  @@index([originalSuborderId])
+}
+
+// ============================================================================
+// INVENTORY & ATOMIC RESERVATIONS (Prevents Overselling)
+// ============================================================================
+
+model Inventory {
+  id                String   @id @default(uuid()) @db.Uuid
+  vendorId          String   @db.VarChar(64)
+  storeId           String   @db.VarChar(64)
+  productId         String   @db.VarChar(64)
+  variantId         String   @db.VarChar(64)
+  sku               String   @db.VarChar(80)
+  stockQty          Int      @default(0)
+  reservedQty       Int      @default(0)
+  lowStockThreshold Int      @default(5)
+  version           Int      @default(1)
+  updatedAt         DateTime @updatedAt @db.Timestamptz(6)
+  createdAt         DateTime @default(now()) @db.Timestamptz(6)
+
+  reservations InventoryReservation[]
+  movements    InventoryMovement[]
+  adjustments  StockAdjustment[]
+
+  @@unique([storeId, variantId])
+  @@index([vendorId, storeId])
+  @@index([productId])
+}
+
+model InventoryReservation {
+  id          String                @id @default(uuid()) @db.Uuid
+  inventoryId String                @db.Uuid
+  orderId     String                @db.VarChar(64)
+  suborderId  String?               @db.VarChar(64)
+  quantity    Int
+  status      ReservationStatusType @default(RESERVED)
+  expiresAt   DateTime              @db.Timestamptz(6)
+  createdAt   DateTime              @default(now()) @db.Timestamptz(6)
+  updatedAt   DateTime              @updatedAt @db.Timestamptz(6)
+
+  inventory Inventory @relation(fields: [inventoryId], references: [id], onDelete: Cascade)
+
+  @@unique([inventoryId, orderId])
+  @@index([orderId, status])
+  @@index([status, expiresAt])
+}
+
+model InventoryMovement {
+  id            String   @id @default(uuid()) @db.Uuid
+  inventoryId   String   @db.Uuid
+  delta         Int
+  balanceAfter  Int
+  reservedAfter Int
+  movementType  String   @db.VarChar(48)
+  referenceId   String?  @db.VarChar(64)
+  actorId       String?  @db.VarChar(64)
+  note          String?  @db.VarChar(255)
+  createdAt     DateTime @default(now()) @db.Timestamptz(6)
+
+  inventory Inventory @relation(fields: [inventoryId], references: [id], onDelete: Cascade)
+
+  @@index([inventoryId, createdAt(sort: Desc)])
+}
+
+model StockAdjustment {
+  id          String   @id @default(uuid()) @db.Uuid
+  inventoryId String   @db.Uuid
+  previousQty Int
+  newQty      Int
+  reason      String   @db.VarChar(255)
+  adjustedBy  String   @db.VarChar(64)
+  createdAt   DateTime @default(now()) @db.Timestamptz(6)
+
+  inventory Inventory @relation(fields: [inventoryId], references: [id], onDelete: Cascade)
+
+  @@index([inventoryId, createdAt(sort: Desc)])
+}
+
+// ============================================================================
+// PAYMENTS, WEBHOOKS & REFUNDS (Idempotent Provider Adapters)
+// ============================================================================
+
+model Payment {
+  id                 String            @id @default(uuid()) @db.Uuid
+  orderId            String            @db.Uuid
+  customerId         String            @db.VarChar(64)
+  provider           PaymentMethodType
+  gatewayName        String?           @db.VarChar(40)
+  paymentMethodLabel String?           @db.VarChar(40)
+  status             PaymentStatusType @default(PENDING)
+  currency           String            @default("NPR") @db.VarChar(8)
+  amount             Decimal           @db.Decimal(14, 2)
+  refundedAmount     Decimal           @default(0) @db.Decimal(14, 2)
+  providerRef        String?           @unique @db.VarChar(128)
+  idempotencyKey     String            @unique @db.VarChar(128)
+  attemptCount       Int               @default(1)
+  failureReason      String?           @db.VarChar(500)
+  expiresAt          DateTime?         @db.Timestamptz(6)
+  verifiedAt         DateTime?         @db.Timestamptz(6)
+  completedAt        DateTime?         @db.Timestamptz(6)
+  createdAt          DateTime          @default(now()) @db.Timestamptz(6)
+  updatedAt          DateTime          @updatedAt @db.Timestamptz(6)
+
+  order           Order                         @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  attempts        PaymentAttempt[]
+  webhooks        PaymentWebhook[]
+  refunds         PaymentRefund[]
+  transactions    PaymentTransaction[]
+  statusHistory   PaymentStatusHistory[]
+  reconciliations PaymentReconciliationRecord[]
+
+  @@index([orderId])
+  @@index([customerId, createdAt(sort: Desc)])
+}
+
+model PaymentGatewayConfig {
+  id                   String   @id @default(uuid()) @db.Uuid
+  provider             String   @unique @db.VarChar(40)
+  displayName          String   @db.VarChar(80)
+  isEnabled            Boolean  @default(true)
+  mode                 String   @default("SANDBOX") @db.VarChar(20)
+  supportedMethodsJson Json
+  minOrderAmount       Decimal? @db.Decimal(14, 2)
+  maxOrderAmount       Decimal? @db.Decimal(14, 2)
+  restrictedCategories String[]
+  updatedBy            String   @db.VarChar(64)
+  createdAt            DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt            DateTime @updatedAt @db.Timestamptz(6)
+}
+
+model PaymentAttempt {
+  id                    String            @id @default(uuid()) @db.Uuid
+  paymentId             String            @db.Uuid
+  attemptNumber         Int
+  provider              PaymentMethodType
+  gatewayName           String?           @db.VarChar(40)
+  gatewayTransactionRef String?           @db.VarChar(128)
+  requestedAmount       Decimal?          @db.Decimal(14, 2)
+  currency              String            @default("NPR") @db.VarChar(8)
+  status                PaymentStatusType
+  requestPayload        Json?
+  responsePayload       Json?
+  errorMessage          String?           @db.VarChar(500)
+  completedAt           DateTime?         @db.Timestamptz(6)
+  createdAt             DateTime          @default(now()) @db.Timestamptz(6)
+
+  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+
+  @@unique([paymentId, attemptNumber])
+}
+
+model PaymentStatusHistory {
+  id         String             @id @default(uuid()) @db.Uuid
+  paymentId  String             @db.Uuid
+  fromStatus PaymentStatusType?
+  toStatus   PaymentStatusType
+  actorId    String             @db.VarChar(64)
+  reason     String?            @db.VarChar(500)
+  createdAt  DateTime           @default(now()) @db.Timestamptz(6)
+
+  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+
+  @@index([paymentId, createdAt])
+}
+
+model PaymentReconciliationRecord {
+  id                String   @id @default(uuid()) @db.Uuid
+  paymentId         String   @db.Uuid
+  provider          String   @db.VarChar(40)
+  providerStatus    String   @db.VarChar(48)
+  ledgerAmount      Decimal  @db.Decimal(14, 2)
+  gatewayAmount     Decimal  @db.Decimal(14, 2)
+  discrepancyAmount Decimal  @default(0) @db.Decimal(14, 2)
+  status            String   @db.VarChar(32) // MATCHED | MISMATCH | RESOLVED
+  notes             String?  @db.VarChar(500)
+  resolvedBy        String?  @db.VarChar(64)
+  createdAt         DateTime @default(now()) @db.Timestamptz(6)
+
+  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+
+  @@index([status, createdAt(sort: Desc)])
+}
+
+model PaymentWebhook {
+  id             String            @id @default(uuid()) @db.Uuid
+  paymentId      String?           @db.Uuid
+  provider       PaymentMethodType
+  eventKey       String            @unique @db.VarChar(150)
+  signatureValid Boolean           @default(false)
+  payload        Json
+  processed      Boolean           @default(false)
+  processedAt    DateTime?         @db.Timestamptz(6)
+  createdAt      DateTime          @default(now()) @db.Timestamptz(6)
+
+  payment Payment? @relation(fields: [paymentId], references: [id], onDelete: SetNull)
+
+  @@index([provider, createdAt(sort: Desc)])
+}
+
+model PaymentRefund {
+  id                   String            @id @default(uuid()) @db.Uuid
+  paymentId            String            @db.Uuid
+  suborderId           String?           @db.VarChar(64)
+  returnRequestId      String?           @db.VarChar(64)
+  refundType           String            @default("RETURN_REFUND") @db.VarChar(32)
+  amount               Decimal           @db.Decimal(14, 2)
+  itemAmount           Decimal           @default(0) @db.Decimal(14, 2)
+  shippingRefundAmount Decimal           @default(0) @db.Decimal(14, 2)
+  couponAdjustment     Decimal           @default(0) @db.Decimal(14, 2)
+  taxRefundAmount      Decimal           @default(0) @db.Decimal(14, 2)
+  reason               String            @db.VarChar(500)
+  status               PaymentStatusType @default(REFUND_PENDING)
+  providerRef          String?           @db.VarChar(128)
+  retryCount           Int               @default(0)
+  gatewayError         String?           @db.VarChar(500)
+  approvedBy           String            @db.VarChar(64)
+  approvedByRole       String?           @db.VarChar(48)
+  idempotencyKey       String            @unique @db.VarChar(128)
+  processedAt          DateTime?         @db.Timestamptz(6)
+  createdAt            DateTime          @default(now()) @db.Timestamptz(6)
+
+  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+
+  @@index([paymentId])
+  @@index([returnRequestId])
+}
+
+model RefundApprovalRule {
+  id           String   @id @default(uuid()) @db.Uuid
+  name         String   @db.VarChar(100)
+  minAmount    Decimal  @default(0) @db.Decimal(14, 2)
+  maxAmount    Decimal  @db.Decimal(14, 2)
+  requiredRole String   @db.VarChar(48)
+  autoApprove  Boolean  @default(false)
+  isActive     Boolean  @default(true)
+  updatedBy    String   @db.VarChar(64)
+  createdAt    DateTime @default(now()) @db.Timestamptz(6)
+}
+
+model PaymentTransaction {
+  id           String   @id @default(uuid()) @db.Uuid
+  paymentId    String   @db.Uuid
+  txType       String   @db.VarChar(40)
+  amount       Decimal  @db.Decimal(14, 2)
+  currency     String   @default("NPR") @db.VarChar(8)
+  providerTxId String?  @db.VarChar(128)
+  metadataJson Json?
+  createdAt    DateTime @default(now()) @db.Timestamptz(6)
+
+  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+
+  @@index([paymentId, createdAt])
+}
+
+// ============================================================================
+// VENDOR WALLET, COMMISSIONS & SETTLEMENTS (Double-Entry Ledger)
+// ============================================================================
+
+model CommissionConfig {
+  id               String    @id @default(uuid()) @db.Uuid
+  scopeType        String    @db.VarChar(32) // GLOBAL | CATEGORY | SUBCATEGORY | BRAND | VENDOR | PRODUCT | ORDER_VALUE | SUBSCRIPTION
+  scopeId          String?   @db.VarChar(64)
+  commissionType   String    @db.VarChar(24) // PERCENTAGE | FIXED
+  rateValue        Decimal   @db.Decimal(10, 4)
+  minOrderValue    Decimal?  @db.Decimal(14, 2)
+  maxOrderValue    Decimal?  @db.Decimal(14, 2)
+  subscriptionPlan String?   @db.VarChar(48)
+  effectiveFrom    DateTime  @default(now()) @db.Timestamptz(6)
+  effectiveTo      DateTime? @db.Timestamptz(6)
+  isActive         Boolean   @default(true)
+  updatedBy        String    @db.VarChar(64)
+  createdAt        DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt        DateTime  @updatedAt @db.Timestamptz(6)
+
+  @@index([scopeType, scopeId, isActive])
+}
+
+model MarketplaceChargeConfig {
+  id         String   @id @default(uuid()) @db.Uuid
+  chargeType String   @db.VarChar(48) // FIXED_ORDER_FEE | COLLECTION_FEE | LOGISTICS_FEE | SELLER_SUBSCRIPTION | WAREHOUSE_FEE | OTHER
+  name       String   @db.VarChar(120)
+  calcMode   String   @default("FIXED") @db.VarChar(24) // PERCENTAGE | FIXED
+  value      Decimal  @db.Decimal(14, 4)
+  scopeType  String   @default("GLOBAL") @db.VarChar(32)
+  scopeId    String?  @db.VarChar(64)
+  isActive   Boolean  @default(true)
+  updatedBy  String   @db.VarChar(64)
+  createdAt  DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt  DateTime @updatedAt @db.Timestamptz(6)
+
+  @@index([chargeType, isActive])
+}
+
+model FinancialAccount {
+  id          String   @id @default(uuid()) @db.Uuid
+  accountCode String   @unique @db.VarChar(64)
+  accountName String   @db.VarChar(120)
+  accountType String   @db.VarChar(32) // ASSET | LIABILITY | REVENUE | EXPENSE | EQUITY
+  currency    String   @default("NPR") @db.VarChar(8)
+  balance     Decimal  @default(0) @db.Decimal(16, 2)
+  ownerType   String?  @db.VarChar(32)
+  ownerId     String?  @db.VarChar(64)
+  createdAt   DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt   DateTime @updatedAt @db.Timestamptz(6)
+
+  entries LedgerEntry[]
+}
+
+model LedgerTransaction {
+  id             String   @id @default(uuid()) @db.Uuid
+  transactionRef String   @unique @db.VarChar(100)
+  eventType      String   @db.VarChar(64)
+  referenceId    String   @db.VarChar(128)
+  orderId        String?  @db.VarChar(64)
+  vendorId       String?  @db.VarChar(64)
+  partnerId      String?  @db.VarChar(64)
+  currency       String   @default("NPR") @db.VarChar(8)
+  description    String   @db.VarChar(500)
+  idempotencyKey String   @unique @db.VarChar(150)
+  createdAt      DateTime @default(now()) @db.Timestamptz(6)
+
+  entries LedgerEntry[]
+
+  @@index([eventType, createdAt(sort: Desc)])
+  @@index([orderId])
+  @@index([vendorId])
+}
+
+model LedgerEntry {
+  id                  String   @id @default(uuid()) @db.Uuid
+  ledgerTransactionId String   @db.Uuid
+  accountId           String   @db.Uuid
+  debitAmount         Decimal  @default(0) @db.Decimal(14, 2)
+  creditAmount        Decimal  @default(0) @db.Decimal(14, 2)
+  currency            String   @default("NPR") @db.VarChar(8)
+  description         String   @db.VarChar(500)
+  createdAt           DateTime @default(now()) @db.Timestamptz(6)
+
+  ledgerTransaction LedgerTransaction @relation(fields: [ledgerTransactionId], references: [id], onDelete: Cascade)
+  account           FinancialAccount  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@index([accountId, createdAt(sort: Desc)])
+}
+
+model PayoutBatch {
+  id           String    @id @default(uuid()) @db.Uuid
+  batchCode    String    @unique @db.VarChar(64)
+  targetType   String    @db.VarChar(32) // SELLER | DELIVERY_PARTNER
+  scheduleType String    @db.VarChar(24) // DAILY | WEEKLY | BIWEEKLY | MONTHLY | CUSTOM
+  totalAmount  Decimal   @default(0) @db.Decimal(14, 2)
+  itemCount    Int       @default(0)
+  status       String    @default("DRAFT") @db.VarChar(32) // DRAFT | APPROVED | PROCESSING | COMPLETED | FAILED
+  approvedBy   String?   @db.VarChar(64)
+  processedAt  DateTime? @db.Timestamptz(6)
+  createdAt    DateTime  @default(now()) @db.Timestamptz(6)
+}
+
+model VendorWallet {
+  id               String   @id @default(uuid()) @db.Uuid
+  vendorId         String   @unique @db.VarChar(64)
+  currency         String   @default("NPR") @db.VarChar(8)
+  pendingBalance   Decimal  @default(0) @db.Decimal(14, 2)
+  availableBalance Decimal  @default(0) @db.Decimal(14, 2)
+  reservedBalance  Decimal  @default(0) @db.Decimal(14, 2)
+  withdrawnBalance Decimal  @default(0) @db.Decimal(14, 2)
+  version          Int      @default(1)
+  updatedAt        DateTime @updatedAt @db.Timestamptz(6)
+  createdAt        DateTime @default(now()) @db.Timestamptz(6)
+
+  ledgerEntries VendorLedgerEntry[]
+  settlements   VendorSettlement[]
+  withdrawals   VendorWithdrawal[]
+}
+
+model VendorLedgerEntry {
+  id             String          @id @default(uuid()) @db.Uuid
+  walletId       String          @db.Uuid
+  direction      LedgerDirection
+  bucket         String          @db.VarChar(32) // PENDING | AVAILABLE | RESERVED | WITHDRAWN
+  amount         Decimal         @db.Decimal(14, 2)
+  balanceAfter   Decimal         @db.Decimal(14, 2)
+  entryType      String          @db.VarChar(48) // SALE_GROSS | COMMISSION | TAX | REFUND_ADJ | SETTLEMENT_RELEASE | WITHDRAWAL
+  referenceId    String          @db.VarChar(128)
+  idempotencyKey String          @unique @db.VarChar(150)
+  description    String          @db.VarChar(500)
+  createdAt      DateTime        @default(now()) @db.Timestamptz(6)
+
+  wallet VendorWallet @relation(fields: [walletId], references: [id], onDelete: Cascade)
+
+  @@index([walletId, createdAt(sort: Desc)])
+}
+
+model VendorSettlement {
+  id                  String    @id @default(uuid()) @db.Uuid
+  walletId            String    @db.Uuid
+  suborderId          String    @unique @db.Uuid
+  grossAmount         Decimal   @db.Decimal(14, 2)
+  commissionAmount    Decimal   @db.Decimal(14, 2)
+  logisticsFeeAmount  Decimal   @default(0) @db.Decimal(14, 2)
+  collectionFeeAmount Decimal   @default(0) @db.Decimal(14, 2)
+  otherFeesAmount     Decimal   @default(0) @db.Decimal(14, 2)
+  gatewayFeeAmount    Decimal   @default(0) @db.Decimal(14, 2)
+  refundAdjAmount     Decimal   @default(0) @db.Decimal(14, 2)
+  netAmount           Decimal   @db.Decimal(14, 2)
+  ruleSnapshotJson    Json
+  status              String    @db.VarChar(32) // PENDING | ON_HOLD | RELEASED | ADJUSTED
+  scheduleType        String    @default("WEEKLY") @db.VarChar(24)
+  payoutBatchId       String?   @db.Uuid
+  holdUntil           DateTime? @db.Timestamptz(6)
+  releasedAt          DateTime? @db.Timestamptz(6)
+  createdAt           DateTime  @default(now()) @db.Timestamptz(6)
+
+  wallet   VendorWallet   @relation(fields: [walletId], references: [id], onDelete: Cascade)
+  suborder VendorSuborder @relation(fields: [suborderId], references: [id], onDelete: Cascade)
+}
+
+model VendorWithdrawal {
+  id               String               @id @default(uuid()) @db.Uuid
+  walletId         String               @db.Uuid
+  vendorId         String               @db.VarChar(64)
+  amount           Decimal              @db.Decimal(14, 2)
+  status           WithdrawalStatusType @default(REQUESTED)
+  bankSnapshotJson Json
+  reviewedBy       String?              @db.VarChar(64)
+  rejectionReason  String?              @db.VarChar(500)
+  idempotencyKey   String               @unique @db.VarChar(128)
+  createdAt        DateTime             @default(now()) @db.Timestamptz(6)
+  updatedAt        DateTime             @updatedAt @db.Timestamptz(6)
+
+  wallet VendorWallet  @relation(fields: [walletId], references: [id], onDelete: Cascade)
+  payout VendorPayout?
+
+  @@index([vendorId, status])
+}
+
+model VendorPayout {
+  id           String    @id @default(uuid()) @db.Uuid
+  withdrawalId String    @unique @db.Uuid
+  payoutRef    String    @unique @db.VarChar(128)
+  amount       Decimal   @db.Decimal(14, 2)
+  status       String    @db.VarChar(32) // PROCESSING | PAID | FAILED
+  paidAt       DateTime? @db.Timestamptz(6)
+  createdAt    DateTime  @default(now()) @db.Timestamptz(6)
+
+  withdrawal VendorWithdrawal @relation(fields: [withdrawalId], references: [id], onDelete: Cascade)
+}
+
+// ============================================================================
+// DELIVERY PARTNER FARE ENGINE, WALLET & WEEKLY/MONTHLY PAYOUTS
+// ============================================================================
+
+model DeliveryFareRule {
+  id                   String   @id @default(uuid()) @db.Uuid
+  name                 String   @db.VarChar(100)
+  isActive             Boolean  @default(true)
+  baseEarning          Decimal  @db.Decimal(14, 2)
+  minGuaranteedEarning Decimal  @db.Decimal(14, 2)
+  pickupAllowance      Decimal  @default(0) @db.Decimal(14, 2)
+  completionIncentive  Decimal  @default(0) @db.Decimal(14, 2)
+  waitingPerMinRate    Decimal  @default(0) @db.Decimal(14, 2)
+  multiOrderBonus      Decimal  @default(0) @db.Decimal(14, 2)
+  dayStartTime         String   @default("06:00") @db.VarChar(10)
+  dayEndTime           String   @default("21:00") @db.VarChar(10)
+  nightStartTime       String   @default("21:00") @db.VarChar(10)
+  nightEndTime         String   @default("06:00") @db.VarChar(10)
+  nightBonus           Decimal  @default(0) @db.Decimal(14, 2)
+  nightMultiplier      Decimal  @default(1) @db.Decimal(6, 3)
+  weekendBonus         Decimal  @default(0) @db.Decimal(14, 2)
+  holidayBonus         Decimal  @default(0) @db.Decimal(14, 2)
+  peakHourBonus        Decimal  @default(0) @db.Decimal(14, 2)
+  distanceSlabsJson    Json // [{minKm, maxKm, perKmRate, flatBonus}]
+  createdBy            String   @db.VarChar(64)
+  createdAt            DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt            DateTime @updatedAt @db.Timestamptz(6)
+}
+
+model DeliveryWallet {
+  id               String   @id @default(uuid()) @db.Uuid
+  partnerId        String   @unique @db.VarChar(64)
+  currency         String   @default("NPR") @db.VarChar(8)
+  totalEarnings    Decimal  @default(0) @db.Decimal(14, 2)
+  pendingEarnings  Decimal  @default(0) @db.Decimal(14, 2)
+  availableBalance Decimal  @default(0) @db.Decimal(14, 2)
+  paidBalance      Decimal  @default(0) @db.Decimal(14, 2)
+  bonusEarnings    Decimal  @default(0) @db.Decimal(14, 2)
+  version          Int      @default(1)
+  updatedAt        DateTime @updatedAt @db.Timestamptz(6)
+  createdAt        DateTime @default(now()) @db.Timestamptz(6)
+
+  earnings      DeliveryEarning[]
+  ledgerEntries DeliveryLedgerEntry[]
+  withdrawals   DeliveryWithdrawal[]
+}
+
+model DeliveryEarning {
+  id               String   @id @default(uuid()) @db.Uuid
+  walletId         String   @db.Uuid
+  partnerId        String   @db.VarChar(64)
+  deliveryId       String   @unique @db.VarChar(64)
+  suborderId       String   @db.VarChar(64)
+  distanceKm       Decimal  @db.Decimal(8, 3)
+  baseAmount       Decimal  @db.Decimal(14, 2)
+  distanceAmount   Decimal  @db.Decimal(14, 2)
+  bonusAmount      Decimal  @default(0) @db.Decimal(14, 2)
+  adjustmentAmount Decimal  @default(0) @db.Decimal(14, 2)
+  totalEarning     Decimal  @db.Decimal(14, 2)
+  isNightShift     Boolean  @default(false)
+  ruleSnapshotJson Json
+  adjustmentReason String?  @db.VarChar(500)
+  payoutCycleId    String?  @db.Uuid
+  createdAt        DateTime @default(now()) @db.Timestamptz(6)
+
+  wallet      DeliveryWallet @relation(fields: [walletId], references: [id], onDelete: Cascade)
+  payoutCycle PayoutCycle?   @relation(fields: [payoutCycleId], references: [id], onDelete: SetNull)
+
+  @@index([partnerId, createdAt(sort: Desc)])
+}
+
+model DeliveryLedgerEntry {
+  id             String          @id @default(uuid()) @db.Uuid
+  walletId       String          @db.Uuid
+  direction      LedgerDirection
+  amount         Decimal         @db.Decimal(14, 2)
+  balanceAfter   Decimal         @db.Decimal(14, 2)
+  entryType      String          @db.VarChar(48) // DELIVERY_EARNING | BONUS | ADJUSTMENT | DEDUCTION | WITHDRAWAL | PAYOUT
+  referenceId    String          @db.VarChar(128)
+  idempotencyKey String          @unique @db.VarChar(150)
+  reason         String          @db.VarChar(500)
+  createdAt      DateTime        @default(now()) @db.Timestamptz(6)
+
+  wallet DeliveryWallet @relation(fields: [walletId], references: [id], onDelete: Cascade)
+
+  @@index([walletId, createdAt(sort: Desc)])
+}
+
+model PayoutCycle {
+  id            String          @id @default(uuid()) @db.Uuid
+  cycleType     PayoutCycleType
+  periodStart   DateTime        @db.Timestamptz(6)
+  periodEnd     DateTime        @db.Timestamptz(6)
+  scheduledDate DateTime        @db.Timestamptz(6)
+  status        String          @db.VarChar(32) // OPEN | PROCESSING | COMPLETED
+  createdAt     DateTime        @default(now()) @db.Timestamptz(6)
+
+  earnings DeliveryEarning[]
+  payouts  DeliveryPayout[]
+
+  @@unique([cycleType, periodStart, periodEnd])
+}
+
+model DeliveryWithdrawal {
+  id              String               @id @default(uuid()) @db.Uuid
+  walletId        String               @db.Uuid
+  partnerId       String               @db.VarChar(64)
+  amount          Decimal              @db.Decimal(14, 2)
+  status          WithdrawalStatusType @default(REQUESTED)
+  reviewedBy      String?              @db.VarChar(64)
+  rejectionReason String?              @db.VarChar(500)
+  idempotencyKey  String               @unique @db.VarChar(128)
+  createdAt       DateTime             @default(now()) @db.Timestamptz(6)
+  updatedAt       DateTime             @updatedAt @db.Timestamptz(6)
+
+  wallet DeliveryWallet  @relation(fields: [walletId], references: [id], onDelete: Cascade)
+  payout DeliveryPayout?
+
+  @@index([partnerId, status])
+}
+
+model DeliveryPayout {
+  id            String    @id @default(uuid()) @db.Uuid
+  withdrawalId  String?   @unique @db.Uuid
+  payoutCycleId String?   @db.Uuid
+  partnerId     String    @db.VarChar(64)
+  payoutRef     String    @unique @db.VarChar(128)
+  amount        Decimal   @db.Decimal(14, 2)
+  taxDeduction  Decimal   @default(0) @db.Decimal(14, 2)
+  netPaid       Decimal   @db.Decimal(14, 2)
+  status        String    @db.VarChar(32) // PROCESSING | PAID | FAILED
+  paidAt        DateTime? @db.Timestamptz(6)
+  createdAt     DateTime  @default(now()) @db.Timestamptz(6)
+
+  withdrawal  DeliveryWithdrawal? @relation(fields: [withdrawalId], references: [id], onDelete: SetNull)
+  payoutCycle PayoutCycle?        @relation(fields: [payoutCycleId], references: [id], onDelete: SetNull)
+
+  @@index([partnerId, createdAt(sort: Desc)])
+}
+
+// ============================================================================
+// COD RECONCILIATION, TRANSACTIONAL OUTBOX, IDEMPOTENCY & AUDIT
+// ============================================================================
+
+model CodReconciliation {
+  id                String    @id @default(uuid()) @db.Uuid
+  suborderId        String    @unique @db.Uuid
+  partnerId         String    @db.VarChar(64)
+  expectedAmount    Decimal   @db.Decimal(14, 2)
+  collectedAmount   Decimal   @default(0) @db.Decimal(14, 2)
+  settledAmount     Decimal   @default(0) @db.Decimal(14, 2)
+  discrepancyAmount Decimal   @default(0) @db.Decimal(14, 2)
+  collectionMethod  String    @default("CASH") @db.VarChar(24) // CASH | UPI | PARTIAL
+  depositReference  String?   @db.VarChar(128)
+  depositProofUrl   String?   @db.VarChar(500)
+  disputeNote       String?   @db.VarChar(500)
+  verifiedBy        String?   @db.VarChar(64)
+  status            String    @db.VarChar(32) // PENDING | COLLECTED | DEPOSITED | SETTLED | DISPUTED
+  collectedAt       DateTime? @db.Timestamptz(6)
+  depositedAt       DateTime? @db.Timestamptz(6)
+  settledAt         DateTime? @db.Timestamptz(6)
+  createdAt         DateTime  @default(now()) @db.Timestamptz(6)
+
+  suborder VendorSuborder @relation(fields: [suborderId], references: [id], onDelete: Cascade)
+
+  @@index([partnerId, status])
+}
+
+// ============================================================================
+// DELIVERY COMPENSATION MODELS (A-G) & INCENTIVE CAMPAIGNS
+// ============================================================================
+
+model DeliveryCompensationRule {
+  id                  String                @id @default(uuid()) @db.Uuid
+  name                String                @db.VarChar(120)
+  version             Int                   @default(1)
+  isActive            Boolean               @default(true)
+  modelType           CompensationModelType @default(BASE_PLUS_DISTANCE)
+  baseAmount          Decimal               @default(0) @db.Decimal(14, 2)
+  perDeliveryAmount   Decimal               @default(0) @db.Decimal(14, 2)
+  perKmRate           Decimal               @default(0) @db.Decimal(14, 2)
+  fixedDailyPay       Decimal               @default(0) @db.Decimal(14, 2)
+  fixedWeeklyPay      Decimal               @default(0) @db.Decimal(14, 2)
+  fixedMonthlyPay     Decimal               @default(0) @db.Decimal(14, 2)
+  waitingPerMinRate   Decimal               @default(0) @db.Decimal(14, 2)
+  peakHourAllowance   Decimal               @default(0) @db.Decimal(14, 2)
+  attendanceBonus     Decimal               @default(0) @db.Decimal(14, 2)
+  minGuaranteedAmount Decimal               @default(0) @db.Decimal(14, 2)
+  maxEarningCap       Decimal?              @db.Decimal(14, 2)
+  zone                String?               @db.VarChar(80)
+  vehicleType         String?               @db.VarChar(40)
+  payoutSchedule      PayoutCycleType       @default(WEEKLY)
+  effectiveFrom       DateTime              @default(now()) @db.Timestamptz(6)
+  effectiveTo         DateTime?             @db.Timestamptz(6)
+  createdBy           String                @db.VarChar(64)
+  createdAt           DateTime              @default(now()) @db.Timestamptz(6)
+  updatedAt           DateTime              @updatedAt @db.Timestamptz(6)
+
+  @@index([isActive, zone, vehicleType])
+}
+
+model DeliveryIncentiveCampaign {
+  id                 String   @id @default(uuid()) @db.Uuid
+  name               String   @db.VarChar(140)
+  incentiveType      String   @db.VarChar(32) // WEEKLY | MONTHLY | JOINING | REFERRAL | STREAK | PEAK_TIME | WEEKEND
+  targetDeliveries   Int      @default(0)
+  targetHours        Int      @default(0)
+  bonusAmount        Decimal  @db.Decimal(14, 2)
+  maxBonusCap        Decimal? @db.Decimal(14, 2)
+  minQualityRating   Decimal  @default(0) @db.Decimal(4, 2)
+  maxFailuresAllowed Int      @default(5)
+  eligibleZone       String?  @db.VarChar(80)
+  exclusionRulesNote String?  @db.VarChar(500)
+  startDate          DateTime @db.Timestamptz(6)
+  endDate            DateTime @db.Timestamptz(6)
+  isActive           Boolean  @default(true)
+  createdBy          String   @db.VarChar(64)
+  createdAt          DateTime @default(now()) @db.Timestamptz(6)
+
+  progressEntries DeliveryIncentiveProgress[]
+
+  @@index([incentiveType, isActive])
+}
+
+model DeliveryIncentiveProgress {
+  id                  String    @id @default(uuid()) @db.Uuid
+  campaignId          String    @db.Uuid
+  partnerId           String    @db.VarChar(64)
+  referralPartnerId   String?   @db.VarChar(64)
+  completedDeliveries Int       @default(0)
+  failedDeliveries    Int       @default(0)
+  achieved            Boolean   @default(false)
+  bonusAwarded        Decimal   @default(0) @db.Decimal(14, 2)
+  awardedAt           DateTime? @db.Timestamptz(6)
+  updatedAt           DateTime  @updatedAt @db.Timestamptz(6)
+  createdAt           DateTime  @default(now()) @db.Timestamptz(6)
+
+  campaign DeliveryIncentiveCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+
+  @@unique([campaignId, partnerId])
+}
+
+// ============================================================================
+// SELLER ADVERTISING ACCOUNTS, CAMPAIGNS, BILLING & INVOICES
+// ============================================================================
+
+model AdAccount {
+  id                  String   @id @default(uuid()) @db.Uuid
+  vendorId            String   @unique @db.VarChar(64)
+  currency            String   @default("NPR") @db.VarChar(8)
+  prepaidBalance      Decimal  @default(0) @db.Decimal(14, 2)
+  postpaidEnabled     Boolean  @default(false)
+  creditLimit         Decimal  @default(0) @db.Decimal(14, 2)
+  postpaidOutstanding Decimal  @default(0) @db.Decimal(14, 2)
+  totalSpend          Decimal  @default(0) @db.Decimal(14, 2)
+  isBillingHold       Boolean  @default(false)
+  version             Int      @default(1)
+  createdAt           DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt           DateTime @updatedAt @db.Timestamptz(6)
+
+  campaigns AdCampaign[]
+  invoices  AdInvoice[]
+}
+
+model AdPricingRule {
+  id                   String   @id @default(uuid()) @db.Uuid
+  name                 String   @db.VarChar(120)
+  isActive             Boolean  @default(true)
+  campaignCreateFee    Decimal  @default(0) @db.Decimal(14, 2)
+  creativeReviewFee    Decimal  @default(0) @db.Decimal(14, 2)
+  homepageSlotDailyFee Decimal  @default(500) @db.Decimal(14, 2)
+  categorySlotDailyFee Decimal  @default(250) @db.Decimal(14, 2)
+  featuredListingFee   Decimal  @default(300) @db.Decimal(14, 2)
+  minCpcBid            Decimal  @default(2) @db.Decimal(14, 2)
+  minCpmBid            Decimal  @default(50) @db.Decimal(14, 2)
+  locationSurchargePct Decimal  @default(0) @db.Decimal(6, 3)
+  festivalSurchargePct Decimal  @default(0) @db.Decimal(6, 3)
+  urgentApprovalFee    Decimal  @default(0) @db.Decimal(14, 2)
+  taxRatePct           Decimal  @default(13) @db.Decimal(6, 3)
+  updatedBy            String   @db.VarChar(64)
+  createdAt            DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt            DateTime @updatedAt @db.Timestamptz(6)
+}
+
+model AdCampaign {
+  id                String   @id @default(uuid()) @db.Uuid
+  adAccountId       String   @db.Uuid
+  vendorId          String   @db.VarChar(64)
+  name              String   @db.VarChar(160)
+  adType            String   @db.VarChar(48) // SPONSORED_PRODUCT | SPONSORED_SEARCH | CATEGORY_BANNER | HOMEPAGE_BANNER | PROMO_BANNER | BRAND_STORE | KEYWORD | FEATURED | FESTIVAL
+  billingModel      String   @db.VarChar(32) // CPC | CPM | FIXED_SLOT | FEATURED
+  billingMode       String   @default("PREPAID") @db.VarChar(24) // PREPAID | POSTPAID
+  placement         String   @db.VarChar(48)
+  categoryId        String?  @db.VarChar(64)
+  targetKeywords    String[]
+  targetLocations   String[]
+  dailyBudget       Decimal  @db.Decimal(14, 2)
+  totalBudget       Decimal  @db.Decimal(14, 2)
+  bidAmount         Decimal  @default(0) @db.Decimal(14, 2)
+  extraChargesTotal Decimal  @default(0) @db.Decimal(14, 2)
+  taxAmount         Decimal  @default(0) @db.Decimal(14, 2)
+  spentAmount       Decimal  @default(0) @db.Decimal(14, 2)
+  todaySpend        Decimal  @default(0) @db.Decimal(14, 2)
+  impressionsCount  Int      @default(0)
+  validClicksCount  Int      @default(0)
+  fraudClicksCount  Int      @default(0)
+  conversionsCount  Int      @default(0)
+  attributedRevenue Decimal  @default(0) @db.Decimal(14, 2)
+  startDate         DateTime @db.Timestamptz(6)
+  endDate           DateTime @db.Timestamptz(6)
+  status            String   @default("SUBMITTED") @db.VarChar(32) // DRAFT | SUBMITTED | UNDER_REVIEW | APPROVED | REJECTED | SCHEDULED | ACTIVE | PAUSED | BUDGET_EXHAUSTED | COMPLETED | CANCELLED | BILLING_HOLD
+  rejectionReason   String?  @db.VarChar(500)
+  reviewedBy        String?  @db.VarChar(64)
+  createdAt         DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt         DateTime @updatedAt @db.Timestamptz(6)
+
+  adAccount     AdAccount           @relation(fields: [adAccountId], references: [id], onDelete: Cascade)
+  products      AdCampaignProduct[]
+  billingEvents AdBillingEvent[]
+
+  @@index([vendorId, status])
+  @@index([status, startDate, endDate])
+}
+
+model AdCampaignProduct {
+  id         String @id @default(uuid()) @db.Uuid
+  campaignId String @db.Uuid
+  productId  String @db.VarChar(64)
+
+  campaign AdCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+
+  @@unique([campaignId, productId])
+}
+
+model AdBillingEvent {
+  id             String   @id @default(uuid()) @db.Uuid
+  campaignId     String   @db.Uuid
+  vendorId       String   @db.VarChar(64)
+  eventType      String   @db.VarChar(32) // IMPRESSION | CLICK | CONVERSION | CREATE_FEE | SLOT_FEE | PREPAID_TOPUP | INVOICE_PAYMENT | CREDIT_ADJ
+  valid          Boolean  @default(true)
+  fraudReason    String?  @db.VarChar(200)
+  amount         Decimal  @default(0) @db.Decimal(14, 2)
+  taxAmount      Decimal  @default(0) @db.Decimal(14, 2)
+  idempotencyKey String   @unique @db.VarChar(150)
+  ipHash         String?  @db.VarChar(128)
+  userAgentHash  String?  @db.VarChar(128)
+  createdAt      DateTime @default(now()) @db.Timestamptz(6)
+
+  campaign AdCampaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+
+  @@index([campaignId, createdAt(sort: Desc)])
+  @@index([vendorId, createdAt(sort: Desc)])
+}
+
+model AdInvoice {
+  id             String    @id @default(uuid()) @db.Uuid
+  invoiceNumber  String    @unique @db.VarChar(48)
+  adAccountId    String    @db.Uuid
+  vendorId       String    @db.VarChar(64)
+  campaignId     String?   @db.Uuid
+  subtotalAmount Decimal   @db.Decimal(14, 2)
+  taxAmount      Decimal   @db.Decimal(14, 2)
+  totalAmount    Decimal   @db.Decimal(14, 2)
+  status         String    @default("ISSUED") @db.VarChar(24) // ISSUED | PAID | OVERDUE | VOID
+  dueDate        DateTime  @db.Timestamptz(6)
+  paidAt         DateTime? @db.Timestamptz(6)
+  paymentRef     String?   @db.VarChar(128)
+  createdAt      DateTime  @default(now()) @db.Timestamptz(6)
+
+  adAccount AdAccount @relation(fields: [adAccountId], references: [id], onDelete: Cascade)
+
+  @@index([vendorId, status])
+}
+
+// ============================================================================
+// POLICIES, TERMS & CONDITIONS VERSIONING, CONSENT & MAKER-CHECKER
+// ============================================================================
+
+model PolicyDocumentVersion {
+  id                String             @id @default(uuid()) @db.Uuid
+  policyType        PolicyDocumentType
+  version           String             @db.VarChar(32)
+  title             String             @db.VarChar(180)
+  summary           String?            @db.VarChar(500)
+  contentMarkdown   String             @db.Text
+  targetRoles       String[]
+  effectiveDate     DateTime           @db.Timestamptz(6)
+  status            String             @default("DRAFT") @db.VarChar(24) // DRAFT | PUBLISHED | RETIRED
+  requiresReconsent Boolean            @default(true)
+  publishedBy       String?            @db.VarChar(64)
+  publishedAt       DateTime?          @db.Timestamptz(6)
+  createdBy         String             @db.VarChar(64)
+  createdAt         DateTime           @default(now()) @db.Timestamptz(6)
+  updatedAt         DateTime           @updatedAt @db.Timestamptz(6)
+
+  consents UserPolicyConsent[]
+
+  @@unique([policyType, version])
+  @@index([policyType, status])
+}
+
+model UserPolicyConsent {
+  id              String             @id @default(uuid()) @db.Uuid
+  userId          String             @db.VarChar(64)
+  userRole        String             @db.VarChar(48)
+  policyVersionId String             @db.Uuid
+  policyType      PolicyDocumentType
+  version         String             @db.VarChar(32)
+  consentStatus   String             @default("ACCEPTED") @db.VarChar(24) // ACCEPTED | WITHDRAWN
+  ipAddress       String?            @db.VarChar(64)
+  userAgent       String?            @db.VarChar(255)
+  acceptedAt      DateTime           @default(now()) @db.Timestamptz(6)
+
+  policyVersion PolicyDocumentVersion @relation(fields: [policyVersionId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, policyVersionId])
+  @@index([userId, policyType])
+}
+
+model MakerCheckerRequest {
+  id          String    @id @default(uuid()) @db.Uuid
+  actionType  String    @db.VarChar(64)
+  module      String    @db.VarChar(48)
+  entityId    String    @db.VarChar(64)
+  payloadJson Json
+  makerId     String    @db.VarChar(64)
+  makerRole   String    @db.VarChar(48)
+  checkerId   String?   @db.VarChar(64)
+  checkerRole String?   @db.VarChar(48)
+  status      String    @default("PENDING") @db.VarChar(24) // PENDING | APPROVED | REJECTED
+  reason      String?   @db.VarChar(500)
+  reviewedAt  DateTime? @db.Timestamptz(6)
+  createdAt   DateTime  @default(now()) @db.Timestamptz(6)
+
+  @@index([status, createdAt(sort: Desc)])
+}
+
+model TransactionalOutbox {
+  id            String    @id @default(uuid()) @db.Uuid
+  eventId       String    @unique @db.VarChar(64)
+  aggregateType String    @db.VarChar(64)
+  aggregateId   String    @db.VarChar(64)
+  eventName     String    @db.VarChar(128)
+  payload       Json
+  published     Boolean   @default(false)
+  retryCount    Int       @default(0)
+  publishedAt   DateTime? @db.Timestamptz(6)
+  createdAt     DateTime  @default(now()) @db.Timestamptz(6)
+
+  @@index([published, createdAt])
+}
+
+model IdempotencyRecord {
+  id           String   @id @default(uuid()) @db.Uuid
+  scope        String   @db.VarChar(64)
+  key          String   @db.VarChar(150)
+  requestHash  String   @db.VarChar(128)
+  responseJson Json?
+  expiresAt    DateTime @db.Timestamptz(6)
+  createdAt    DateTime @default(now()) @db.Timestamptz(6)
+
+  @@unique([scope, key])
+  @@index([expiresAt])
+}
+
+model AuditRecord {
+  id         String   @id @default(uuid()) @db.Uuid
+  service    String   @db.VarChar(64)
+  actorId    String   @db.VarChar(64)
+  actorRole  String   @db.VarChar(48)
+  action     String   @db.VarChar(128)
+  entityType String   @db.VarChar(64)
+  entityId   String   @db.VarChar(64)
+  beforeJson Json?
+  afterJson  Json?
+  ipAddress  String?  @db.VarChar(64)
+  createdAt  DateTime @default(now()) @db.Timestamptz(6)
+
+  @@index([service, entityType, entityId])
+  @@index([actorId, createdAt(sort: Desc)])
+}
+
+model SellerBankAccount {
+  id                     String    @id @default(uuid()) @db.Uuid
+  sellerId               String    @unique @db.VarChar(64)
+  accountHolderName      String    @db.VarChar(160)
+  bankName               String    @db.VarChar(160)
+  maskedAccountNumber    String    @db.VarChar(32)
+  encryptedAccountNumber String    @db.Text
+  ifscCode               String    @db.VarChar(32)
+  branchName             String    @db.VarChar(120)
+  accountType            String    @db.VarChar(32)
+  cancelledChequeDocId   String?   @db.VarChar(256)
+  verificationStatus     String    @default("PENDING") @db.VarChar(32) // PENDING | VERIFIED | FAILED
+  verificationReference  String?   @db.VarChar(128)
+  verifiedAt             DateTime? @db.Timestamptz(6)
+  createdAt              DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt              DateTime  @updatedAt @db.Timestamptz(6)
+
+  @@index([verificationStatus])
+}
+
+model SellerAgreement {
+  id                             String   @id @default(uuid()) @db.Uuid
+  sellerId                       String   @db.VarChar(64)
+  version                        String   @db.VarChar(32)
+  sellerTermsAndConditions       Boolean
+  privacyPolicy                  Boolean
+  commissionAndMarketplaceFees   Boolean
+  returnAndRefundPolicy          Boolean
+  productAuthenticityDeclaration Boolean
+  taxComplianceDeclaration       Boolean
+  prohibitedProductsPolicy       Boolean
+  ipAddress                      String?  @db.VarChar(64)
+  acceptedAt                     DateTime @default(now()) @db.Timestamptz(6)
+
+  @@unique([sellerId, version])
+  @@index([sellerId])
+}
+
+model SellerAuditLog {
+  id             String   @id @default(uuid()) @db.Uuid
+  sellerId       String   @db.VarChar(64)
+  actorId        String   @db.VarChar(64)
+  actorRole      String   @db.VarChar(48)
+  action         String   @db.VarChar(128)
+  previousStatus String?  @db.VarChar(48)
+  newStatus      String?  @db.VarChar(48)
+  notes          String?  @db.Text
+  metadata       Json?
+  createdAt      DateTime @default(now()) @db.Timestamptz(6)
+
+  @@index([sellerId, createdAt(sort: Desc)])
+}

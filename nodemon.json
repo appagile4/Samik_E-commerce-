@@ -1,0 +1,11 @@
+{
+  "ext": "ts,json",
+  "ignore": [
+    "dist/**",
+    "node_modules/**",
+    "coverage/**",
+    "**/*.spec.ts",
+    "**/*.e2e-spec.ts"
+  ],
+  "delay": 500
+}

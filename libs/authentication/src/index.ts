@@ -1,0 +1,126 @@
+import {
+  CanActivate,
+  createParamDecorator,
+  ExecutionContext,
+  Global,
+  Injectable,
+  Module,
+  SetMetadata,
+  UnauthorizedException,
+} from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { Reflector } from '@nestjs/core';
+import { JwtModule, JwtService } from '@nestjs/jwt';
+import type { Request } from 'express';
+import { RequestUserContext } from '@app/common';
+import { CryptoSecurityUtil } from './crypto-security.util';
+
+export * from './crypto-security.util';
+
+export const IS_PUBLIC_KEY = 'isPublic';
+export const Public = () => SetMetadata(IS_PUBLIC_KEY, true);
+
+export const IS_INTERNAL_CALL_KEY = 'isInternalServiceOnly';
+export const InternalOnly = () => SetMetadata(IS_INTERNAL_CALL_KEY, true);
+
+export const CurrentUser = createParamDecorator(
+  (data: keyof RequestUserContext | undefined, ctx: ExecutionContext) => {
+    const req = ctx.switchToHttp().getRequest<Request & { user?: RequestUserContext }>();
+    const user = req.user;
+    return data ? user?.[data] : user;
+  },
+);
+
+@Injectable()
+export class JwtAuthGuard implements CanActivate {
+  constructor(
+    private readonly reflector: Reflector,
+    private readonly jwtService: JwtService,
+    private readonly configService: ConfigService,
+  ) {}
+
+  async canActivate(context: ExecutionContext): Promise<boolean> {
+    const isPublic = this.reflector.getAllAndOverride<boolean>(IS_PUBLIC_KEY, [
+      context.getHandler(),
+      context.getClass(),
+    ]);
+    if (isPublic) return true;
+
+    const req = context.switchToHttp().getRequest<
+      Request & { user?: RequestUserContext; isInternalServiceCall?: boolean }
+    >();
+    const authHeader = req.headers.authorization;
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+      const token = authHeader.slice(7).trim();
+      try {
+        const payload = await this.jwtService.verifyAsync<
+          RequestUserContext & { sub?: string; iat?: number }
+        >(token, { secret: this.configService.getOrThrow<string>('JWT_ACCESS_SECRET') });
+        req.user = {
+          userId: payload.userId || payload.sub || '',
+          email: payload.email,
+          role: payload.role,
+          permissions: Array.isArray(payload.permissions) ? payload.permissions : [],
+          vendorId: payload.vendorId,
+          deliveryPartnerId: payload.deliveryPartnerId,
+          sessionId: payload.sessionId,
+          iat: payload.iat,
+          employeeId: payload.employeeId,
+          supportDepartment: payload.supportDepartment,
+          supportRole: payload.supportRole,
+          ticketAccessScope: payload.ticketAccessScope,
+          bloggerId: payload.bloggerId,
+          bloggerRole: payload.bloggerRole,
+          username: payload.username,
+          assignedBlogCategories: Array.isArray(payload.assignedBlogCategories)
+            ? payload.assignedBlogCategories
+            : undefined,
+        };
+        return true;
+      } catch {
+        throw new UnauthorizedException({
+          message: 'Invalid or expired access token',
+          errorCode: 'INVALID_ACCESS_TOKEN',
+        });
+      }
+    }
+
+    // Internal signed gateway-to-service / service-to-service trust header fallback (prevents spoofing)
+    const contextHeader = req.headers['x-internal-user-context'];
+    const sigHeader = req.headers['x-internal-signature'];
+    const callerServiceHeader = req.headers['x-internal-service-caller'];
+    if (typeof contextHeader === 'string' && typeof sigHeader === 'string') {
+      const internalSecret = this.configService.getOrThrow<string>('INTERNAL_SERVICE_SECRET');
+      if (CryptoSecurityUtil.verifyHmacHash(contextHeader, internalSecret, sigHeader)) {
+        req.user = JSON.parse(
+          Buffer.from(contextHeader, 'base64').toString('utf8'),
+        ) as RequestUserContext;
+        if (typeof callerServiceHeader === 'string' && callerServiceHeader.trim().length > 0) {
+          req.isInternalServiceCall = true;
+        }
+        return true;
+      }
+    }
+
+    throw new UnauthorizedException({
+      message: 'Authentication token required',
+      errorCode: 'UNAUTHORIZED',
+    });
+  }
+}
+
+@Global()
+@Module({
+  imports: [
+    JwtModule.registerAsync({
+      inject: [ConfigService],
+      useFactory: (config: ConfigService) => ({
+        secret: config.getOrThrow<string>('JWT_ACCESS_SECRET'),
+        signOptions: { expiresIn: config.get<string>('JWT_ACCESS_EXPIRY', '15m') as '15m' },
+      }),
+    }),
+  ],
+  providers: [JwtAuthGuard],
+  exports: [JwtModule, JwtAuthGuard],
+})
+export class AuthenticationModule {}

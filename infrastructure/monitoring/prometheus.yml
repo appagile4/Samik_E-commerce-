@@ -1,0 +1,19 @@
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  - job_name: 'shopixo-microservices'
+    metrics_path: /metrics
+    static_configs:
+      - targets:
+          - 'api-gateway:3000'
+          - 'identity-service:3001'
+          - 'user-service:3002'
+          - 'seller-service:3003'
+          - 'catalog-service:3004'
+          - 'commerce-service:3005'
+          - 'order-service:3006'
+          - 'inventory-service:3007'
+          - 'finance-service:3008'
+          - 'logistics-service:3009'
+          - 'engagement-service:3010'

@@ -1,0 +1,111 @@
+import { Injectable, NotFoundException } from '@nestjs/common';
+import { InjectModel } from '@nestjs/mongoose';
+import type { Model } from 'mongoose';
+import { PaginationQueryDto } from '@app/common';
+import { CreateAddressDto, UpsertProfileDto } from './dto/user.dto';
+import {
+  CustomerAddress,
+  CustomerAddressDocument,
+  CustomerProfile,
+  CustomerProfileDocument,
+} from './schemas/user.schemas';
+
+@Injectable()
+export class UserService {
+  constructor(
+    @InjectModel(CustomerProfile.name)
+    private readonly profileModel: Model<CustomerProfileDocument>,
+    @InjectModel(CustomerAddress.name)
+    private readonly addressModel: Model<CustomerAddressDocument>,
+  ) {}
+
+  async getOrCreateProfile(userId: string, email: string) {
+    const existing = await this.profileModel.findOne({ userId }).lean();
+    if (existing) return existing;
+    const created = await this.profileModel.create({
+      userId,
+      email: email.toLowerCase(),
+      fullName: email.split('@')[0],
+    });
+    return created.toObject();
+  }
+
+  async updateProfile(userId: string, email: string, dto: UpsertProfileDto) {
+    return this.profileModel.findOneAndUpdate(
+      { userId },
+      { $set: { ...dto, email: email.toLowerCase() } },
+      { upsert: true, new: true },
+    );
+  }
+
+  async requestAccountDeletion(userId: string) {
+    const updated = await this.profileModel.findOneAndUpdate(
+      { userId },
+      { $set: { deletionRequested: true, deletionRequestedAt: new Date() } },
+      { new: true },
+    );
+    if (!updated) throw new NotFoundException('Customer profile not found');
+    return updated;
+  }
+
+  async listAddresses(userId: string) {
+    return this.addressModel.find({ userId }).sort({ isDefault: -1, createdAt: -1 }).lean();
+  }
+
+  async addAddress(userId: string, dto: CreateAddressDto) {
+    if (dto.isDefault) {
+      await this.addressModel.updateMany({ userId }, { $set: { isDefault: false } });
+    }
+    const existingCount = await this.addressModel.countDocuments({ userId });
+    return this.addressModel.create({
+      userId,
+      ...dto,
+      isDefault: dto.isDefault ?? existingCount === 0,
+    });
+  }
+
+  async updateAddress(userId: string, addressId: string, dto: Partial<CreateAddressDto>) {
+    if (dto.isDefault) {
+      await this.addressModel.updateMany({ userId }, { $set: { isDefault: false } });
+    }
+    const updated = await this.addressModel.findOneAndUpdate(
+      { _id: addressId, userId },
+      { $set: dto },
+      { new: true },
+    );
+    if (!updated) throw new NotFoundException('Address not found');
+    return updated;
+  }
+
+  async deleteAddress(userId: string, addressId: string) {
+    const deleted = await this.addressModel.findOneAndDelete({ _id: addressId, userId });
+    if (!deleted) throw new NotFoundException('Address not found');
+    return { deleted: true, addressId };
+  }
+
+  async listCustomersAdmin(query: PaginationQueryDto & { search?: string }) {
+    const filter: Record<string, unknown> = {};
+    if (query.search) {
+      const escaped = query.search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      filter.$or = [
+        { fullName: { $regex: escaped, $options: 'i' } },
+        { email: { $regex: escaped, $options: 'i' } },
+        { phone: { $regex: escaped, $options: 'i' } },
+      ];
+    }
+    const skip = (query.page - 1) * query.limit;
+    const [items, total] = await Promise.all([
+      this.profileModel.find(filter).sort({ createdAt: -1 }).skip(skip).limit(query.limit).lean(),
+      this.profileModel.countDocuments(filter),
+    ]);
+    return {
+      items,
+      meta: {
+        page: query.page,
+        limit: query.limit,
+        total,
+        totalPages: Math.ceil(total / query.limit) || 1,
+      },
+    };
+  }
+}

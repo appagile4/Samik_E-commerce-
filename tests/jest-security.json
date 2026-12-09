@@ -1,0 +1,26 @@
+{
+  "moduleFileExtensions": ["js", "json", "ts"],
+  "rootDir": "..",
+  "testEnvironment": "node",
+  "testRegex": "security\\.e2e-spec\\.ts$",
+  "transform": {
+    "^.+\\.(t|j)s$": "ts-jest"
+  },
+  "moduleNameMapper": {
+    "^@app/common(|/.*)$": "<rootDir>/libs/common/src$1",
+    "^@app/config(|/.*)$": "<rootDir>/libs/config/src$1",
+    "^@app/database(|/.*)$": "<rootDir>/libs/database/src$1",
+    "^@app/mongodb(|/.*)$": "<rootDir>/libs/mongodb/src$1",
+    "^@app/postgresql(|/.*)$": "<rootDir>/libs/postgresql/src$1",
+    "^@app/redis(|/.*)$": "<rootDir>/libs/redis/src$1",
+    "^@app/rabbitmq(|/.*)$": "<rootDir>/libs/rabbitmq/src$1",
+    "^@app/authentication(|/.*)$": "<rootDir>/libs/authentication/src$1",
+    "^@app/authorization(|/.*)$": "<rootDir>/libs/authorization/src$1",
+    "^@app/validation(|/.*)$": "<rootDir>/libs/validation/src$1",
+    "^@app/logging(|/.*)$": "<rootDir>/libs/logging/src$1",
+    "^@app/exception-handling(|/.*)$": "<rootDir>/libs/exception-handling/src$1",
+    "^@app/event-contracts(|/.*)$": "<rootDir>/libs/event-contracts/src$1",
+    "^@app/cloudinary(|/.*)$": "<rootDir>/libs/cloudinary/src$1",
+    "^@app/monitoring(|/.*)$": "<rootDir>/libs/monitoring/src$1"
+  }
+}
