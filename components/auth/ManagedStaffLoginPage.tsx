@@ -45,7 +45,7 @@ export interface ManagedStaffLoginProps {
 function ManagedLoginInner(props: ManagedStaffLoginProps) {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { user, setSession, clearSession } = useAppContext();
+  const { user, setSession, clearSession, logout } = useAppContext();
 
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
@@ -262,7 +262,7 @@ function ManagedLoginInner(props: ManagedStaffLoginProps) {
                       Go to My Dashboard
                     </Button>
                   </Link>
-                  <Button size="sm" variant="danger" onClick={clearSession}>
+                  <Button size="sm" variant="danger" onClick={() => void logout()}>
                     <LogOut className="h-3.5 w-3.5" /> Sign Out
                   </Button>
                 </div>

@@ -15,10 +15,17 @@ export function formatUserFriendlyErrorMessage(
     return 'The reference ID entered is not valid. Please check it and try again.';
   }
   if (
-    /ECONNREFUSED|ENOTFOUND|ETIMEDOUT|ECONNRESET|Failed to fetch|fetch failed|NetworkError|API Gateway/i.test(
+    /SMTP|BadCredentials|Invalid login|535-5\.7\.8|Email verification service|Email SMTP service|OTP email/i.test(
+      msg,
+    )
+  ) {
+    return 'Email verification delivery is temporarily unavailable due to mail server authentication. Please use Password or Google Sign-In, or ask an administrator to refresh Backend SMTP credentials.';
+  }
+  if (
+    /ECONNREFUSED|ENOTFOUND|ETIMEDOUT|ECONNRESET|Failed to fetch|fetch failed|NetworkError|API Gateway|down or unreachable/i.test(
       msg,
     ) ||
-    (statusCode !== undefined && statusCode >= 502)
+    (statusCode !== undefined && statusCode >= 502 && (!msg || /^Request failed \(\d+\)$/i.test(msg)))
   ) {
     return 'We are having trouble reaching our servers right now. Please check your connection and try again.';
   }
@@ -207,7 +214,10 @@ export async function apiRequest<T>(
       .filter(Boolean);
     const rawCombined = detailMsgs.length > 0 ? detailMsgs.join(' · ') : baseMsg;
     const msg = formatUserFriendlyErrorMessage(rawCombined, response.status);
-    throw new ApiClientError(msg, response.status, code, errs, response.status >= 502);
+    const isConnectivityFailure =
+      code === 'SERVICE_UNREACHABLE' ||
+      /We are having trouble reaching our servers/i.test(msg);
+    throw new ApiClientError(msg, response.status, code, errs, isConnectivityFailure);
   }
 
   if (parsed && typeof parsed === 'object' && 'data' in parsed && 'success' in parsed) {

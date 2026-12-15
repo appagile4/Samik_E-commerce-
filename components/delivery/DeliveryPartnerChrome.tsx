@@ -3,13 +3,16 @@
 import React, { useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
-import { Bike, FileCheck2, Menu, ShieldCheck, X } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { Bike, FileCheck2, LogOut, Menu, ShieldCheck, X } from "lucide-react";
+import { UniversalNotificationBell } from "@/components/notifications/UniversalNotificationBell";
 import { useAppContext } from "@/components/providers/AppProviders";
 import { Button } from "@/components/ui/Button";
 import { StoreDownloadButtons } from "@/components/delivery/StoreDownloadButtons";
 
 export function DeliveryPartnerHeader() {
-  const { user } = useAppContext();
+  const router = useRouter();
+  const { user, logout } = useAppContext();
   const [mobileOpen, setMobileOpen] = useState(false);
   const isDeliveryUser = user?.role === "DELIVERY_PARTNER";
 
@@ -76,11 +79,24 @@ export function DeliveryPartnerHeader() {
             </Button>
           </Link>
           {isDeliveryUser ? (
-            <Link href="/delivery/onboarding">
-              <Button size="sm" variant="accent">
-                <FileCheck2 className="h-3.5 w-3.5" /> 7-Step KYC Onboarding
+            <div className="flex items-center gap-2">
+              <UniversalNotificationBell centerHref="/delivery-partner/notifications" label="Alerts" />
+              <Link href="/delivery/onboarding">
+                <Button size="sm" variant="accent">
+                  <FileCheck2 className="h-3.5 w-3.5" /> 7-Step KYC Onboarding
+                </Button>
+              </Link>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={async () => {
+                  await logout();
+                  router.push('/delivery/login');
+                }}
+              >
+                <LogOut className="h-3.5 w-3.5" /> Sign Out
               </Button>
-            </Link>
+            </div>
           ) : (
             <div className="flex items-center gap-2">
               <Link href="/delivery/login">
@@ -136,15 +152,32 @@ export function DeliveryPartnerHeader() {
               Rider App Download
             </Link>
             <Link
-              href="/delivery-partner/application-status"
+              href={
+                isDeliveryUser
+                  ? "/delivery-partner/notifications"
+                  : "/delivery-partner/application-status"
+              }
               onClick={() => setMobileOpen(false)}
               className="rounded bg-[#F8FAFC] p-2.5"
             >
-              Application Status
+              {isDeliveryUser ? "Notifications & Alerts" : "Application Status"}
             </Link>
           </div>
           <div className="flex gap-2 pt-1">
-            {!isDeliveryUser && (
+            {isDeliveryUser ? (
+              <Button
+                fullWidth
+                size="sm"
+                variant="outline"
+                onClick={async () => {
+                  setMobileOpen(false);
+                  await logout();
+                  router.push('/delivery/login');
+                }}
+              >
+                <LogOut className="h-3.5 w-3.5" /> Sign Out
+              </Button>
+            ) : (
               <Link
                 href="/delivery/login"
                 onClick={() => setMobileOpen(false)}

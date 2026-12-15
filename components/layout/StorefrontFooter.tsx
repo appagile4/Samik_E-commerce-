@@ -133,6 +133,14 @@ export function StorefrontFooter() {
                 Saved Wishlist
               </Link>
             </li>
+            <li>
+              <Link
+                href="/blog"
+                className="hover:text-[#FFEA05] transition-colors"
+              >
+                Shopixo Blog &amp; Guides
+              </Link>
+            </li>
           </ul>
         </div>
 

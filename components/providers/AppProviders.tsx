@@ -1,21 +1,46 @@
 'use client';
 
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { BellRing, ExternalLink, X } from 'lucide-react';
 import { io, type Socket } from 'socket.io-client';
-import { SellerStoreProvider } from '@/components/providers/SellerStoreProvider';
+import { WebPushPermissionPrompt } from '@/components/notifications/WebPushPermissionPrompt';
 import { apiRequest, getStoredTokens, refreshAuthSession, setStoredTokens } from '@/lib/api-client';
-import { unregisterBrowserPushSubscription } from '@/lib/push-notifications';
+import { resolveSafeNotificationRoute } from '@/lib/firebase/config';
+import {
+  claimNotificationDisplaySlot,
+  subscribeFirebaseForegroundMessages,
+} from '@/lib/firebase/messaging';
+import {
+  syncGrantedBrowserPushSubscription,
+  unregisterBrowserPushSubscription,
+} from '@/lib/push-notifications';
 import { buildPortalUnauthorizedMessage, isCustomerRole } from '@/lib/rbac';
 import { clearSessionWishlistStorage } from '@/lib/wishlist';
 import type { AuthUser } from '@/lib/types';
 import { NEPAL_DELIVERY_HUBS } from '@/lib/utils';
+import { useAppDispatch } from '@/store';
+import { sellerApi } from '@/store/sellerApi';
 
 export interface DeliveryZoneSelection {
   name: string;
   district: string;
   lat: number;
   lng: number;
+}
+
+export interface LiveNotificationItem {
+  _id?: string;
+  eventId?: string;
+  title: string;
+  body: string;
+  category?: string;
+  priority?: 'LOW' | 'NORMAL' | 'HIGH' | 'URGENT';
+  actionUrl?: string | null;
+  description?: string | null;
+  imageUrl?: string | null;
+  createdAt?: string;
 }
 
 interface AppContextValue {
@@ -29,7 +54,7 @@ interface AppContextValue {
   refreshSession: () => Promise<AuthUser | null>;
   logout: () => Promise<void>;
   refreshUser: () => Promise<void>;
-  notifications: Array<{ _id?: string; title: string; body: string; createdAt?: string }>;
+  notifications: LiveNotificationItem[];
 }
 
 const AppContext = createContext<AppContextValue | undefined>(undefined);
@@ -38,6 +63,9 @@ const USER_STORAGE_KEY = 'shopixo_auth_user';
 const ZONE_STORAGE_KEY = 'shopixo_delivery_zone';
 
 export function AppProviders({ children }: { children: React.ReactNode }) {
+  const router = useRouter();
+  const dispatch = useAppDispatch();
+
   const [queryClient] = useState(
     () =>
       new QueryClient({
@@ -56,9 +84,40 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
   const [deliveryZone, setDeliveryZoneState] = useState<DeliveryZoneSelection>({
     ...NEPAL_DELIVERY_HUBS[0],
   });
-  const [notifications, setNotifications] = useState<
-    Array<{ _id?: string; title: string; body: string; createdAt?: string }>
-  >([]);
+  const [notifications, setNotifications] = useState<LiveNotificationItem[]>([]);
+  const [foregroundBanner, setForegroundBanner] = useState<LiveNotificationItem | null>(null);
+
+  const pushIncomingNotification = useCallback(
+    (raw: LiveNotificationItem) => {
+      const dedupeKey = raw.eventId || raw._id;
+      if (!claimNotificationDisplaySlot(dedupeKey)) {
+        return;
+      }
+
+      const normalized: LiveNotificationItem = {
+        ...raw,
+        actionUrl: raw.actionUrl ? resolveSafeNotificationRoute(raw.actionUrl) : raw.actionUrl,
+        createdAt: raw.createdAt || new Date().toISOString(),
+      };
+
+      setNotifications((prev) => {
+        const filtered = normalized._id ? prev.filter((item) => item._id !== normalized._id) : prev;
+        return [normalized, ...filtered].slice(0, 30);
+      });
+      setForegroundBanner(normalized);
+      void queryClient.invalidateQueries({ queryKey: ['customer-notifications'] });
+      dispatch(sellerApi.util.invalidateTags(['NotificationCenter']));
+    },
+    [dispatch, queryClient],
+  );
+
+  useEffect(() => {
+    if (!foregroundBanner) return;
+    const timer = window.setTimeout(() => {
+      setForegroundBanner(null);
+    }, 6000);
+    return () => window.clearTimeout(timer);
+  }, [foregroundBanner]);
 
   const clearSession = useCallback(() => {
     setStoredTokens(null);
@@ -67,9 +126,11 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
     }
     clearSessionWishlistStorage();
     setNotifications([]);
+    setForegroundBanner(null);
     setUser(null);
     queryClient.clear();
-  }, [queryClient]);
+    dispatch(sellerApi.util.resetApiState());
+  }, [dispatch, queryClient]);
 
   const refreshUser = useCallback(async () => {
     const tokens = getStoredTokens();
@@ -129,30 +190,83 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
     return () => clearTimeout(timer);
   }, [refreshUser]);
 
+  // Socket.IO + Firebase Web SDK foreground listener + SW click/rotation sync
   useEffect(() => {
     const tokens = getStoredTokens();
-    if (!user || !tokens?.accessToken) return;
+    if (!user?.id || !tokens?.accessToken) return;
 
     const wsUrl = process.env.NEXT_PUBLIC_WS_URL || 'http://localhost:3010/realtime';
     let socket: Socket | null = null;
     try {
       socket = io(wsUrl, {
         auth: { token: tokens.accessToken },
-        transports: ['websocket'],
-        reconnectionAttempts: 2,
+        transports: ['websocket', 'polling'],
+        reconnection: true,
+        reconnectionDelay: 1500,
+        reconnectionAttempts: 8,
       });
-      socket.on('notification', (payload: { _id?: string; title: string; body: string }) => {
-        setNotifications((prev) => [payload, ...prev].slice(0, 30));
-        void queryClient.invalidateQueries({ queryKey: ['customer-notifications'] });
+      socket.on('notification', (payload: LiveNotificationItem) => {
+        if (!payload?.title) return;
+        pushIncomingNotification(payload);
       });
     } catch {
       // graceful when realtime ws server is offline
     }
 
-    return () => {
-      socket?.disconnect();
+    let unsubscribeFcm: (() => void) | null = null;
+    let active = true;
+
+    void syncGrantedBrowserPushSubscription();
+    void subscribeFirebaseForegroundMessages((item) => {
+      if (!active) return;
+      pushIncomingNotification({
+        _id: item.notificationId,
+        eventId: item.eventId,
+        title: item.title,
+        body: item.body,
+        actionUrl: item.actionUrl,
+        category: item.category,
+        priority: item.priority as LiveNotificationItem['priority'],
+        imageUrl: item.imageUrl,
+      });
+    }).then((unsub) => {
+      if (active) unsubscribeFcm = unsub;
+      else unsub();
+    });
+
+    const handleServiceWorkerMessage = (event: MessageEvent) => {
+      const msg = event.data as
+        | { type?: string; notificationId?: string; actionUrl?: string }
+        | undefined;
+      if (!msg?.type) return;
+
+      if (msg.type === 'SHOPIXO_NOTIFICATION_CLICK') {
+        const target = resolveSafeNotificationRoute(msg.actionUrl, '/notifications');
+        if (msg.notificationId) {
+          void apiRequest(`/notifications/${encodeURIComponent(msg.notificationId)}/click`, {
+            method: 'POST',
+          }).catch(() => undefined);
+        }
+        dispatch(sellerApi.util.invalidateTags(['NotificationCenter']));
+        router.push(target);
+      } else if (msg.type === 'SHOPIXO_PUSH_SUBSCRIPTION_CHANGED') {
+        void syncGrantedBrowserPushSubscription();
+      }
     };
-  }, [user]);
+
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', handleServiceWorkerMessage);
+    }
+
+    return () => {
+      active = false;
+      socket?.disconnect();
+      unsubscribeFcm?.();
+      if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', handleServiceWorkerMessage);
+      }
+    };
+  }, [dispatch, pushIncomingNotification, router, user?.id]);
 
   const setDeliveryZone = useCallback((zone: DeliveryZoneSelection) => {
     setDeliveryZoneState(zone);
@@ -163,14 +277,18 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
 
   const oauthExchangeRef = useRef(false);
 
-  const setSession = useCallback((accessToken: string, refreshToken: string, nextUser: AuthUser) => {
-    setStoredTokens({ accessToken, refreshToken });
-    if (typeof window !== 'undefined') {
-      window.localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(nextUser));
-    }
-    setUser(nextUser);
-    queryClient.invalidateQueries();
-  }, [queryClient]);
+  const setSession = useCallback(
+    (accessToken: string, refreshToken: string, nextUser: AuthUser) => {
+      setStoredTokens({ accessToken, refreshToken });
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(nextUser));
+      }
+      setUser(nextUser);
+      queryClient.invalidateQueries();
+      dispatch(sellerApi.util.invalidateTags(['NotificationCenter', 'NotificationPreferences']));
+    },
+    [dispatch, queryClient],
+  );
 
   const updateUser = useCallback((patch: Partial<AuthUser>) => {
     setUser((prev) => {
@@ -236,7 +354,7 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
 
   const logout = useCallback(async () => {
     try {
-      await unregisterBrowserPushSubscription();
+      await unregisterBrowserPushSubscription(false);
       await apiRequest('/auth/logout', { method: 'POST' });
     } catch {
       // clear local session regardless
@@ -246,25 +364,83 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
 
   return (
     <QueryClientProvider client={queryClient}>
-      <SellerStoreProvider>
-        <AppContext.Provider
-          value={{
-            user,
-            authLoading,
-            deliveryZone,
-            setDeliveryZone,
-            setSession,
-            clearSession,
-            updateUser,
-            refreshSession,
-            logout,
-            refreshUser,
-            notifications,
+      <AppContext.Provider
+        value={{
+          user,
+          authLoading,
+          deliveryZone,
+          setDeliveryZone,
+          setSession,
+          clearSession,
+          updateUser,
+          refreshSession,
+          logout,
+          refreshUser,
+          notifications,
+        }}
+      >
+        {children}
+
+        {foregroundBanner && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="fixed right-4 top-4 z-[60] w-[calc(100%-2rem)] max-w-sm rounded-2xl border border-[#BFDBFE] bg-white p-3.5 shadow-2xl"
+          >
+            <div className="flex items-start gap-2.5">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#EEF3FC] text-[#0049C9]">
+                <BellRing className="h-4.5 w-4.5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-xs font-extrabold text-[#0B235B]">
+                  {foregroundBanner.title}
+                </p>
+                <p className="mt-0.5 line-clamp-2 text-[11px] text-[#475569]">
+                  {foregroundBanner.body}
+                </p>
+                <div className="mt-2 flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const notifId = foregroundBanner._id;
+                      const target = resolveSafeNotificationRoute(
+                        foregroundBanner.actionUrl,
+                        '/notifications',
+                      );
+                      setForegroundBanner(null);
+                      if (notifId) {
+                        void apiRequest(`/notifications/${encodeURIComponent(notifId)}/click`, {
+                          method: 'POST',
+                        }).catch(() => undefined);
+                        dispatch(sellerApi.util.invalidateTags(['NotificationCenter']));
+                      }
+                      router.push(target);
+                    }}
+                    className="inline-flex items-center gap-1 text-[11px] font-bold text-[#0049C9] hover:underline cursor-pointer"
+                  >
+                    View Details <ExternalLink className="h-3 w-3" />
+                  </button>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setForegroundBanner(null)}
+                aria-label="Dismiss notification toast"
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        <WebPushPermissionPrompt
+          userId={user?.id}
+          onSubscribed={() => {
+            dispatch(sellerApi.util.invalidateTags(['NotificationCenter', 'NotificationPreferences']));
           }}
-        >
-          {children}
-        </AppContext.Provider>
-      </SellerStoreProvider>
+        />
+      </AppContext.Provider>
     </QueryClientProvider>
   );
 }

@@ -4,9 +4,8 @@ import React, { useState } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import {
-  Bell,
   Bike,
   ChevronDown,
   Flame,
@@ -23,6 +22,7 @@ import {
   User,
   X,
 } from 'lucide-react';
+import { UniversalNotificationBell } from '@/components/notifications/UniversalNotificationBell';
 import { useAppContext } from '@/components/providers/AppProviders';
 import { apiRequest } from '@/lib/api-client';
 import { getCategoryVisual } from '@/lib/marketplace-meta';
@@ -38,64 +38,11 @@ import { useWishlist } from '@/lib/wishlist';
 
 export function StorefrontHeader() {
   const router = useRouter();
-  const queryClient = useQueryClient();
-  const { user, notifications, logout } = useAppContext();
+  const { user, logout } = useAppContext();
   const { count: wishlistCount } = useWishlist(Boolean(user && isCustomerRole(user.role)));
-
-  const notifQuery = useQuery<
-    Array<{
-      _id: string;
-      title: string;
-      body: string;
-      isRead?: boolean;
-      metadata?: Record<string, unknown>;
-      createdAt?: string;
-    }>
-  >({
-    queryKey: ['customer-notifications', user?.id],
-    queryFn: () => apiRequest('/notifications/me'),
-    enabled: Boolean(user?.id),
-    staleTime: 20_000,
-  });
-
-  const markReadMutation = useMutation({
-    mutationFn: (id: string) => apiRequest(`/notifications/${id}/read`, { method: 'PATCH' }),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['customer-notifications'] });
-    },
-  });
-
-  const markAllReadMutation = useMutation({
-    mutationFn: () => apiRequest('/notifications/read-all', { method: 'POST' }),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['customer-notifications'] });
-    },
-  });
-
-  const mergedNotifications = React.useMemo(() => {
-    const server = notifQuery.data ?? [];
-    const seen = new Set(server.map((n) => n._id));
-    const extras = notifications
-      .filter((n) => n._id && !seen.has(n._id))
-      .map((n) => ({
-        _id: n._id || '',
-        title: n.title,
-        body: n.body,
-        isRead: false,
-        metadata: undefined as Record<string, unknown> | undefined,
-        createdAt: n.createdAt,
-      }));
-    return [...extras, ...server].slice(0, 12);
-  }, [notifQuery.data, notifications]);
-
-  const unreadNotifCount = React.useMemo(
-    () => mergedNotifications.filter((n) => !n.isRead).length,
-    [mergedNotifications],
-  );
 
   const [searchTerm, setSearchTerm] = useState('');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [notifOpen, setNotifOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
 
   const { data: categories } = useQuery({
@@ -172,89 +119,7 @@ export function StorefrontHeader() {
 
         {/* Clean Vertical Action Icons */}
         <div className="flex items-center gap-3 sm:gap-5 shrink-0">
-          {user && (
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => setNotifOpen((v) => !v)}
-                aria-label="Notifications"
-                className="relative flex flex-col items-center gap-0.5 text-[#334155] hover:text-[#0049C9] cursor-pointer"
-              >
-                <Bell className="h-5 w-5 stroke-[1.75]" />
-                <span className="hidden text-[11px] font-medium sm:inline">Alerts</span>
-                {unreadNotifCount > 0 && (
-                  <span className="absolute -right-1.5 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#FFEA05] px-1 text-[10px] font-extrabold text-[#00266B]">
-                    {unreadNotifCount}
-                  </span>
-                )}
-              </button>
-
-              {notifOpen && (
-                <div className="absolute right-0 mt-2 w-80 rounded-lg border border-[#E2E8F0] bg-white p-3 shadow-xl z-50">
-                  <div className="mb-2 flex items-center justify-between gap-2">
-                    <p className="text-xs font-bold uppercase tracking-wider text-[#0049C9]">
-                      Notifications {unreadNotifCount > 0 ? `(${unreadNotifCount})` : ''}
-                    </p>
-                    {user && unreadNotifCount > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => markAllReadMutation.mutate()}
-                        className="text-[11px] font-semibold text-[#0049C9] hover:underline cursor-pointer"
-                      >
-                        Mark all read
-                      </button>
-                    )}
-                  </div>
-                  {mergedNotifications.length === 0 ? (
-                    <p className="py-3 text-xs text-[#64748B]">
-                      {user ? 'No notifications yet.' : 'Sign in to view your live order & alert updates.'}
-                    </p>
-                  ) : (
-                    <ul className="max-h-64 space-y-2 overflow-y-auto">
-                      {mergedNotifications.map((n, i) => (
-                        <li key={n._id || i}>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (n._id && !n.isRead && user) {
-                                markReadMutation.mutate(n._id);
-                              }
-                              setNotifOpen(false);
-                              const meta = (n.metadata || {}) as Record<string, string>;
-                              if (meta.orderId) {
-                                router.push('/account?tab=orders');
-                              } else if (meta.ticketId) {
-                                router.push('/support');
-                              } else {
-                                router.push('/notifications');
-                              }
-                            }}
-                            className={`w-full rounded border p-2 text-left text-xs transition cursor-pointer ${
-                              n.isRead
-                                ? 'border-[#E2E8F0] bg-[#F8FAFC]'
-                                : 'border-[#0049C9]/30 bg-[#EFF6FF]'
-                            }`}
-                          >
-                            <p className="font-semibold text-[#0F172A]">{n.title}</p>
-                            <p className="text-[#475569] line-clamp-2">{n.body}</p>
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                  <div className="mt-2.5 border-t border-[#E2E8F0] pt-2 text-center">
-                    <Link
-                      href="/notifications"
-                      onClick={() => setNotifOpen(false)}
-                      className="text-xs font-bold text-[#0049C9] hover:underline"
-                    >
-                      Open Notification Center &amp; Push Settings
-                    </Link>
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
+          {user && <UniversalNotificationBell centerHref="/notifications" label="Alerts" />}
 
           {user ? (
             <div className="relative">

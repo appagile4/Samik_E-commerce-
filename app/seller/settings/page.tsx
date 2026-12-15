@@ -9,6 +9,7 @@ import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { ApiClientError, apiRequest } from '@/lib/api-client';
+import { unregisterBrowserPushSubscription } from '@/lib/push-notifications';
 
 interface ActiveSessionItem {
   id: string;
@@ -139,6 +140,7 @@ export default function SellerSettingsPage() {
               size="sm"
               variant="danger"
               onClick={async () => {
+                await unregisterBrowserPushSubscription(false);
                 await apiRequest('/auth/logout-all', { method: 'POST' }).catch(() => undefined);
                 await logout();
               }}

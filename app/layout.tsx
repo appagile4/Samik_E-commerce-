@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { JetBrains_Mono, Plus_Jakarta_Sans } from 'next/font/google';
 import { AppProviders } from '@/components/providers/AppProviders';
+import { SellerStoreProvider } from '@/components/providers/SellerStoreProvider';
 import './globals.css';
 
 const plusJakarta = Plus_Jakarta_Sans({
@@ -27,7 +28,9 @@ export default function RootLayout({ children }: LayoutProps<'/'>) {
       className={`${plusJakarta.variable} ${jetBrainsMono.variable} h-full antialiased`}
     >
       <body className="min-h-full bg-[var(--surface-canvas)] text-[var(--ink-primary)]">
-        <AppProviders>{children}</AppProviders>
+        <SellerStoreProvider>
+          <AppProviders>{children}</AppProviders>
+        </SellerStoreProvider>
       </body>
     </html>
   );

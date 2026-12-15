@@ -87,11 +87,46 @@ export interface CompensationRuleItem {
   waitingPerMinRate: string | number;
   peakHourAllowance: string | number;
   attendanceBonus: string | number;
+  nightBonus?: string | number;
+  nightMultiplier?: string | number;
+  nightStartTime?: string;
+  nightEndTime?: string;
+  weekendBonus?: string | number;
+  loadingAllowance?: string | number;
+  priorityBonus?: string | number;
+  codHandlingBonus?: string | number;
+  baseDistanceKm?: string | number;
   minGuaranteedAmount: string | number;
   maxEarningCap?: string | number | null;
   zone?: string | null;
   vehicleType?: string | null;
   payoutSchedule: string;
+}
+
+export interface DeliveryZoneItem {
+  _id: string;
+  name: string;
+  code: string;
+  city: string;
+  province: string;
+  centerLat: number;
+  centerLng: number;
+  radiusKm: number;
+  isActive: boolean;
+  surgeMultiplier: number;
+  allowedVehicleTypes?: string[];
+}
+
+export interface SecurityDepositConfigItem {
+  id: string;
+  vehicleType: string;
+  requiredAmount: string | number;
+  isDepositRequired: boolean;
+  allowPartialPayment: boolean;
+  minPartialAmount: string | number;
+  dueDaysAfterApproval: number;
+  refundEligibilityNote?: string | null;
+  isActive: boolean;
 }
 
 export interface DeliveryTaskItem {
@@ -392,6 +427,14 @@ export const platformApi = sellerApi.injectEndpoints({
       query: (withdrawalId) => ({ url: `/payouts/delivery/${withdrawalId}/approve`, method: 'POST' }),
       invalidatesTags: ['AdminOps'],
     }),
+    rejectDeliveryWithdrawal: builder.mutation<unknown, { withdrawalId: string; reason: string }>({
+      query: ({ withdrawalId, reason }) => ({
+        url: `/payouts/delivery/${withdrawalId}/reject`,
+        method: 'POST',
+        body: { reason },
+      }),
+      invalidatesTags: ['AdminOps'],
+    }),
     verifyCodReconciliation: builder.mutation<
       unknown,
       { reconciliationId: string; approved: boolean; note?: string }
@@ -402,6 +445,75 @@ export const platformApi = sellerApi.injectEndpoints({
         body,
       }),
       invalidatesTags: ['AdminOps'],
+    }),
+    getAdminSecurityDepositConfigs: builder.query<SecurityDepositConfigItem[], void>({
+      query: () => '/admin/finance/security-deposits/configs',
+      providesTags: ['AdminOps'],
+    }),
+    upsertSecurityDepositConfig: builder.mutation<unknown, Record<string, unknown>>({
+      query: (body) => ({ url: '/admin/finance/security-deposits/configs', method: 'PUT', body }),
+      invalidatesTags: ['AdminOps'],
+    }),
+    getAdminSecurityDepositAccounts: builder.query<{ items: Array<Record<string, unknown>> }, void>({
+      query: () => '/admin/finance/security-deposits/accounts?limit=50',
+      providesTags: ['AdminOps'],
+    }),
+    getAdminSecurityDepositRefunds: builder.query<{ items: Array<Record<string, unknown>> }, void>({
+      query: () => '/admin/finance/security-deposits/refund-requests?limit=50',
+      providesTags: ['AdminOps'],
+    }),
+    reviewSecurityDepositRefund: builder.mutation<
+      unknown,
+      { requestId: string } & Record<string, unknown>
+    >({
+      query: ({ requestId, ...body }) => ({
+        url: `/admin/finance/security-deposits/refund-requests/${requestId}/review`,
+        method: 'POST',
+        body,
+      }),
+      invalidatesTags: ['AdminOps'],
+    }),
+    runDeliverySalaryPayroll: builder.mutation<unknown, Record<string, unknown>>({
+      query: (body) => ({ url: '/admin/finance/delivery/payroll/run', method: 'POST', body }),
+      invalidatesTags: ['AdminOps'],
+    }),
+    getAdminLogisticsOverview: builder.query<Record<string, unknown>, void>({
+      query: () => '/admin/logistics/overview',
+      providesTags: ['AdminOps', 'DeliveryPortal'],
+    }),
+    getAdminDeliveryZones: builder.query<DeliveryZoneItem[], void>({
+      query: () => '/admin/logistics/zones',
+      providesTags: ['AdminOps'],
+    }),
+    upsertDeliveryZone: builder.mutation<unknown, { zoneId?: string } & Record<string, unknown>>({
+      query: ({ zoneId, ...body }) => ({
+        url: zoneId ? `/admin/logistics/zones/${zoneId}` : '/admin/logistics/zones',
+        method: zoneId ? 'PUT' : 'POST',
+        body,
+      }),
+      invalidatesTags: ['AdminOps'],
+    }),
+    deleteDeliveryZone: builder.mutation<unknown, string>({
+      query: (zoneId) => ({ url: `/admin/logistics/zones/${zoneId}`, method: 'DELETE' }),
+      invalidatesTags: ['AdminOps'],
+    }),
+    createAdminDeliveryBatch: builder.mutation<
+      unknown,
+      { deliveryIds: string[]; partnerId?: string }
+    >({
+      query: (body) => ({ url: '/admin/logistics/batches', method: 'POST', body }),
+      invalidatesTags: ['AdminOps', 'DeliveryPortal'],
+    }),
+    manualAssignDeliveryJob: builder.mutation<
+      unknown,
+      { deliveryId: string; partnerId: string; reason?: string }
+    >({
+      query: ({ deliveryId, ...body }) => ({
+        url: `/admin/logistics/deliveries/${deliveryId}/assign`,
+        method: 'POST',
+        body,
+      }),
+      invalidatesTags: ['AdminOps', 'DeliveryPortal'],
     }),
     getAdminReturnsQueue: builder.query<
       {
@@ -468,7 +580,17 @@ export const platformApi = sellerApi.injectEndpoints({
     }),
     adminReviewDeliveryPartner: builder.mutation<
       unknown,
-      { partnerId: string; status: string; reason?: string; compensationModelType?: string }
+      {
+        partnerId: string;
+        status: string;
+        reason?: string;
+        compensationModelType?: string;
+        assignedZoneId?: string;
+        assignedZoneName?: string;
+        vehicleType?: string;
+        trainingCompleted?: boolean;
+        internalRemarks?: string;
+      }
     >({
       query: ({ partnerId, ...body }) => ({
         url: `/delivery-partners/admin/${partnerId}/review`,
@@ -637,7 +759,20 @@ export const {
   useReleaseMaturedSettlementsMutation,
   useCreateSellerPayoutBatchMutation,
   useApproveDeliveryWithdrawalMutation,
+  useRejectDeliveryWithdrawalMutation,
   useVerifyCodReconciliationMutation,
+  useGetAdminSecurityDepositConfigsQuery,
+  useUpsertSecurityDepositConfigMutation,
+  useGetAdminSecurityDepositAccountsQuery,
+  useGetAdminSecurityDepositRefundsQuery,
+  useReviewSecurityDepositRefundMutation,
+  useRunDeliverySalaryPayrollMutation,
+  useGetAdminLogisticsOverviewQuery,
+  useGetAdminDeliveryZonesQuery,
+  useUpsertDeliveryZoneMutation,
+  useDeleteDeliveryZoneMutation,
+  useCreateAdminDeliveryBatchMutation,
+  useManualAssignDeliveryJobMutation,
   useGetAdminReturnsQueueQuery,
   useAdminReviewReturnMutation,
   useAdminInspectReturnMutation,

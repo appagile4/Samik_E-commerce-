@@ -11,15 +11,20 @@ import {
   useCreatePolicyDraftMutation,
   useCreateSellerPayoutBatchMutation,
   useCreateStaffAdminMutation,
+  useDeleteDeliveryZoneMutation,
+  useGetActiveGatewaysQuery,
   useGetAdminAdsOverviewQuery,
   useGetAdminCompensationRulesQuery,
+  useGetAdminDeliveryZonesQuery,
   useGetAdminIncentivesQuery,
   useGetAdminLedgerOverviewQuery,
   useGetAdminMakerCheckerQuery,
   useGetAdminPartnerApplicationsQuery,
   useGetAdminPoliciesQuery,
   useGetAdminReturnsQueueQuery,
-  useGetActiveGatewaysQuery,
+  useGetAdminSecurityDepositAccountsQuery,
+  useGetAdminSecurityDepositConfigsQuery,
+  useGetAdminSecurityDepositRefundsQuery,
   useGetNotificationTemplatesQuery,
   useGetRbacRolesQuery,
   useGetRbacUsersQuery,
@@ -27,15 +32,19 @@ import {
   useReleaseMaturedSettlementsMutation,
   useReviewAdCampaignMutation,
   useReviewMakerCheckerMutation,
+  useReviewSecurityDepositRefundMutation,
+  useRunDeliverySalaryPayrollMutation,
   useSuspendRbacUserMutation,
   useUpsertAdPricingMutation,
   useUpsertCommissionRuleMutation,
   useUpsertCompensationRuleMutation,
+  useUpsertDeliveryZoneMutation,
   useUpsertGatewayConfigMutation,
   useUpsertMarketplaceChargeMutation,
   useUpsertNotificationTemplateMutation,
   useUpsertRefundRuleMutation,
   useUpsertReturnPolicyMutation,
+  useUpsertSecurityDepositConfigMutation,
 } from '@/store/platformApi';
 import { STAFF_ADMIN_ROLES } from '@/lib/rbac';
 import { Badge } from '@/components/ui/Badge';
@@ -304,43 +313,145 @@ export function AdminReturnsQcSection() {
   );
 }
 
+const VEHICLE_CATEGORIES = [
+  'BICYCLE',
+  'ELECTRIC_BICYCLE',
+  'ELECTRIC_SCOOTER',
+  'PETROL_SCOOTER',
+  'MOTORCYCLE',
+  'THREE_WHEELER',
+  'FOUR_WHEELER',
+  'OTHER',
+];
+
 export function AdminDeliveryCompSection() {
   const appsQuery = useGetAdminPartnerApplicationsQuery();
   const rulesQuery = useGetAdminCompensationRulesQuery();
   const incentivesQuery = useGetAdminIncentivesQuery();
+  const zonesQuery = useGetAdminDeliveryZonesQuery();
+  const depositConfigsQuery = useGetAdminSecurityDepositConfigsQuery();
+  const depositAccountsQuery = useGetAdminSecurityDepositAccountsQuery();
+  const depositRefundsQuery = useGetAdminSecurityDepositRefundsQuery();
+
   const [reviewPartner] = useAdminReviewDeliveryPartnerMutation();
   const [upsertComp] = useUpsertCompensationRuleMutation();
   const [createIncentive] = useCreateIncentiveCampaignMutation();
+  const [upsertDepositConfig] = useUpsertSecurityDepositConfigMutation();
+  const [reviewDepositRefund] = useReviewSecurityDepositRefundMutation();
+  const [upsertZone] = useUpsertDeliveryZoneMutation();
+  const [deleteZone] = useDeleteDeliveryZoneMutation();
+  const [runPayroll, { isLoading: runningPayroll }] = useRunDeliverySalaryPayrollMutation();
 
   const [modelType, setModelType] = useState('HYBRID');
-  const [planName, setPlanName] = useState('Standard 2026 Hybrid Plan');
+  const [planName, setPlanName] = useState('Kathmandu Motorcycle Hybrid Plan');
+  const [compVehicleType, setCompVehicleType] = useState('');
+  const [compZone, setCompZone] = useState('');
+  const [baseAmt, setBaseAmt] = useState('30');
   const [perDeliv, setPerDeliv] = useState('45');
   const [perKm, setPerKm] = useState('12');
+  const [baseDistKm, setBaseDistKm] = useState('2');
+  const [fixedDailyPay, setFixedDailyPay] = useState('0');
+  const [fixedWeeklyPay, setFixedWeeklyPay] = useState('0');
+  const [fixedMonthlyPay, setFixedMonthlyPay] = useState('0');
+  const [nightBonus, setNightBonus] = useState('35');
+  const [nightMultiplier, setNightMultiplier] = useState('1.25');
+  const [loadingAllowance, setLoadingAllowance] = useState('0');
+
   const [incName, setIncName] = useState('Weekly 50-Drop Bonus');
   const [incTarget, setIncTarget] = useState('50');
   const [incBonus, setIncBonus] = useState('1000');
+
+  const [depVehicle, setDepVehicle] = useState('MOTORCYCLE');
+  const [depAmount, setDepAmount] = useState('2000');
+  const [depRequired, setDepRequired] = useState(true);
+  const [depPartial, setDepPartial] = useState(false);
+
+  const [zoneName, setZoneName] = useState('Kathmandu Ring Road Core');
+  const [zoneCode, setZoneCode] = useState('KTM-CORE');
+  const [zoneCity, setZoneCity] = useState('Kathmandu');
+  const [zoneProvince, setZoneProvince] = useState('Bagmati');
+  const [zoneLat, setZoneLat] = useState('27.7172');
+  const [zoneLng, setZoneLng] = useState('85.3240');
+  const [zoneRadius, setZoneRadius] = useState('10');
+
+  const [deductionReasonMap, setDeductionReasonMap] = useState<Record<string, string>>({});
+  const [deductionAmtMap, setDeductionAmtMap] = useState<Record<string, string>>({});
+  const [deductionBasisMap, setDeductionBasisMap] = useState<Record<string, string>>({});
+  const [deductionEvidenceMap, setDeductionEvidenceMap] = useState<Record<string, string>>({});
   const [msg, setMsg] = useState<string | null>(null);
 
   return (
     <div className="space-y-6">
-      {msg && <div className="rounded border border-blue-200 bg-blue-50 px-4 py-2 text-xs font-semibold text-[#0049C9]">{msg}</div>}
+      {msg && (
+        <div className="rounded border border-blue-200 bg-blue-50 px-4 py-2 text-xs font-semibold text-[#0049C9]">
+          {msg}
+        </div>
+      )}
 
+      {/* 1. 7-Step Onboarding Queue */}
       <Card>
-        <CardHeader title={`Delivery Partner 7-Step KYC Queue (${appsQuery.data?.items?.length ?? 0})`} />
+        <CardHeader title={`Delivery Partner Onboarding Queue (${appsQuery.data?.items?.length ?? 0})`} />
         <CardBody className="space-y-3">
           {(appsQuery.data?.items ?? []).map((app) => {
-            const a = app as { _id: string; applicationId: string; userId: string; status: string; personalInfo?: { fullName?: string; mobile?: string } };
+            const a = app as {
+              _id: string;
+              applicationId: string;
+              userId: string;
+              status: string;
+              personalInfo?: { fullName?: string; mobile?: string };
+              vehicleInfo?: { vehicleType?: string; registrationNumber?: string };
+            };
             return (
               <div key={a._id} className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-[var(--border-hairline)] p-3 text-xs">
-                <div>
-                  <span className="font-bold">{a.personalInfo?.fullName || a.userId}</span> · <span className="font-mono">{a.applicationId}</span>
-                  <Badge tone={a.status === 'APPROVED' || a.status === 'ACTIVE' ? 'emerald' : 'amber'}>{a.status}</Badge>
+                <div className="space-y-0.5">
+                  <div>
+                    <span className="font-bold">{a.personalInfo?.fullName || a.userId}</span> ·{' '}
+                    <span className="font-mono">{a.applicationId}</span> ·{' '}
+                    <span className="font-semibold text-[#0049C9]">{a.vehicleInfo?.vehicleType || 'MOTORCYCLE'}</span>
+                  </div>
+                  <Badge tone={a.status === 'APPROVED' || a.status === 'ACTIVE' ? 'emerald' : a.status === 'REJECTED' ? 'danger' : 'amber'}>
+                    {a.status}
+                  </Badge>
                 </div>
-                <div className="flex gap-2">
-                  <Button size="sm" onClick={() => void reviewPartner({ partnerId: a._id, status: 'APPROVED' }).unwrap().then(() => setMsg(`Approved ${a.applicationId}`))}>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    size="sm"
+                    onClick={() =>
+                      void reviewPartner({
+                        partnerId: a._id,
+                        status: 'APPROVED',
+                        vehicleType: a.vehicleInfo?.vehicleType,
+                      })
+                        .unwrap()
+                        .then(() => setMsg(`Approved ${a.applicationId}`))
+                    }
+                  >
                     Approve Rider
                   </Button>
-                  <Button size="sm" variant="outline" onClick={() => void reviewPartner({ partnerId: a._id, status: 'REJECTED', reason: 'Incomplete KYC' })}>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() =>
+                      void reviewPartner({
+                        partnerId: a._id,
+                        status: 'RESUBMISSION_REQUIRED',
+                        reason: 'Re-upload legible KYC or vehicle registration',
+                      })
+                        .unwrap()
+                        .then(() => setMsg(`Requested resubmission for ${a.applicationId}`))
+                    }
+                  >
+                    Request Docs
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    onClick={() =>
+                      void reviewPartner({ partnerId: a._id, status: 'REJECTED', reason: 'Incomplete KYC' })
+                        .unwrap()
+                        .then(() => setMsg(`Rejected ${a.applicationId}`))
+                    }
+                  >
                     Reject
                   </Button>
                 </div>
@@ -350,40 +461,356 @@ export function AdminDeliveryCompSection() {
         </CardBody>
       </Card>
 
+      {/* 2. Vehicle-Specific Compensation, Salary & Night Allowance + Incentives */}
       <div className="grid gap-6 lg:grid-cols-2">
         <Card>
-          <CardHeader title="Delivery Partner Compensation Engine (Models A-G)" />
+          <CardHeader
+            title="Vehicle Compensation, Salary &amp; Night Shift Rules"
+            subtitle="Configure per-vehicle rates (Bicycle to Four-Wheeler), fixed/hybrid salary &amp; night allowance"
+          />
           <CardBody className="space-y-3 text-xs">
             <Input label="Rule Name" value={planName} onChange={(e) => setPlanName(e.target.value)} />
             <div className="grid grid-cols-3 gap-2">
-              <select value={modelType} onChange={(e) => setModelType(e.target.value)} className="h-10 rounded border px-2">
-                {['PER_DELIVERY', 'DISTANCE_BASED', 'BASE_PLUS_DISTANCE', 'FIXED_DAILY', 'FIXED_WEEKLY', 'FIXED_MONTHLY', 'HYBRID'].map((m) => (
-                  <option key={m} value={m}>{m}</option>
-                ))}
-              </select>
-              <Input label="Per Delivery" type="number" value={perDeliv} onChange={(e) => setPerDeliv(e.target.value)} />
-              <Input label="Per Km" type="number" value={perKm} onChange={(e) => setPerKm(e.target.value)} />
+              <div>
+                <label className="mb-1 block text-[11px] font-semibold">Compensation Model</label>
+                <select value={modelType} onChange={(e) => setModelType(e.target.value)} className="h-10 w-full rounded border px-2">
+                  {['PER_DELIVERY', 'DISTANCE_BASED', 'BASE_PLUS_DISTANCE', 'FIXED_DAILY', 'FIXED_WEEKLY', 'FIXED_MONTHLY', 'HYBRID'].map((m) => (
+                    <option key={m} value={m}>{m}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-semibold">Vehicle Category</label>
+                <select value={compVehicleType} onChange={(e) => setCompVehicleType(e.target.value)} className="h-10 w-full rounded border px-2">
+                  <option value="">All Vehicles (Default)</option>
+                  {VEHICLE_CATEGORIES.map((v) => (
+                    <option key={v} value={v}>{v}</option>
+                  ))}
+                </select>
+              </div>
+              <Input label="Zone Code (Optional)" value={compZone} onChange={(e) => setCompZone(e.target.value)} placeholder="KTM-CORE" />
             </div>
-            <Button onClick={() => void upsertComp({ name: planName, modelType, perDeliveryAmount: Number(perDeliv), perKmRate: Number(perKm), baseAmount: 30 }).unwrap().then(() => setMsg('Compensation model activated.'))}>
-              Save Active Salary / Pay Rule ({rulesQuery.data?.length ?? 0} total)
-            </Button>
+
+            <div className="grid grid-cols-4 gap-2">
+              <Input label="Base Pay" type="number" value={baseAmt} onChange={(e) => setBaseAmt(e.target.value)} />
+              <Input label="Per Drop" type="number" value={perDeliv} onChange={(e) => setPerDeliv(e.target.value)} />
+              <Input label="Per Km" type="number" value={perKm} onChange={(e) => setPerKm(e.target.value)} />
+              <Input label="Base Km" type="number" value={baseDistKm} onChange={(e) => setBaseDistKm(e.target.value)} />
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              <Input label="Fixed Daily" type="number" value={fixedDailyPay} onChange={(e) => setFixedDailyPay(e.target.value)} />
+              <Input label="Fixed Weekly" type="number" value={fixedWeeklyPay} onChange={(e) => setFixedWeeklyPay(e.target.value)} />
+              <Input label="Fixed Monthly" type="number" value={fixedMonthlyPay} onChange={(e) => setFixedMonthlyPay(e.target.value)} />
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              <Input label="Night Bonus (NPR)" type="number" value={nightBonus} onChange={(e) => setNightBonus(e.target.value)} />
+              <Input label="Night Mult (x)" type="number" value={nightMultiplier} onChange={(e) => setNightMultiplier(e.target.value)} />
+              <Input label="Heavy Load Bonus" type="number" value={loadingAllowance} onChange={(e) => setLoadingAllowance(e.target.value)} />
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <Button
+                onClick={() =>
+                  void upsertComp({
+                    name: planName,
+                    modelType,
+                    vehicleType: compVehicleType || undefined,
+                    zone: compZone || undefined,
+                    baseAmount: Number(baseAmt),
+                    perDeliveryAmount: Number(perDeliv),
+                    perKmRate: Number(perKm),
+                    baseDistanceKm: Number(baseDistKm),
+                    fixedDailyPay: Number(fixedDailyPay),
+                    fixedWeeklyPay: Number(fixedWeeklyPay),
+                    fixedMonthlyPay: Number(fixedMonthlyPay),
+                    nightBonus: Number(nightBonus),
+                    nightMultiplier: Number(nightMultiplier),
+                    loadingAllowance: Number(loadingAllowance),
+                  })
+                    .unwrap()
+                    .then(() => setMsg('Compensation rule saved and activated.'))
+                }
+              >
+                Save Compensation Rule ({rulesQuery.data?.length ?? 0})
+              </Button>
+            </div>
+
+            <div className="max-h-36 space-y-1.5 overflow-y-auto pt-2">
+              {(rulesQuery.data ?? []).filter((r) => r.isActive).map((r) => (
+                <div key={r.id} className="flex items-center justify-between rounded border border-[var(--border-hairline)] p-2">
+                  <span>
+                    <b>{r.name}</b> · {r.vehicleType || 'ALL'} · {r.modelType}
+                  </span>
+                  <span className="font-mono text-[11px]">
+                    Base {formatNpr(r.baseAmount)} + {formatNpr(r.perKmRate)}/km · Night x{String(r.nightMultiplier ?? 1)}
+                  </span>
+                </div>
+              ))}
+            </div>
           </CardBody>
         </Card>
 
         <Card>
-          <CardHeader title="Create Delivery Incentive / Bonus Campaign" />
-          <CardBody className="space-y-3 text-xs">
-            <Input label="Campaign Name" value={incName} onChange={(e) => setIncName(e.target.value)} />
-            <div className="grid grid-cols-2 gap-2">
-              <Input label="Target Deliveries" type="number" value={incTarget} onChange={(e) => setIncTarget(e.target.value)} />
-              <Input label="Bonus (NPR)" type="number" value={incBonus} onChange={(e) => setIncBonus(e.target.value)} />
+          <CardHeader title="Incentive Campaigns &amp; Fixed Salary Payroll" />
+          <CardBody className="space-y-4 text-xs">
+            <div className="space-y-3 border-b border-[var(--border-hairline)] pb-4">
+              <Input label="Campaign Name" value={incName} onChange={(e) => setIncName(e.target.value)} />
+              <div className="grid grid-cols-2 gap-2">
+                <Input label="Target Deliveries" type="number" value={incTarget} onChange={(e) => setIncTarget(e.target.value)} />
+                <Input label="Bonus (NPR)" type="number" value={incBonus} onChange={(e) => setIncBonus(e.target.value)} />
+              </div>
+              <Button
+                onClick={() =>
+                  void createIncentive({
+                    name: incName,
+                    incentiveType: 'WEEKLY',
+                    targetDeliveries: Number(incTarget),
+                    bonusAmount: Number(incBonus),
+                    startDate: new Date().toISOString().slice(0, 10),
+                    endDate: new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10),
+                  })
+                    .unwrap()
+                    .then(() => setMsg('Incentive campaign launched cleanly.'))
+                }
+              >
+                Launch Incentive ({incentivesQuery.data?.length ?? 0} total)
+              </Button>
             </div>
-            <Button onClick={() => void createIncentive({ name: incName, incentiveType: 'WEEKLY', targetDeliveries: Number(incTarget), bonusAmount: Number(incBonus), startDate: '2026-12-01', endDate: '2026-12-31' }).unwrap().then(() => setMsg('Incentive campaign created.'))}>
-              Launch Incentive ({incentivesQuery.data?.length ?? 0} active)
-            </Button>
+
+            <div className="space-y-2">
+              <p className="font-bold">Run Fixed / Hybrid Salary Payroll Cycle</p>
+              <p className="text-[11px] text-[var(--ink-muted)]">
+                Credits configured fixed weekly salary + attendance bonuses into approved delivery partner wallets idempotently.
+              </p>
+              <Button
+                variant="accent"
+                loading={runningPayroll}
+                onClick={() => {
+                  const activeApps = (appsQuery.data?.items ?? [])
+                    .filter((a) => a.status === 'APPROVED' || a.status === 'ACTIVE')
+                    .map((a) => ({
+                      partnerId: String((a as { _id: string })._id),
+                      vehicleType: String((a as { vehicleInfo?: { vehicleType?: string } }).vehicleInfo?.vehicleType || 'MOTORCYCLE'),
+                    }));
+                  const end = new Date();
+                  const start = new Date(Date.now() - 7 * 86400000);
+                  void runPayroll({
+                    cycleType: 'WEEKLY',
+                    periodStart: start.toISOString(),
+                    periodEnd: end.toISOString(),
+                    partnerTargets: activeApps,
+                  })
+                    .unwrap()
+                    .then(() => setMsg('Weekly salary & attendance payroll executed.'));
+                }}
+              >
+                Run Weekly Salary Payroll Now
+              </Button>
+            </div>
           </CardBody>
         </Card>
       </div>
+
+      {/* 3. Security Deposit Configuration & Refund/Deduction Ledger Control */}
+      <div className="grid gap-6 lg:grid-cols-2">
+        <Card>
+          <CardHeader
+            title="Refundable Security Deposit Configuration"
+            subtitle="Super Admin configurable per vehicle category (separate liability ledger)"
+          />
+          <CardBody className="space-y-3 text-xs">
+            <div className="grid grid-cols-3 gap-2">
+              <div>
+                <label className="mb-1 block text-[11px] font-semibold">Vehicle Type</label>
+                <select value={depVehicle} onChange={(e) => setDepVehicle(e.target.value)} className="h-10 w-full rounded border px-2">
+                  {VEHICLE_CATEGORIES.map((v) => (
+                    <option key={v} value={v}>{v}</option>
+                  ))}
+                </select>
+              </div>
+              <Input label="Deposit Amount (NPR)" type="number" value={depAmount} onChange={(e) => setDepAmount(e.target.value)} />
+              <div className="flex flex-col justify-end gap-1 pb-1">
+                <label className="flex items-center gap-1.5">
+                  <input type="checkbox" checked={depRequired} onChange={(e) => setDepRequired(e.target.checked)} />
+                  <span>Required</span>
+                </label>
+                <label className="flex items-center gap-1.5">
+                  <input type="checkbox" checked={depPartial} onChange={(e) => setDepPartial(e.target.checked)} />
+                  <span>Allow Partial</span>
+                </label>
+              </div>
+            </div>
+            <Button
+              onClick={() =>
+                void upsertDepositConfig({
+                  vehicleType: depVehicle,
+                  requiredAmount: Number(depAmount),
+                  isDepositRequired: depRequired,
+                  allowPartialPayment: depPartial,
+                })
+                  .unwrap()
+                  .then(() => setMsg(`Saved security deposit rule for ${depVehicle}.`))
+              }
+            >
+              Save Deposit Config
+            </Button>
+
+            <div className="space-y-1.5 pt-2">
+              {(depositConfigsQuery.data ?? []).map((cfg) => (
+                <div key={cfg.id} className="flex items-center justify-between rounded border border-[var(--border-hairline)] p-2">
+                  <span className="font-semibold">{cfg.vehicleType}</span>
+                  <div className="flex items-center gap-2">
+                    <span>{cfg.isDepositRequired ? formatNpr(cfg.requiredAmount) : 'Disabled'}</span>
+                    <Badge tone={cfg.isDepositRequired ? 'blue' : 'neutral'}>
+                      {cfg.isDepositRequired ? (cfg.allowPartialPayment ? 'Partial OK' : 'Full') : 'Optional'}
+                    </Badge>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </CardBody>
+        </Card>
+
+        <Card>
+          <CardHeader
+            title={`Security Deposit Accounts (${depositAccountsQuery.data?.items?.length ?? 0}) &amp; Refund Requests`}
+            subtitle="Deductions require documented reason, policy basis &amp; evidence URL"
+          />
+          <CardBody className="space-y-3 text-xs">
+            {(depositRefundsQuery.data?.items ?? []).map((r) => {
+              const reqItem = r as { id: string; partnerId: string; requestedAmount: string; status: string };
+              return (
+                <div key={reqItem.id} className="space-y-2 rounded border border-[var(--border-hairline)] p-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="font-mono font-bold">Partner {reqItem.partnerId.slice(-6)} · {formatNpr(reqItem.requestedAmount)}</span>
+                    <Badge tone={reqItem.status === 'REFUNDED' ? 'emerald' : reqItem.status === 'REJECTED' ? 'danger' : 'amber'}>
+                      {reqItem.status}
+                    </Badge>
+                  </div>
+                  {reqItem.status === 'PENDING_REVIEW' && (
+                    <div className="space-y-2 pt-1">
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <input
+                          placeholder="Deduction NPR (0 default)"
+                          value={deductionAmtMap[reqItem.id] || ''}
+                          onChange={(e) => setDeductionAmtMap((m) => ({ ...m, [reqItem.id]: e.target.value }))}
+                          className="rounded border px-2 py-1"
+                        />
+                        <input
+                          placeholder="Policy basis (if > 0)"
+                          value={deductionBasisMap[reqItem.id] || ''}
+                          onChange={(e) => setDeductionBasisMap((m) => ({ ...m, [reqItem.id]: e.target.value }))}
+                          className="rounded border px-2 py-1"
+                        />
+                        <input
+                          placeholder="Deduction reason"
+                          value={deductionReasonMap[reqItem.id] || ''}
+                          onChange={(e) => setDeductionReasonMap((m) => ({ ...m, [reqItem.id]: e.target.value }))}
+                          className="rounded border px-2 py-1"
+                        />
+                        <input
+                          placeholder="Evidence URL"
+                          value={deductionEvidenceMap[reqItem.id] || ''}
+                          onChange={(e) => setDeductionEvidenceMap((m) => ({ ...m, [reqItem.id]: e.target.value }))}
+                          className="rounded border px-2 py-1"
+                        />
+                      </div>
+                      <div className="flex gap-2">
+                        <Button
+                          size="sm"
+                          onClick={() =>
+                            void reviewDepositRefund({
+                              requestId: reqItem.id,
+                              decision: 'REFUNDED',
+                              deductionAmount: Number(deductionAmtMap[reqItem.id] || 0),
+                              deductionReason: deductionReasonMap[reqItem.id] || undefined,
+                              deductionPolicyBasis: deductionBasisMap[reqItem.id] || undefined,
+                              deductionEvidenceUrl: deductionEvidenceMap[reqItem.id] || undefined,
+                            })
+                              .unwrap()
+                              .then(() => setMsg(`Processed security deposit refund for ${reqItem.partnerId}.`))
+                          }
+                        >
+                          Approve &amp; Mark Refunded
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          onClick={() =>
+                            void reviewDepositRefund({
+                              requestId: reqItem.id,
+                              decision: 'REJECTED',
+                              adminNotes: 'Pending compliance check',
+                            })
+                              .unwrap()
+                              .then(() => setMsg('Deposit refund rejected.'))
+                          }
+                        >
+                          Reject
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+            {(depositRefundsQuery.data?.items?.length ?? 0) === 0 && (
+              <p className="text-[var(--ink-muted)]">No pending security deposit refund requests.</p>
+            )}
+          </CardBody>
+        </Card>
+      </div>
+
+      {/* 4. Delivery Operational Zones Management */}
+      <Card>
+        <CardHeader title="Delivery Zones &amp; Geofencing Management" />
+        <CardBody className="space-y-3 text-xs">
+          <div className="grid gap-2 sm:grid-cols-7 items-end">
+            <Input label="Zone Name" value={zoneName} onChange={(e) => setZoneName(e.target.value)} />
+            <Input label="Code" value={zoneCode} onChange={(e) => setZoneCode(e.target.value)} />
+            <Input label="City" value={zoneCity} onChange={(e) => setZoneCity(e.target.value)} />
+            <Input label="Province" value={zoneProvince} onChange={(e) => setZoneProvince(e.target.value)} />
+            <Input label="Center Lat" type="number" value={zoneLat} onChange={(e) => setZoneLat(e.target.value)} />
+            <Input label="Center Lng" type="number" value={zoneLng} onChange={(e) => setZoneLng(e.target.value)} />
+            <Input label="Radius Km" type="number" value={zoneRadius} onChange={(e) => setZoneRadius(e.target.value)} />
+          </div>
+          <Button
+            onClick={() =>
+              void upsertZone({
+                name: zoneName,
+                code: zoneCode,
+                city: zoneCity,
+                province: zoneProvince,
+                centerLat: Number(zoneLat),
+                centerLng: Number(zoneLng),
+                radiusKm: Number(zoneRadius),
+                isActive: true,
+              })
+                .unwrap()
+                .then(() => setMsg(`Saved delivery zone ${zoneCode}.`))
+            }
+          >
+            Add / Update Zone ({zonesQuery.data?.length ?? 0} active)
+          </Button>
+          <div className="grid gap-2 sm:grid-cols-3 pt-2">
+            {(zonesQuery.data ?? []).map((z) => (
+              <div key={z._id} className="flex items-center justify-between rounded border border-[var(--border-hairline)] p-2.5">
+                <div>
+                  <p className="font-bold">{z.name} ({z.code})</p>
+                  <p className="text-[11px] text-[var(--ink-secondary)]">
+                    {z.city}, {z.province} · {z.radiusKm}km radius
+                  </p>
+                </div>
+                <Button size="sm" variant="danger" onClick={() => void deleteZone(z._id).unwrap().then(() => setMsg(`Removed zone ${z.code}`))}>
+                  Delete
+                </Button>
+              </div>
+            ))}
+          </div>
+        </CardBody>
+      </Card>
     </div>
   );
 }

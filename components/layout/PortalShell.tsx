@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import type { LucideIcon } from 'lucide-react';
 import { ArrowLeft, Menu, X } from 'lucide-react';
+import { UniversalNotificationBell } from '@/components/notifications/UniversalNotificationBell';
 import { useAppContext } from '@/components/providers/AppProviders';
 import { cn } from '@/lib/utils';
 
@@ -121,6 +122,7 @@ export function PortalShell({
           </div>
 
           <div className="flex items-center gap-3 text-xs">
+            {user && <UniversalNotificationBell centerHref="/notifications" />}
             {user ? (
               <>
                 <span className="hidden font-medium text-[var(--ink-secondary)] sm:inline">

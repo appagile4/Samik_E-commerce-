@@ -66,9 +66,35 @@ function ActivateAccountInner() {
   };
 
   useEffect(() => {
-    if (tokenParam) {
-      void runVerify(tokenParam);
-    }
+    if (!tokenParam.trim()) return;
+    let cancelled = false;
+    apiRequest<ActivationPreview>('/auth/activation/verify', {
+      method: 'POST',
+      skipAuth: true,
+      body: JSON.stringify({ token: tokenParam.trim() }),
+    })
+      .then((data) => {
+        if (!cancelled) {
+          setPreview(data);
+          setVerifyError(null);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setPreview(null);
+          setVerifyError(
+            err instanceof ApiClientError
+              ? err.message
+              : 'This activation invitation is invalid or expired.',
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setVerifying(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [tokenParam]);
 
   const handleActivate = async (e: React.FormEvent) => {

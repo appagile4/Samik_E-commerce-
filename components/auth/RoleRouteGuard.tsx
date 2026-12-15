@@ -37,7 +37,7 @@ export function RoleRouteGuard({
   registerLabel,
 }: RoleRouteGuardProps) {
   const router = useRouter();
-  const { user, authLoading, clearSession } = useAppContext();
+  const { user, authLoading, logout } = useAppContext();
 
   const resolvedLoginPath = loginHref || getPortalLoginPath(portal);
   const allowed = Boolean(user && isRoleAllowedForPortal(user.role, portal, user.supportDepartment));
@@ -51,7 +51,7 @@ export function RoleRouteGuard({
     if (user && !isRoleAllowedForPortal(user.role, portal, user.supportDepartment)) {
       const msg = buildPortalUnauthorizedMessage(user.role, portal, user.supportDepartment);
       if (clearMismatchedSession) {
-        clearSession();
+        void logout();
       }
       if (redirectOnMismatch) {
         const correctLogin = getPortalLoginPath(user.role, user.supportDepartment);
@@ -63,7 +63,7 @@ export function RoleRouteGuard({
   }, [
     authLoading,
     clearMismatchedSession,
-    clearSession,
+    logout,
     portal,
     redirectOnMismatch,
     resolvedLoginPath,
@@ -146,8 +146,8 @@ export function RoleRouteGuard({
             <Button
               variant="outline"
               size="md"
-              onClick={() => {
-                clearSession();
+              onClick={async () => {
+                await logout();
                 router.push(resolvedLoginPath);
               }}
             >
