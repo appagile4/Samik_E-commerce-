@@ -161,6 +161,15 @@ export enum Permission {
   BLOG_REPORTS_VIEW = 'blog.reports.view',
   BLOG_REPORTS_EXPORT = 'blog.reports.export',
   BLOG_ADMIN_MANAGE = 'blog.admin.manage',
+
+  // Notification & Broadcast Management Permissions
+  NOTIFICATIONS_BROADCAST_GLOBAL = 'notifications.broadcast.global',
+  NOTIFICATIONS_BROADCAST_SCOPED = 'notifications.broadcast.scoped',
+  NOTIFICATIONS_TEMPLATES_MANAGE = 'notifications.templates.manage',
+  NOTIFICATIONS_SETTINGS_MANAGE = 'notifications.settings.manage',
+  NOTIFICATIONS_ANALYTICS_READ = 'notifications.analytics.read',
+  NOTIFICATIONS_AUDIT_READ = 'notifications.audit.read',
+  NOTIFICATIONS_TARGET_SUPER_ADMIN = 'notifications.target.super_admin',
 }
 
 export const ROLE_DEFAULT_PERMISSIONS: Record<UserRole, Permission[]> = {
@@ -772,4 +781,186 @@ export function buildPortalAccessDeniedMessage(
 
   const roleLabel = getRoleDisplayName(role, supportDepartment);
   return `This account is registered as a ${roleLabel}. Please use the ${roleLabel} Login.`;
+}
+
+export enum DeliveryVehicleCategory {
+  BICYCLE = 'BICYCLE',
+  ELECTRIC_BICYCLE = 'ELECTRIC_BICYCLE',
+  ELECTRIC_SCOOTER = 'ELECTRIC_SCOOTER',
+  PETROL_SCOOTER = 'PETROL_SCOOTER',
+  MOTORCYCLE = 'MOTORCYCLE',
+  THREE_WHEELER = 'THREE_WHEELER',
+  FOUR_WHEELER = 'FOUR_WHEELER',
+  OTHER = 'OTHER',
+}
+
+export const LEGACY_VEHICLE_CATEGORY_ALIASES = ['SCOOTER', 'VAN'] as const;
+
+export const ALL_DELIVERY_VEHICLE_CATEGORIES = [
+  ...Object.values(DeliveryVehicleCategory),
+  ...LEGACY_VEHICLE_CATEGORY_ALIASES,
+] as const;
+
+export enum DeliveryDutyStatus {
+  OFFLINE = 'OFFLINE',
+  ONLINE = 'ONLINE',
+  BUSY = 'BUSY',
+  ON_BREAK = 'ON_BREAK',
+  ORDER_ASSIGNED = 'ORDER_ASSIGNED',
+  DELIVERING = 'DELIVERING',
+  SUSPENDED = 'SUSPENDED',
+}
+
+export enum SecurityDepositStatus {
+  NOT_REQUIRED = 'NOT_REQUIRED',
+  PENDING = 'PENDING',
+  PARTIALLY_PAID = 'PARTIALLY_PAID',
+  PAID = 'PAID',
+  REFUND_PENDING = 'REFUND_PENDING',
+  PARTIALLY_REFUNDED = 'PARTIALLY_REFUNDED',
+  REFUNDED = 'REFUNDED',
+  UNDER_DISPUTE = 'UNDER_DISPUTE',
+}
+
+export const DELIVERY_AGREEMENT_VERSION = '2026.1';
+
+export const DELIVERY_AGREEMENT_POLICIES = [
+  'deliveryPartnerAgreement',
+  'paymentAndEarningsPolicy',
+  'securityDepositPolicy',
+  'codPolicy',
+  'cancellationPolicy',
+  'penaltyAndDisputePolicy',
+  'returnAndReplacementPolicy',
+  'privacyPolicy',
+] as const;
+
+export interface VehicleCapabilitiesSpec {
+  category: string;
+  label: string;
+  requiresLicenseAndRc: boolean;
+  requiresFuelType: boolean;
+  defaultMaxDistanceKm: number;
+  defaultMaxWeightKg: number;
+  defaultMaxConcurrentOrders: number;
+  eligibleForBulkOrders: boolean;
+  eligibleForHeavyPackages: boolean;
+}
+
+export const DELIVERY_VEHICLE_CAPABILITIES: Record<string, VehicleCapabilitiesSpec> = {
+  BICYCLE: {
+    category: 'BICYCLE',
+    label: 'Bicycle',
+    requiresLicenseAndRc: false,
+    requiresFuelType: false,
+    defaultMaxDistanceKm: 4,
+    defaultMaxWeightKg: 8,
+    defaultMaxConcurrentOrders: 2,
+    eligibleForBulkOrders: false,
+    eligibleForHeavyPackages: false,
+  },
+  ELECTRIC_BICYCLE: {
+    category: 'ELECTRIC_BICYCLE',
+    label: 'Electric Bicycle',
+    requiresLicenseAndRc: false,
+    requiresFuelType: false,
+    defaultMaxDistanceKm: 7,
+    defaultMaxWeightKg: 12,
+    defaultMaxConcurrentOrders: 2,
+    eligibleForBulkOrders: false,
+    eligibleForHeavyPackages: false,
+  },
+  ELECTRIC_SCOOTER: {
+    category: 'ELECTRIC_SCOOTER',
+    label: 'Electric Scooter',
+    requiresLicenseAndRc: true,
+    requiresFuelType: false,
+    defaultMaxDistanceKm: 15,
+    defaultMaxWeightKg: 20,
+    defaultMaxConcurrentOrders: 3,
+    eligibleForBulkOrders: false,
+    eligibleForHeavyPackages: false,
+  },
+  PETROL_SCOOTER: {
+    category: 'PETROL_SCOOTER',
+    label: 'Petrol Scooter',
+    requiresLicenseAndRc: true,
+    requiresFuelType: true,
+    defaultMaxDistanceKm: 18,
+    defaultMaxWeightKg: 22,
+    defaultMaxConcurrentOrders: 3,
+    eligibleForBulkOrders: false,
+    eligibleForHeavyPackages: false,
+  },
+  SCOOTER: {
+    category: 'SCOOTER',
+    label: 'Scooter',
+    requiresLicenseAndRc: true,
+    requiresFuelType: true,
+    defaultMaxDistanceKm: 18,
+    defaultMaxWeightKg: 22,
+    defaultMaxConcurrentOrders: 3,
+    eligibleForBulkOrders: false,
+    eligibleForHeavyPackages: false,
+  },
+  MOTORCYCLE: {
+    category: 'MOTORCYCLE',
+    label: 'Motorcycle',
+    requiresLicenseAndRc: true,
+    requiresFuelType: true,
+    defaultMaxDistanceKm: 25,
+    defaultMaxWeightKg: 25,
+    defaultMaxConcurrentOrders: 3,
+    eligibleForBulkOrders: false,
+    eligibleForHeavyPackages: false,
+  },
+  THREE_WHEELER: {
+    category: 'THREE_WHEELER',
+    label: 'Three-Wheeler',
+    requiresLicenseAndRc: true,
+    requiresFuelType: true,
+    defaultMaxDistanceKm: 35,
+    defaultMaxWeightKg: 150,
+    defaultMaxConcurrentOrders: 5,
+    eligibleForBulkOrders: true,
+    eligibleForHeavyPackages: true,
+  },
+  FOUR_WHEELER: {
+    category: 'FOUR_WHEELER',
+    label: 'Four-Wheeler',
+    requiresLicenseAndRc: true,
+    requiresFuelType: true,
+    defaultMaxDistanceKm: 60,
+    defaultMaxWeightKg: 450,
+    defaultMaxConcurrentOrders: 8,
+    eligibleForBulkOrders: true,
+    eligibleForHeavyPackages: true,
+  },
+  VAN: {
+    category: 'VAN',
+    label: 'Four-Wheeler / Van',
+    requiresLicenseAndRc: true,
+    requiresFuelType: true,
+    defaultMaxDistanceKm: 60,
+    defaultMaxWeightKg: 450,
+    defaultMaxConcurrentOrders: 8,
+    eligibleForBulkOrders: true,
+    eligibleForHeavyPackages: true,
+  },
+  OTHER: {
+    category: 'OTHER',
+    label: 'Other Approved Vehicle',
+    requiresLicenseAndRc: false,
+    requiresFuelType: false,
+    defaultMaxDistanceKm: 12,
+    defaultMaxWeightKg: 20,
+    defaultMaxConcurrentOrders: 2,
+    eligibleForBulkOrders: false,
+    eligibleForHeavyPackages: false,
+  },
+};
+
+export function getVehicleCapabilities(vehicleType?: string | null): VehicleCapabilitiesSpec {
+  const key = (vehicleType || 'MOTORCYCLE').toUpperCase().trim();
+  return DELIVERY_VEHICLE_CAPABILITIES[key] ?? DELIVERY_VEHICLE_CAPABILITIES.MOTORCYCLE;
 }

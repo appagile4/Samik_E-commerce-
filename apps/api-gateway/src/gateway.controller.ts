@@ -25,6 +25,8 @@ interface CachedSecurityState {
   isActive: boolean;
   isSuspended: boolean;
   minIatSec: number;
+  vendorId?: string;
+  deliveryPartnerId?: string;
   employeeId?: string;
   supportDepartment?: string;
   supportRole?: string;
@@ -118,6 +120,8 @@ export class GatewayController {
           return {
             ...user,
             permissions: Array.isArray(cached.permissions) ? cached.permissions : user.permissions,
+            vendorId: cached.vendorId ?? user.vendorId,
+            deliveryPartnerId: cached.deliveryPartnerId ?? user.deliveryPartnerId,
             employeeId: cached.employeeId ?? user.employeeId,
             supportDepartment: cached.supportDepartment ?? user.supportDepartment,
             supportRole: cached.supportRole ?? user.supportRole,
@@ -159,6 +163,8 @@ export class GatewayController {
           errorCode?: string;
           reason?: string;
           permissions?: string[];
+          vendorId?: string;
+          deliveryPartnerId?: string;
           employeeId?: string;
           supportDepartment?: string;
           supportRole?: string;
@@ -202,6 +208,8 @@ export class GatewayController {
         return {
           ...user,
           permissions: Array.isArray(check.permissions) ? check.permissions : user.permissions,
+          vendorId: check.vendorId ?? user.vendorId,
+          deliveryPartnerId: check.deliveryPartnerId ?? user.deliveryPartnerId,
           employeeId: check.employeeId ?? user.employeeId,
           supportDepartment: check.supportDepartment ?? user.supportDepartment,
           supportRole: check.supportRole ?? user.supportRole,
@@ -232,7 +240,10 @@ export class GatewayController {
     // Never allow external clients to hit internal microservice endpoints through gateway
     if (
       path.startsWith('/api/v1/auth/internal') ||
-      path.startsWith('/api/v1/notifications/internal')
+      path.startsWith('/api/v1/notifications/internal') ||
+      path.startsWith('/api/v1/delivery-partners/internal') ||
+      path.startsWith('/api/v1/deliveries/internal') ||
+      path.startsWith('/api/v1/finance/internal')
     ) {
       throw new ForbiddenException({
         message: 'Internal endpoints cannot be accessed directly',

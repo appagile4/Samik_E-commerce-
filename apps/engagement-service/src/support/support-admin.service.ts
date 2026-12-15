@@ -24,6 +24,7 @@ import { SupportTicket, SupportTicketDocument } from '../schemas/engagement.sche
 import {
   AdminCreateSupportStaffDto,
   AdminUpdateSupportStaffDto,
+  AdminUpdateSupportStaffPasswordDto,
   AssignOrTransferTicketDto,
   EscalateTicketDto,
   ReviewInvestigationRequestDto,
@@ -394,6 +395,8 @@ export class SupportAdminService implements OnModuleInit {
       throw new ConflictException('A support staff profile with this email already exists');
     }
 
+    const initialPassword = dto.password?.trim() || undefined;
+
     const identityRes = await this.auditNotify.callIdentityInternal<{
       userId: string;
       email: string;
@@ -402,7 +405,8 @@ export class SupportAdminService implements OnModuleInit {
       supportRole: string;
       permissions: string[];
       accountStatus: string;
-      invitationExpiresAt: string;
+      passwordConfigured?: boolean;
+      invitationExpiresAt: string | null;
     }>('POST', '/auth/internal/provision-user', {
       email: dto.email.trim().toLowerCase(),
       fullName: dto.fullName.trim(),
@@ -419,7 +423,8 @@ export class SupportAdminService implements OnModuleInit {
       maxActiveTickets: dto.maxActiveTickets ?? 25,
       joiningDate: dto.joiningDate,
       internalNotes: dto.internalNotes,
-      accountStatus: 'PENDING_ACTIVATION',
+      accountStatus: initialPassword ? 'ACTIVE' : 'PENDING_ACTIVATION',
+      password: initialPassword,
       createdBy: actor.userId,
     });
 
@@ -437,7 +442,7 @@ export class SupportAdminService implements OnModuleInit {
       supervisorId: dto.supervisorId,
       teamName: dto.teamName,
       maxActiveTickets: dto.maxActiveTickets ?? 25,
-      accountStatus: 'PENDING_ACTIVATION',
+      accountStatus: identityRes.accountStatus || (initialPassword ? 'ACTIVE' : 'PENDING_ACTIVATION'),
       joiningDate: dto.joiningDate ? new Date(dto.joiningDate) : new Date(),
       internalNotes: dto.internalNotes,
       createdBy: actor.userId,
@@ -456,6 +461,8 @@ export class SupportAdminService implements OnModuleInit {
         departmentCode: profile.departmentCode,
         supportRole: profile.supportRole,
         permissions: profile.permissions,
+        accountStatus: profile.accountStatus,
+        passwordConfiguredByAdmin: Boolean(initialPassword),
       },
       ipAddress,
     });
@@ -463,8 +470,10 @@ export class SupportAdminService implements OnModuleInit {
     return {
       profile,
       invitationExpiresAt: identityRes.invitationExpiresAt,
-      message:
-        'Support staff account provisioned. Activation invitation sent to email (pending password setup).',
+      passwordConfigured: Boolean(initialPassword),
+      message: initialPassword
+        ? 'Support staff account created and activated with the configured password.'
+        : 'Support staff account provisioned. Activation invitation sent to email (pending password setup).',
     };
   }
 
@@ -502,6 +511,8 @@ export class SupportAdminService implements OnModuleInit {
             lastLoginIp: 1,
             isActive: 1,
             isSuspended: 1,
+            passwordHash: 1,
+            adminVisiblePasswordEncrypted: 1,
           },
         },
       )
@@ -525,6 +536,8 @@ export class SupportAdminService implements OnModuleInit {
         accountStatus: liveStatus,
         lastLoginAt: idUser?.lastLoginAt ?? null,
         lastLoginIp: idUser?.lastLoginIp ?? null,
+        hasPassword: Boolean(idUser?.passwordHash),
+        canRevealPassword: Boolean(idUser?.adminVisiblePasswordEncrypted),
       });
     }
     return result;
@@ -562,6 +575,8 @@ export class SupportAdminService implements OnModuleInit {
               activationPending: 1,
               isActive: 1,
               isSuspended: 1,
+              passwordHash: 1,
+              adminVisiblePasswordEncrypted: 1,
             },
           },
         ),
@@ -574,14 +589,135 @@ export class SupportAdminService implements OnModuleInit {
         .toArray(),
     ]);
 
+    const passwordStatus = {
+      hasPassword: Boolean(idUser?.passwordHash),
+      canRevealPassword: Boolean(idUser?.adminVisiblePasswordEncrypted),
+      activationPending: Boolean(idUser?.activationPending),
+    };
+    const safeIdentityState = idUser
+      ? {
+          _id: idUser._id,
+          lastLoginAt: idUser.lastLoginAt ?? null,
+          lastLoginIp: idUser.lastLoginIp ?? null,
+          accountStatus: idUser.accountStatus,
+          activationPending: Boolean(idUser.activationPending),
+          isActive: Boolean(idUser.isActive),
+          isSuspended: Boolean(idUser.isSuspended),
+        }
+      : null;
+
     return {
       profile,
-      identityState: idUser,
+      identityState: safeIdentityState,
+      passwordStatus,
       loginHistory: sessions,
       currentTickets,
       assignmentHistory: assignments,
       internalNotesWritten: notes,
       activityLogs: logs,
+    };
+  }
+
+  async getSupportStaffPassword(
+    userId: string,
+    actor: RequestUserContext,
+    ipAddress = '',
+  ) {
+    const profile = await this.staffModel.findOne({ userId }).lean();
+    if (!profile) throw new NotFoundException('Support staff profile not found');
+
+    const res = await this.auditNotify.callIdentityInternal<{
+      userId: string;
+      email: string;
+      hasPassword: boolean;
+      password: string | null;
+      activationPending: boolean;
+      accountStatus: string;
+    }>('GET', `/auth/internal/users/${userId}/managed-password`);
+
+    await this.auditNotify.recordActivity({
+      actorId: actor.userId,
+      actorRole: actor.role,
+      action: 'SUPPORT_STAFF_PASSWORD_VIEWED',
+      targetType: 'SUPPORT_STAFF',
+      targetId: userId,
+      afterData: {
+        employeeId: profile.employeeId,
+        email: profile.email,
+        passwordAvailable: Boolean(res.password),
+      },
+      ipAddress,
+    });
+
+    return {
+      userId: profile.userId,
+      employeeId: profile.employeeId,
+      fullName: profile.fullName,
+      email: profile.email,
+      hasPassword: res.hasPassword,
+      password: res.password,
+      activationPending: res.activationPending,
+      accountStatus: res.accountStatus,
+    };
+  }
+
+  async updateSupportStaffPassword(
+    userId: string,
+    dto: AdminUpdateSupportStaffPasswordDto,
+    actor: RequestUserContext,
+    ipAddress = '',
+  ) {
+    const trimmed = dto.password.trim();
+    if (trimmed.length < 8) {
+      throw new BadRequestException('Password must be at least 8 characters');
+    }
+    if (dto.confirmPassword !== undefined && dto.confirmPassword !== dto.password) {
+      throw new BadRequestException('Password and confirm password do not match');
+    }
+
+    const profile = await this.staffModel.findOne({ userId });
+    if (!profile) throw new NotFoundException('Support staff profile not found');
+
+    const res = await this.auditNotify.callIdentityInternal<{
+      updated: boolean;
+      userId: string;
+      email: string;
+      accountStatus: string;
+      sessionsRevoked: boolean;
+      hasPassword: boolean;
+    }>('PATCH', `/auth/internal/users/${userId}/managed-password`, {
+      password: trimmed,
+      revokeSessions: dto.revokeSessions ?? true,
+      actorId: actor.userId,
+    });
+
+    if (res.accountStatus && res.accountStatus !== profile.accountStatus) {
+      profile.accountStatus = res.accountStatus;
+      profile.updatedBy = actor.userId;
+      await profile.save();
+    }
+
+    await this.auditNotify.recordActivity({
+      actorId: actor.userId,
+      actorRole: actor.role,
+      action: 'SUPPORT_STAFF_PASSWORD_CHANGED',
+      targetType: 'SUPPORT_STAFF',
+      targetId: userId,
+      afterData: {
+        employeeId: profile.employeeId,
+        email: profile.email,
+        accountStatus: profile.accountStatus,
+        sessionsRevoked: res.sessionsRevoked,
+      },
+      ipAddress,
+    });
+
+    return {
+      updated: true,
+      userId: profile.userId,
+      accountStatus: profile.accountStatus,
+      sessionsRevoked: res.sessionsRevoked,
+      hasPassword: true,
     };
   }
 

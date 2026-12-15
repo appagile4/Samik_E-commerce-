@@ -58,7 +58,10 @@ import {
   SupportStaffProfile,
   SupportStaffProfileSchema,
 } from './support/support.schemas';
-import { SupportOpsController } from './support/support.controller';
+import {
+  DeliverySupportController,
+  SupportOpsController,
+} from './support/support.controller';
 import { SupportAdminService } from './support/support-admin.service';
 import { SupportAnalyticsService } from './support/support-analytics.service';
 import { SupportAuditNotifyService } from './support/support-audit-notify.service';
@@ -90,6 +93,24 @@ import {
 import { BlogController } from './blog/blog.controller';
 import { BlogAdminService } from './blog/blog-admin.service';
 import { BlogWorkspaceService } from './blog/blog-workspace.service';
+import {
+  BroadcastCampaign,
+  BroadcastCampaignSchema,
+  NotificationAuditLog,
+  NotificationAuditLogSchema,
+  NotificationCategoryConfig,
+  NotificationCategoryConfigSchema,
+  NotificationDeliveryRecord,
+  NotificationDeliveryRecordSchema,
+  NotificationPreference,
+  NotificationPreferenceSchema,
+  NotificationSettingConfig,
+  NotificationSettingConfigSchema,
+} from './notifications/notification.schemas';
+import { NotificationController } from './notifications/notification.controller';
+import { NotificationAudienceService } from './notifications/notification-audience.service';
+import { NotificationDeliveryService } from './notifications/notification-delivery.service';
+import { NotificationBroadcastService } from './notifications/notification-broadcast.service';
 
 const EngagementHealthController = createServiceHealthController('engagement-service');
 
@@ -136,12 +157,28 @@ const EngagementHealthController = createServiceHealthController('engagement-ser
       { name: BlogArticleAnalytics.name, schema: BlogArticleAnalyticsSchema },
       { name: BlogMediaAsset.name, schema: BlogMediaAssetSchema },
       { name: BloggerActivityLog.name, schema: BloggerActivityLogSchema },
+      { name: BroadcastCampaign.name, schema: BroadcastCampaignSchema },
+      { name: NotificationDeliveryRecord.name, schema: NotificationDeliveryRecordSchema },
+      { name: NotificationCategoryConfig.name, schema: NotificationCategoryConfigSchema },
+      { name: NotificationPreference.name, schema: NotificationPreferenceSchema },
+      { name: NotificationSettingConfig.name, schema: NotificationSettingConfigSchema },
+      { name: NotificationAuditLog.name, schema: NotificationAuditLogSchema },
     ]),
   ],
-  controllers: [EngagementHealthController, EngagementController, SupportOpsController, BlogController],
+  controllers: [
+    EngagementHealthController,
+    NotificationController,
+    EngagementController,
+    SupportOpsController,
+    DeliverySupportController,
+    BlogController,
+  ],
   providers: [
     RealtimeGateway,
     PushDispatcherService,
+    NotificationAudienceService,
+    NotificationDeliveryService,
+    NotificationBroadcastService,
     EngagementService,
     SupportAuditNotifyService,
     SupportAdminService,

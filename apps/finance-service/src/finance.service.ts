@@ -900,6 +900,9 @@ export class FinanceService {
         activeFareRule,
         commissionConfigs,
         sellerBankAccounts,
+        deliveryDepositConfigs,
+        deliveryDepositAccounts,
+        deliveryDepositRefunds,
       ] = await Promise.all([
         this.prisma.payment.findMany({ orderBy: { createdAt: 'desc' }, take: 40 }),
         this.prisma.vendorWallet.findMany({ orderBy: { updatedAt: 'desc' }, take: 40 }),
@@ -933,6 +936,17 @@ export class FinanceService {
             verifiedAt: true,
           },
         }),
+        this.prisma.deliverySecurityDepositConfig.findMany({
+          orderBy: { vehicleType: 'asc' },
+        }),
+        this.prisma.deliverySecurityDepositAccount.findMany({
+          orderBy: { updatedAt: 'desc' },
+          take: 40,
+        }),
+        this.prisma.deliveryDepositRefundRequest.findMany({
+          orderBy: { createdAt: 'desc' },
+          take: 40,
+        }),
       ]);
 
       return {
@@ -946,6 +960,9 @@ export class FinanceService {
         activeFareRule,
         commissionConfigs,
         sellerBankAccounts,
+        deliveryDepositConfigs,
+        deliveryDepositAccounts,
+        deliveryDepositRefunds,
       };
     } catch {
       return {
@@ -959,7 +976,16 @@ export class FinanceService {
         activeFareRule: null,
         commissionConfigs: [],
         sellerBankAccounts: [],
+        deliveryDepositConfigs: [],
+        deliveryDepositAccounts: [],
+        deliveryDepositRefunds: [],
       };
     }
+  }
+
+  async listFareRules() {
+    return this.prisma.deliveryFareRule.findMany({
+      orderBy: [{ isActive: 'desc' }, { createdAt: 'desc' }],
+    });
   }
 }

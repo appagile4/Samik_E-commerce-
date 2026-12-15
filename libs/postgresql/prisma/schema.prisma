@@ -147,6 +147,30 @@ enum PolicyDocumentType {
   DISPUTE_RESOLUTION_POLICY
 }
 
+enum SecurityDepositStatusType {
+  NOT_REQUIRED
+  PENDING
+  PARTIALLY_PAID
+  PAID
+  REFUND_PENDING
+  PARTIALLY_REFUNDED
+  REFUNDED
+  UNDER_DISPUTE
+}
+
+enum DeliveryDepositTxType {
+  PAYMENT_INITIATED
+  PAYMENT_VERIFIED
+  PAYMENT_FAILED
+  DEDUCTION
+  REFUND_REQUESTED
+  REFUND_APPROVED
+  REFUND_COMPLETED
+  DISPUTE_OPENED
+  DISPUTE_RESOLVED
+  WAIVER
+}
+
 // ============================================================================
 // ORDERS & SUBORDERS (Multi-vendor Checkout + Financial Snapshots)
 // ============================================================================
@@ -915,8 +939,12 @@ model DeliveryEarning {
   distanceAmount   Decimal  @db.Decimal(14, 2)
   bonusAmount      Decimal  @default(0) @db.Decimal(14, 2)
   adjustmentAmount Decimal  @default(0) @db.Decimal(14, 2)
+  nightAllowance   Decimal  @default(0) @db.Decimal(14, 2)
+  waitingAmount    Decimal  @default(0) @db.Decimal(14, 2)
   totalEarning     Decimal  @db.Decimal(14, 2)
   isNightShift     Boolean  @default(false)
+  vehicleType      String?  @db.VarChar(40)
+  taskKind         String   @default("FORWARD") @db.VarChar(24)
   ruleSnapshotJson Json
   adjustmentReason String?  @db.VarChar(500)
   payoutCycleId    String?  @db.Uuid
@@ -983,11 +1011,17 @@ model DeliveryPayout {
   withdrawalId  String?   @unique @db.Uuid
   payoutCycleId String?   @db.Uuid
   partnerId     String    @db.VarChar(64)
-  payoutRef     String    @unique @db.VarChar(128)
-  amount        Decimal   @db.Decimal(14, 2)
-  taxDeduction  Decimal   @default(0) @db.Decimal(14, 2)
-  netPaid       Decimal   @db.Decimal(14, 2)
-  status        String    @db.VarChar(32) // PROCESSING | PAID | FAILED
+  payoutRef       String    @unique @db.VarChar(128)
+  payoutType      String    @default("EARNINGS") @db.VarChar(32) // EARNINGS | SALARY | INCENTIVE | COD_ADJUSTMENT
+  amount          Decimal   @db.Decimal(14, 2)
+  salaryAmount    Decimal   @default(0) @db.Decimal(14, 2)
+  perOrderAmount  Decimal   @default(0) @db.Decimal(14, 2)
+  incentiveAmount Decimal   @default(0) @db.Decimal(14, 2)
+  deductions      Decimal   @default(0) @db.Decimal(14, 2)
+  taxDeduction    Decimal   @default(0) @db.Decimal(14, 2)
+  netPaid         Decimal   @db.Decimal(14, 2)
+  notes           String?   @db.VarChar(500)
+  status          String    @db.VarChar(32) // PROCESSING | PAID | FAILED
   paidAt        DateTime? @db.Timestamptz(6)
   createdAt     DateTime  @default(now()) @db.Timestamptz(6)
 
@@ -1043,6 +1077,15 @@ model DeliveryCompensationRule {
   fixedMonthlyPay     Decimal               @default(0) @db.Decimal(14, 2)
   waitingPerMinRate   Decimal               @default(0) @db.Decimal(14, 2)
   peakHourAllowance   Decimal               @default(0) @db.Decimal(14, 2)
+  nightBonus          Decimal               @default(0) @db.Decimal(14, 2)
+  nightMultiplier     Decimal               @default(1) @db.Decimal(6, 3)
+  nightStartTime      String                @default("21:00") @db.VarChar(10)
+  nightEndTime        String                @default("06:00") @db.VarChar(10)
+  weekendBonus        Decimal               @default(0) @db.Decimal(14, 2)
+  loadingAllowance    Decimal               @default(0) @db.Decimal(14, 2)
+  priorityBonus       Decimal               @default(0) @db.Decimal(14, 2)
+  codHandlingBonus    Decimal               @default(0) @db.Decimal(14, 2)
+  baseDistanceKm      Decimal               @default(2) @db.Decimal(6, 2)
   attendanceBonus     Decimal               @default(0) @db.Decimal(14, 2)
   minGuaranteedAmount Decimal               @default(0) @db.Decimal(14, 2)
   maxEarningCap       Decimal?              @db.Decimal(14, 2)
@@ -1390,4 +1433,101 @@ model SellerAuditLog {
   createdAt      DateTime @default(now()) @db.Timestamptz(6)
 
   @@index([sellerId, createdAt(sort: Desc)])
+}
+
+// ============================================================================
+// DELIVERY SECURITY DEPOSIT LIABILITY LEDGER & REFUND MANAGEMENT
+// ============================================================================
+
+model DeliverySecurityDepositConfig {
+  id                    String   @id @default(uuid()) @db.Uuid
+  vehicleType           String   @unique @db.VarChar(40)
+  requiredAmount        Decimal  @default(0) @db.Decimal(14, 2)
+  isDepositRequired     Boolean  @default(true)
+  allowPartialPayment   Boolean  @default(false)
+  minPartialAmount      Decimal  @default(0) @db.Decimal(14, 2)
+  dueDaysAfterApproval  Int      @default(7)
+  refundEligibilityNote String?  @db.VarChar(500)
+  isActive              Boolean  @default(true)
+  updatedBy             String   @db.VarChar(64)
+  createdAt             DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt             DateTime @updatedAt @db.Timestamptz(6)
+}
+
+model DeliverySecurityDepositAccount {
+  id             String                    @id @default(uuid()) @db.Uuid
+  partnerId      String                    @unique @db.VarChar(64)
+  vehicleType    String                    @db.VarChar(40)
+  currency       String                    @default("NPR") @db.VarChar(8)
+  requiredAmount Decimal                   @default(0) @db.Decimal(14, 2)
+  paidAmount     Decimal                   @default(0) @db.Decimal(14, 2)
+  deductedAmount Decimal                   @default(0) @db.Decimal(14, 2)
+  refundedAmount Decimal                   @default(0) @db.Decimal(14, 2)
+  status         SecurityDepositStatusType @default(PENDING)
+  dueDate        DateTime?                 @db.Timestamptz(6)
+  refundEligible Boolean                   @default(false)
+  refundReason   String?                   @db.VarChar(500)
+  disputeReason  String?                   @db.VarChar(500)
+  disputeStatus  String?                   @db.VarChar(32)
+  lastPaymentRef String?                   @db.VarChar(128)
+  version        Int                       @default(1)
+  createdAt      DateTime                  @default(now()) @db.Timestamptz(6)
+  updatedAt      DateTime                  @updatedAt @db.Timestamptz(6)
+
+  ledgerEntries  DeliverySecurityDepositLedger[]
+  refundRequests DeliveryDepositRefundRequest[]
+
+  @@index([status])
+}
+
+model DeliverySecurityDepositLedger {
+  id             String                @id @default(uuid()) @db.Uuid
+  accountId      String                @db.Uuid
+  partnerId      String                @db.VarChar(64)
+  direction      LedgerDirection
+  txType         DeliveryDepositTxType
+  amount         Decimal               @db.Decimal(14, 2)
+  balanceAfter   Decimal               @db.Decimal(14, 2)
+  paymentMethod  String?               @db.VarChar(32)
+  gatewayName    String?               @db.VarChar(40)
+  gatewayTxRef   String?               @db.VarChar(128)
+  gatewayStatus  String?               @db.VarChar(32)
+  policyBasis    String?               @db.VarChar(256)
+  evidenceUrl    String?               @db.VarChar(500)
+  reason         String                @db.VarChar(500)
+  actorId        String                @db.VarChar(64)
+  idempotencyKey String                @unique @db.VarChar(150)
+  metadataJson   Json?
+  createdAt      DateTime              @default(now()) @db.Timestamptz(6)
+
+  account DeliverySecurityDepositAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@index([partnerId, createdAt(sort: Desc)])
+  @@index([gatewayTxRef])
+}
+
+model DeliveryDepositRefundRequest {
+  id                   String    @id @default(uuid()) @db.Uuid
+  accountId            String    @db.Uuid
+  partnerId            String    @db.VarChar(64)
+  requestedAmount      Decimal   @db.Decimal(14, 2)
+  approvedAmount       Decimal   @default(0) @db.Decimal(14, 2)
+  deductionAmount      Decimal   @default(0) @db.Decimal(14, 2)
+  deductionReason      String?   @db.VarChar(500)
+  deductionPolicyBasis String?   @db.VarChar(256)
+  deductionEvidenceUrl String?   @db.VarChar(500)
+  eligibilityCheckJson Json
+  status               String    @default("PENDING_REVIEW") @db.VarChar(32)
+  partnerReason        String?   @db.VarChar(500)
+  adminNotes           String?   @db.VarChar(500)
+  reviewedBy           String?   @db.VarChar(64)
+  refundReference      String?   @db.VarChar(128)
+  reviewedAt           DateTime? @db.Timestamptz(6)
+  refundedAt           DateTime? @db.Timestamptz(6)
+  createdAt            DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt            DateTime  @updatedAt @db.Timestamptz(6)
+
+  account DeliverySecurityDepositAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@index([partnerId, status])
 }

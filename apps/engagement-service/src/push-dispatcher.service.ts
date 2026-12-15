@@ -11,6 +11,7 @@ import { getMessaging, SendResponse } from 'firebase-admin/messaging';
 import type { Model } from 'mongoose';
 import type * as WebPushModule from 'web-push';
 import { DevicePushToken, DevicePushTokenDocument } from './schemas/engagement.schemas';
+import { validateActionUrl } from './notifications/notification-helpers';
 
 export interface PushDispatchPayload {
   notificationId: string;
@@ -20,10 +21,22 @@ export interface PushDispatchPayload {
   data?: Record<string, unknown>;
 }
 
+interface DispatchOutcome {
+  attempted: number;
+  accepted: number;
+  providers: string[];
+  messageIds: string[];
+  errors: string[];
+  acceptedTokenIds: string[];
+  deadTokens: Array<{ id: string; reason: string; errorCode?: string }>;
+  failedTokens: Array<{ id: string; error: string }>;
+}
+
 @Injectable()
 export class PushDispatcherService implements OnModuleInit {
   private readonly logger = new Logger(PushDispatcherService.name);
   private firebaseApp: App | null = null;
+  private firebaseProjectId: string | null = null;
   private apnsPrivateKeyPem: string | null = null;
   private apnsKeyId = '';
   private apnsTeamId = '';
@@ -58,16 +71,19 @@ export class PushDispatcherService implements OnModuleInit {
       return;
     }
     try {
-      const json = JSON.parse(fs.readFileSync(resolved, 'utf8')) as ServiceAccount;
+      const rawJson = JSON.parse(fs.readFileSync(resolved, 'utf8')) as ServiceAccount & {
+        project_id?: string;
+      };
+      const projectId =
+        rawJson.projectId ||
+        rawJson.project_id ||
+        this.configService.get<string>('FIREBASE_PROJECT_ID', 'shopixo-dd5c8') ||
+        'shopixo-dd5c8';
       const appName = 'shopixo-fcm';
       const existing = getApps().find((a) => a.name === appName);
-      this.firebaseApp =
-        existing ??
-        initializeApp(
-          { credential: cert(json) },
-          appName,
-        );
-      this.logger.log(`Firebase Admin FCM initialized (project=${json.projectId || 'shopixo-dd5c8'})`);
+      this.firebaseApp = existing ?? initializeApp({ credential: cert(rawJson) }, appName);
+      this.firebaseProjectId = projectId;
+      this.logger.log(`Firebase Admin FCM initialized (project=${projectId})`);
     } catch (err) {
       this.logger.warn(`Firebase Admin init failed: ${(err as Error).message}`);
     }
@@ -90,7 +106,9 @@ export class PushDispatcherService implements OnModuleInit {
     try {
       this.apnsPrivateKeyPem = fs.readFileSync(resolved, 'utf8');
       if (this.apnsTeamId) {
-        this.logger.log(`Apple APNs HTTP/2 initialized (keyId=${this.apnsKeyId}, bundle=${this.apnsBundleId})`);
+        this.logger.log(
+          `Apple APNs HTTP/2 initialized (keyId=${this.apnsKeyId}, bundle=${this.apnsBundleId})`,
+        );
       } else {
         this.logger.warn(
           `Apple APNs .p8 loaded (keyId=${this.apnsKeyId}), waiting for APNS_TEAM_ID for direct APNs delivery; iOS Expo Push & FCM remain active`,
@@ -104,9 +122,11 @@ export class PushDispatcherService implements OnModuleInit {
   private async initWebPush() {
     const publicKey = this.configService.get<string>('WEB_PUSH_PUBLIC_KEY', '').trim();
     const privateKey = this.configService.get<string>('WEB_PUSH_PRIVATE_KEY', '').trim();
-    const subject = this.configService.get<string>('WEB_PUSH_SUBJECT', 'mailto:support@shopixo.com.np').trim();
+    const subject = this.configService
+      .get<string>('WEB_PUSH_SUBJECT', 'mailto:support@shopixo.com.np')
+      .trim();
     if (!publicKey || !privateKey) {
-      this.logger.log('Web Push VAPID keys not configured');
+      this.logger.log('Legacy Web Push VAPID keys not configured');
       return;
     }
     try {
@@ -118,20 +138,29 @@ export class PushDispatcherService implements OnModuleInit {
       wp.setVapidDetails(subject, publicKey, privateKey);
       this.webPushLib = wp;
       this.webPushReady = true;
-      this.logger.log('Web Push VAPID dispatcher initialized');
+      this.logger.log('Legacy Web Push VAPID dispatcher initialized');
     } catch (err) {
-      this.logger.warn(`Web Push VAPID setup skipped: ${(err as Error).message}`);
+      this.logger.warn(`Legacy Web Push VAPID setup skipped: ${(err as Error).message}`);
     }
   }
 
   getCapabilitySummary() {
+    const fcmWebVapidKey =
+      this.configService.get<string>('FIREBASE_WEB_VAPID_KEY', '').trim() || null;
+    const legacyVapidKey =
+      this.configService.get<string>('WEB_PUSH_PUBLIC_KEY', '').trim() || null;
+
     return {
       fcmConfigured: Boolean(this.firebaseApp),
+      fcmProjectId: this.firebaseProjectId,
+      fcmWebPushReady: Boolean(this.firebaseApp),
+      fcmWebVapidKey,
       apnsKeyLoaded: Boolean(this.apnsPrivateKeyPem && this.apnsKeyId),
       apnsDirectReady: Boolean(this.apnsPrivateKeyPem && this.apnsKeyId && this.apnsTeamId),
       expoPushReady: true,
-      webPushReady: this.webPushReady,
-      vapidPublicKey: this.configService.get<string>('WEB_PUSH_PUBLIC_KEY', '').trim() || null,
+      webPushReady: Boolean(this.firebaseApp) || this.webPushReady,
+      legacyWebPushReady: this.webPushReady,
+      vapidPublicKey: fcmWebVapidKey || legacyVapidKey,
     };
   }
 
@@ -149,6 +178,54 @@ export class PushDispatcherService implements OnModuleInit {
     return out;
   }
 
+  private resolveSafeWebActionPath(data?: Record<string, unknown>): string {
+    const raw =
+      typeof data?.actionUrl === 'string'
+        ? data.actionUrl
+        : typeof data?.url === 'string'
+          ? data.url
+          : null;
+    try {
+      const safe = validateActionUrl(raw);
+      if (safe && safe.startsWith('/')) {
+        return safe;
+      }
+      if (safe) {
+        const publicAppUrl = this.configService.get<string>('PUBLIC_APP_URL', '').trim();
+        if (publicAppUrl) {
+          const allowedOrigin = new URL(publicAppUrl).origin;
+          const parsed = new URL(safe);
+          if (parsed.origin === allowedOrigin) {
+            return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+          }
+        }
+      }
+    } catch {
+      // fallback cleanly below
+    }
+    return '/notifications';
+  }
+
+  private buildHttpsWebLink(safePath: string): string | undefined {
+    const publicAppUrl = this.configService.get<string>('PUBLIC_APP_URL', '').trim();
+    if (!publicAppUrl || !publicAppUrl.startsWith('https://')) {
+      return undefined;
+    }
+    try {
+      return new URL(safePath, publicAppUrl).toString();
+    } catch {
+      return undefined;
+    }
+  }
+
+  private isFatalFcmTokenError(code?: string): boolean {
+    return (
+      code === 'messaging/registration-token-not-registered' ||
+      code === 'messaging/invalid-registration-token' ||
+      code === 'messaging/mismatched-credential'
+    );
+  }
+
   private createApnsJwt(): string {
     const header = Buffer.from(JSON.stringify({ alg: 'ES256', kid: this.apnsKeyId })).toString(
       'base64url',
@@ -164,7 +241,10 @@ export class PushDispatcherService implements OnModuleInit {
     return `${signingInput}.${signature.toString('base64url')}`;
   }
 
-  private async sendSingleApns(tokenDoc: DevicePushTokenDocument, msg: PushDispatchPayload) {
+  private async sendSingleApns(
+    tokenDoc: DevicePushTokenDocument,
+    msg: PushDispatchPayload,
+  ): Promise<{ ok: boolean; skipped?: boolean; deadToken?: boolean; reason?: string }> {
     if (!this.apnsPrivateKeyPem || !this.apnsKeyId || !this.apnsTeamId) {
       return { ok: false, skipped: true };
     }
@@ -184,11 +264,11 @@ export class PushDispatcherService implements OnModuleInit {
       eventId: msg.eventId,
     });
 
-    return new Promise<{ ok: boolean; deadToken?: boolean }>((resolve) => {
+    return new Promise<{ ok: boolean; deadToken?: boolean; reason?: string }>((resolve) => {
       const client = http2.connect(host);
-      client.on('error', () => {
+      client.on('error', (err) => {
         client.close();
-        resolve({ ok: false });
+        resolve({ ok: false, reason: err.message });
       });
       const req = client.request({
         ':method': 'POST',
@@ -213,157 +293,464 @@ export class PushDispatcherService implements OnModuleInit {
         const dead =
           statusCode === 410 ||
           (statusCode === 400 && /BadDeviceToken|Unregistered/i.test(rawBody));
-        resolve({ ok: statusCode >= 200 && statusCode < 300, deadToken: dead });
+        resolve({
+          ok: statusCode >= 200 && statusCode < 300,
+          deadToken: dead,
+          reason: dead ? rawBody || `APNs HTTP ${statusCode}` : undefined,
+        });
       });
-      req.on('error', () => {
+      req.on('error', (err) => {
         client.close();
-        resolve({ ok: false });
+        resolve({ ok: false, reason: err.message });
       });
       req.write(apnsPayload);
       req.end();
     });
   }
 
-  async sendToUser(userId: string, payload: PushDispatchPayload) {
-    const tokens = await this.pushTokenModel.find({ userId, isActive: true }).lean();
-    if (tokens.length === 0) {
-      return { attempted: 0, delivered: 0, deactivated: 0, channels: [] as string[] };
-    }
+  private createEmptyOutcome(attempted = 0): DispatchOutcome {
+    return {
+      attempted,
+      accepted: 0,
+      providers: [],
+      messageIds: [],
+      errors: [],
+      acceptedTokenIds: [],
+      deadTokens: [],
+      failedTokens: [],
+    };
+  }
 
-    let delivered = 0;
-    let deactivated = 0;
-    const channels = new Set<string>();
-    const deadTokenIds: string[] = [];
-
-    const stringData = this.stringifyData(payload.data, payload.notificationId, payload.eventId);
+  private async dispatchMobileTokens(
+    tokens: DevicePushTokenDocument[],
+    payload: PushDispatchPayload,
+    stringData: Record<string, string>,
+  ): Promise<DispatchOutcome> {
+    const outcome = this.createEmptyOutcome(tokens.length);
 
     const expoTokens = tokens.filter((t) => t.tokenType === 'EXPO');
     if (expoTokens.length > 0) {
-      channels.add('EXPO');
+      outcome.providers.push('EXPO');
       try {
-        const messages = expoTokens.map((t) => ({
-          to: t.token,
-          sound: 'default',
-          title: payload.title,
-          body: payload.body,
-          data: { ...(payload.data || {}), notificationId: payload.notificationId },
-          priority: 'high',
-          channelId: 'samik_orders',
-        }));
         const res = await axios.post<{
-          data?: Array<{ status: string; details?: { error?: string } }>;
-        }>('https://exp.host/--/api/v2/push/send', messages, {
-          headers: {
-            Accept: 'application/json',
-            'Content-Type': 'application/json',
+          data?: Array<{ id?: string; status: string; message?: string; details?: { error?: string } }>;
+        }>(
+          'https://exp.host/--/api/v2/push/send',
+          expoTokens.map((t) => ({
+            to: t.token,
+            sound: 'default',
+            title: payload.title,
+            body: payload.body,
+            data: { ...(payload.data || {}), notificationId: payload.notificationId },
+            priority: 'high',
+            channelId: 'samik_orders',
+          })),
+          {
+            headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+            timeout: 8000,
           },
-          timeout: 8000,
-        });
+        );
         const receipts = res.data?.data ?? [];
         receipts.forEach((r, idx) => {
+          const tokId = String(expoTokens[idx]._id);
           if (r.status === 'ok') {
-            delivered += 1;
+            outcome.accepted += 1;
+            outcome.acceptedTokenIds.push(tokId);
+            if (r.id) outcome.messageIds.push(r.id);
           } else if (r.details?.error === 'DeviceNotRegistered') {
-            deadTokenIds.push(String(expoTokens[idx]._id));
+            outcome.deadTokens.push({
+              id: tokId,
+              reason: r.message || 'DeviceNotRegistered',
+              errorCode: 'DeviceNotRegistered',
+            });
+            outcome.errors.push(r.message || 'DeviceNotRegistered');
+          } else {
+            const msg = r.message || r.details?.error || 'Expo rejection';
+            outcome.failedTokens.push({ id: tokId, error: msg });
+            outcome.errors.push(msg);
           }
         });
       } catch (err) {
-        this.logger.warn(`Expo Push send failed: ${(err as Error).message}`);
+        outcome.errors.push(`Expo error: ${(err as Error).message}`);
       }
     }
 
-    const fcmTokens = tokens.filter((t) => t.tokenType === 'FCM');
-    if (fcmTokens.length > 0 && this.firebaseApp) {
-      channels.add('FCM');
-      try {
-        const messaging = getMessaging(this.firebaseApp);
-        const res = await messaging.sendEachForMulticast({
-          tokens: fcmTokens.map((t) => t.token),
-          notification: {
-            title: payload.title,
-            body: payload.body,
-          },
-          data: stringData,
-          android: {
-            priority: 'high',
-            notification: {
-              channelId: 'samik_orders',
-              sound: 'default',
-              color: '#0049C9',
+    const fcmMobileTokens = tokens.filter((t) => t.tokenType === 'FCM' && t.platform !== 'web');
+    if (fcmMobileTokens.length > 0) {
+      outcome.providers.push('FCM');
+      if (!this.firebaseApp) {
+        outcome.errors.push('FCM provider not configured on server');
+      } else {
+        try {
+          const res = await getMessaging(this.firebaseApp).sendEachForMulticast({
+            tokens: fcmMobileTokens.map((t) => t.token),
+            notification: { title: payload.title, body: payload.body },
+            data: stringData,
+            android: {
+              priority: 'high',
+              notification: { channelId: 'samik_orders', sound: 'default', color: '#0049C9' },
             },
-          },
-          apns: {
-            payload: {
-              aps: {
-                sound: 'default',
-                badge: 1,
-                'mutable-content': 1,
-              },
+            apns: {
+              payload: { aps: { sound: 'default', badge: 1, 'mutable-content': 1 } },
             },
-          },
-        });
-        delivered += res.successCount;
-        res.responses.forEach((resp: SendResponse, idx: number) => {
-          const code = resp.error?.code;
-          if (
-            code === 'messaging/registration-token-not-registered' ||
-            code === 'messaging/invalid-registration-token'
-          ) {
-            deadTokenIds.push(String(fcmTokens[idx]._id));
-          }
-        });
-      } catch (err) {
-        this.logger.warn(`Firebase FCM send failed: ${(err as Error).message}`);
+          });
+          outcome.accepted += res.successCount;
+          res.responses.forEach((resp: SendResponse, idx: number) => {
+            const tokId = String(fcmMobileTokens[idx]._id);
+            if (resp.success) {
+              outcome.acceptedTokenIds.push(tokId);
+              if (resp.messageId) outcome.messageIds.push(resp.messageId);
+            } else if (resp.error) {
+              const code = resp.error.code;
+              const msg = resp.error.message || code || 'FCM error';
+              if (this.isFatalFcmTokenError(code)) {
+                outcome.deadTokens.push({ id: tokId, reason: msg, errorCode: code });
+              } else {
+                outcome.failedTokens.push({ id: tokId, error: msg });
+              }
+              outcome.errors.push(msg);
+            }
+          });
+        } catch (err) {
+          outcome.errors.push(`FCM error: ${(err as Error).message}`);
+        }
       }
     }
 
     const apnsTokens = tokens.filter((t) => t.tokenType === 'APNS');
     if (apnsTokens.length > 0) {
-      channels.add('APNS');
-      for (const tok of apnsTokens) {
-        const res = await this.sendSingleApns(tok as DevicePushTokenDocument, payload);
-        if (res.ok) delivered += 1;
-        if ('deadToken' in res && res.deadToken) deadTokenIds.push(String(tok._id));
-      }
-    }
-
-    const webPushTokens = tokens.filter((t) => t.tokenType === 'WEB_PUSH' && t.subscription);
-    if (webPushTokens.length > 0 && this.webPushReady && this.webPushLib) {
-      channels.add('WEB_PUSH');
-      for (const tok of webPushTokens) {
-        try {
-          await this.webPushLib.sendNotification(
-            tok.subscription as unknown as WebPushModule.PushSubscription,
-            JSON.stringify({
-              title: payload.title,
-              body: payload.body,
-              tag: payload.eventId,
-              data: { ...(payload.data || {}), notificationId: payload.notificationId },
-            }),
-          );
-          delivered += 1;
-        } catch (err) {
-          const status = (err as { statusCode?: number })?.statusCode;
-          if (status === 404 || status === 410) {
-            deadTokenIds.push(String(tok._id));
+      outcome.providers.push('APNS');
+      if (!this.apnsPrivateKeyPem || !this.apnsKeyId || !this.apnsTeamId) {
+        outcome.errors.push('APNs signing credentials not configured on server');
+      } else {
+        for (const tok of apnsTokens) {
+          const tokId = String(tok._id);
+          const res = await this.sendSingleApns(tok, payload);
+          if (res.ok) {
+            outcome.accepted += 1;
+            outcome.acceptedTokenIds.push(tokId);
+          } else if (res.deadToken) {
+            outcome.deadTokens.push({
+              id: tokId,
+              reason: res.reason || 'APNs unregistered token',
+              errorCode: 'APNS_UNREGISTERED',
+            });
+            outcome.errors.push(res.reason || 'APNs rejected token');
+          } else {
+            const msg = res.reason || 'APNs rejected token';
+            outcome.failedTokens.push({ id: tokId, error: msg });
+            outcome.errors.push(msg);
           }
         }
       }
     }
 
-    if (deadTokenIds.length > 0) {
+    return outcome;
+  }
+
+  private async dispatchWebTokens(
+    tokens: DevicePushTokenDocument[],
+    payload: PushDispatchPayload,
+    stringData: Record<string, string>,
+  ): Promise<DispatchOutcome> {
+    const outcome = this.createEmptyOutcome(tokens.length);
+    const safeActionPath = this.resolveSafeWebActionPath(payload.data);
+    const httpsLink = this.buildHttpsWebLink(safeActionPath);
+
+    // 1. Firebase Cloud Messaging Web SDK tokens (preferred)
+    const fcmWebTokens = tokens.filter(
+      (t) =>
+        (t.platform === 'web' && t.tokenType === 'FCM') ||
+        (t.tokenType === 'WEB_PUSH' && !t.subscription),
+    );
+    if (fcmWebTokens.length > 0) {
+      outcome.providers.push('FCM_WEB');
+      if (!this.firebaseApp) {
+        outcome.errors.push('Firebase Admin SDK credentials not configured for FCM Web Push');
+      } else {
+        const imageUrl =
+          typeof payload.data?.imageUrl === 'string' && payload.data.imageUrl.trim()
+            ? payload.data.imageUrl.trim()
+            : '';
+        const priority =
+          typeof payload.data?.priority === 'string' ? payload.data.priority : 'NORMAL';
+        const webData = {
+          ...stringData,
+          title: payload.title,
+          body: payload.body,
+          tag: payload.eventId,
+          icon: '/samik-icon.png',
+          badge: '/samik-badge.png',
+          actionUrl: safeActionPath,
+          url: safeActionPath,
+          ...(imageUrl ? { imageUrl } : {}),
+        };
+
+        // Send data-only payload + WebPush Urgency header so foreground uses onMessage cleanly
+        // (zero duplicate banners with Socket.IO) and background uses firebase-messaging-sw.js once.
+        for (let i = 0; i < fcmWebTokens.length; i += 500) {
+          const chunk = fcmWebTokens.slice(i, i + 500);
+          try {
+            const res = await getMessaging(this.firebaseApp).sendEachForMulticast({
+              tokens: chunk.map((t) => t.token),
+              data: webData,
+              webpush: {
+                headers: {
+                  Urgency: priority === 'URGENT' || priority === 'HIGH' ? 'high' : 'normal',
+                  TTL: '86400',
+                },
+                ...(httpsLink ? { fcmOptions: { link: httpsLink } } : {}),
+              },
+            });
+            outcome.accepted += res.successCount;
+            res.responses.forEach((resp: SendResponse, idx: number) => {
+              const tokId = String(chunk[idx]._id);
+              if (resp.success) {
+                outcome.acceptedTokenIds.push(tokId);
+                if (resp.messageId) outcome.messageIds.push(resp.messageId);
+              } else if (resp.error) {
+                const code = resp.error.code;
+                const msg = resp.error.message || code || 'FCM Web Push error';
+                if (this.isFatalFcmTokenError(code)) {
+                  outcome.deadTokens.push({ id: tokId, reason: msg, errorCode: code });
+                } else {
+                  outcome.failedTokens.push({ id: tokId, error: msg });
+                }
+                outcome.errors.push(msg);
+              }
+            });
+          } catch (err) {
+            outcome.errors.push(`FCM Web Push error: ${(err as Error).message}`);
+          }
+        }
+      }
+    }
+
+    // 2. Legacy VAPID PushSubscription compatibility (if any browser holds a direct subscription)
+    const legacyWebTokens = tokens.filter((t) => t.tokenType === 'WEB_PUSH' && Boolean(t.subscription));
+    if (legacyWebTokens.length > 0) {
+      outcome.providers.push('WEB_PUSH_VAPID');
+      if (!this.webPushReady || !this.webPushLib) {
+        outcome.errors.push('Legacy Web Push VAPID credentials are not configured');
+      } else {
+        for (const tok of legacyWebTokens) {
+          const tokId = String(tok._id);
+          try {
+            const resp = await this.webPushLib.sendNotification(
+              tok.subscription as unknown as WebPushModule.PushSubscription,
+              JSON.stringify({
+                title: payload.title,
+                body: payload.body,
+                tag: payload.eventId,
+                icon: '/samik-icon.png',
+                badge: '/samik-badge.png',
+                image:
+                  typeof payload.data?.imageUrl === 'string' ? payload.data.imageUrl : undefined,
+                data: {
+                  ...(payload.data || {}),
+                  notificationId: payload.notificationId,
+                  eventId: payload.eventId,
+                  actionUrl: safeActionPath,
+                },
+              }),
+            );
+            outcome.accepted += 1;
+            outcome.acceptedTokenIds.push(tokId);
+            outcome.messageIds.push(`webpush-${resp.statusCode}`);
+          } catch (err) {
+            const statusCode = (err as { statusCode?: number })?.statusCode;
+            const msg = (err as Error).message || 'Web Push error';
+            if (statusCode === 404 || statusCode === 410) {
+              outcome.deadTokens.push({
+                id: tokId,
+                reason: `HTTP ${statusCode}: ${msg}`,
+                errorCode: `WEB_PUSH_${statusCode}`,
+              });
+            } else {
+              outcome.failedTokens.push({ id: tokId, error: msg });
+            }
+            outcome.errors.push(msg);
+          }
+        }
+      }
+    }
+
+    return outcome;
+  }
+
+  private async persistTokenDeliveryResults(outcome: DispatchOutcome): Promise<number> {
+    const now = new Date();
+    if (outcome.acceptedTokenIds.length > 0) {
+      await this.pushTokenModel.updateMany(
+        { _id: { $in: outcome.acceptedTokenIds } },
+        { $set: { lastSeenAt: now, lastDeliveryStatus: 'PROVIDER_ACCEPTED', lastError: null } },
+      );
+    }
+
+    let deactivated = 0;
+    if (outcome.deadTokens.length > 0) {
+      const deadIds = outcome.deadTokens.map((d) => d.id);
       const upd = await this.pushTokenModel.updateMany(
-        { _id: { $in: deadTokenIds } },
-        { $set: { isActive: false } },
+        { _id: { $in: deadIds } },
+        {
+          $set: {
+            isActive: false,
+            tokenStatus: 'INVALID',
+            deactivatedAt: now,
+            deactivationReason: outcome.deadTokens[0]?.errorCode || 'INVALID_TOKEN',
+            lastDeliveryStatus: 'INVALID_TOKEN',
+            lastError: outcome.deadTokens[0]?.reason || 'Token no longer registered',
+          },
+        },
       );
       deactivated = upd.modifiedCount;
     }
 
+    for (const failed of outcome.failedTokens) {
+      await this.pushTokenModel.updateOne(
+        { _id: failed.id },
+        { $set: { lastDeliveryStatus: 'FAILED', lastError: failed.error.slice(0, 300) } },
+      );
+    }
+
+    return deactivated;
+  }
+
+  async sendToUser(
+    userId: string,
+    payload: PushDispatchPayload,
+    allowedScopes: Array<'PUSH' | 'WEB_PUSH'> = ['PUSH', 'WEB_PUSH'],
+  ) {
+    if (allowedScopes.length === 0) {
+      return { attempted: 0, delivered: 0, deactivated: 0, channels: [] as string[] };
+    }
+
+    const scopeClauses: Array<Record<string, unknown>> = [];
+    if (allowedScopes.includes('PUSH')) {
+      scopeClauses.push({
+        platform: { $in: ['android', 'ios'] },
+        tokenType: { $in: ['EXPO', 'FCM', 'APNS'] },
+      });
+    }
+    if (allowedScopes.includes('WEB_PUSH')) {
+      scopeClauses.push({
+        $or: [{ platform: 'web' }, { tokenType: 'WEB_PUSH' }],
+      });
+    }
+
+    const tokens = (await this.pushTokenModel
+      .find({ userId, isActive: true, $or: scopeClauses })
+      .lean()) as unknown as DevicePushTokenDocument[];
+
+    if (tokens.length === 0) {
+      return { attempted: 0, delivered: 0, deactivated: 0, channels: [] as string[] };
+    }
+
+    const stringData = this.stringifyData(payload.data, payload.notificationId, payload.eventId);
+    const mobileTokens = tokens.filter((t) => t.platform !== 'web' && t.tokenType !== 'WEB_PUSH');
+    const webTokens = tokens.filter((t) => t.platform === 'web' || t.tokenType === 'WEB_PUSH');
+
+    const [mobileOutcome, webOutcome] = await Promise.all([
+      mobileTokens.length > 0
+        ? this.dispatchMobileTokens(mobileTokens, payload, stringData)
+        : Promise.resolve(this.createEmptyOutcome()),
+      webTokens.length > 0
+        ? this.dispatchWebTokens(webTokens, payload, stringData)
+        : Promise.resolve(this.createEmptyOutcome()),
+    ]);
+
+    const combined: DispatchOutcome = {
+      attempted: mobileOutcome.attempted + webOutcome.attempted,
+      accepted: mobileOutcome.accepted + webOutcome.accepted,
+      providers: Array.from(new Set([...mobileOutcome.providers, ...webOutcome.providers])),
+      messageIds: [...mobileOutcome.messageIds, ...webOutcome.messageIds],
+      errors: [...mobileOutcome.errors, ...webOutcome.errors],
+      acceptedTokenIds: [...mobileOutcome.acceptedTokenIds, ...webOutcome.acceptedTokenIds],
+      deadTokens: [...mobileOutcome.deadTokens, ...webOutcome.deadTokens],
+      failedTokens: [...mobileOutcome.failedTokens, ...webOutcome.failedTokens],
+    };
+
+    const deactivated = await this.persistTokenDeliveryResults(combined);
+
     return {
-      attempted: tokens.length,
-      delivered,
+      attempted: combined.attempted,
+      delivered: combined.accepted,
       deactivated,
-      channels: Array.from(channels),
+      channels: combined.providers,
+    };
+  }
+
+  async sendToUserChannelDetailed(
+    userId: string,
+    channelScope: 'PUSH' | 'WEB_PUSH',
+    payload: PushDispatchPayload,
+  ): Promise<{
+    status: 'PROVIDER_ACCEPTED' | 'FAILED' | 'SKIPPED';
+    provider: string;
+    providerMessageId: string | null;
+    attempted: number;
+    acceptedCount: number;
+    deactivated: number;
+    failureReason: string | null;
+  }> {
+    const filter =
+      channelScope === 'WEB_PUSH'
+        ? { userId, isActive: true, $or: [{ platform: 'web' }, { tokenType: 'WEB_PUSH' }] }
+        : {
+            userId,
+            isActive: true,
+            platform: { $in: ['android', 'ios'] },
+            tokenType: { $in: ['EXPO', 'FCM', 'APNS'] },
+          };
+
+    const tokens = (await this.pushTokenModel
+      .find(filter)
+      .lean()) as unknown as DevicePushTokenDocument[];
+
+    if (tokens.length === 0) {
+      return {
+        status: 'SKIPPED',
+        provider: channelScope,
+        providerMessageId: null,
+        attempted: 0,
+        acceptedCount: 0,
+        deactivated: 0,
+        failureReason:
+          channelScope === 'WEB_PUSH'
+            ? 'No active Web Push subscription registered'
+            : 'No active mobile push token registered',
+      };
+    }
+
+    const stringData = this.stringifyData(payload.data, payload.notificationId, payload.eventId);
+    const outcome =
+      channelScope === 'WEB_PUSH'
+        ? await this.dispatchWebTokens(tokens, payload, stringData)
+        : await this.dispatchMobileTokens(tokens, payload, stringData);
+
+    const deactivated = await this.persistTokenDeliveryResults(outcome);
+    const provider = Array.from(new Set(outcome.providers)).join('+') || channelScope;
+
+    if (outcome.accepted > 0) {
+      return {
+        status: 'PROVIDER_ACCEPTED',
+        provider,
+        providerMessageId: outcome.messageIds[0] ?? null,
+        attempted: outcome.attempted,
+        acceptedCount: outcome.accepted,
+        deactivated,
+        failureReason: outcome.errors.length > 0 ? outcome.errors.slice(0, 2).join('; ') : null,
+      };
+    }
+
+    return {
+      status: 'FAILED',
+      provider,
+      providerMessageId: null,
+      attempted: outcome.attempted,
+      acceptedCount: 0,
+      deactivated,
+      failureReason: outcome.errors[0] || 'Push provider failed to accept message',
     };
   }
 }

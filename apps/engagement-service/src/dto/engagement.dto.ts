@@ -9,6 +9,7 @@ import {
   IsOptional,
   IsString,
   Max,
+  MaxLength,
   Min,
 } from 'class-validator';
 import type { MediaVisibility } from '@app/cloudinary';
@@ -17,6 +18,7 @@ export class RegisterDevicePushTokenDto {
   @ApiProperty({ example: 'ExponentPushToken[xxxxxxxxxxxxxxxxxxxxxx]' })
   @IsString()
   @IsNotEmpty()
+  @MaxLength(2048)
   token!: string;
 
   @ApiPropertyOptional({ enum: ['EXPO', 'FCM', 'APNS', 'WEB_PUSH'] })
@@ -31,28 +33,110 @@ export class RegisterDevicePushTokenDto {
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
+  @MaxLength(160)
   deviceId?: string;
 
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
+  @MaxLength(64)
   appVersion?: string;
 
-  @ApiPropertyOptional({ description: 'Browser PushSubscription JSON object for WEB_PUSH' })
+  @ApiPropertyOptional({ example: 'Chrome 134' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  browserName?: string;
+
+  @ApiPropertyOptional({ example: 'Windows 11' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  osName?: string;
+
+  @ApiPropertyOptional({ example: 'Desktop Browser' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  deviceName?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(300)
+  userAgent?: string;
+
+  @ApiPropertyOptional({ description: 'Browser PushSubscription JSON object for legacy WEB_PUSH' })
   @IsOptional()
   @IsObject()
   subscription?: Record<string, unknown>;
+}
+
+export class RefreshDevicePushTokenDto {
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(2048)
+  oldToken?: string;
+
+  @ApiProperty()
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(2048)
+  newToken!: string;
+
+  @ApiPropertyOptional({ enum: ['EXPO', 'FCM', 'APNS', 'WEB_PUSH'] })
+  @IsOptional()
+  @IsEnum(['EXPO', 'FCM', 'APNS', 'WEB_PUSH'])
+  tokenType?: 'EXPO' | 'FCM' | 'APNS' | 'WEB_PUSH';
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(160)
+  deviceId?: string;
+
+  @ApiPropertyOptional({ enum: ['android', 'ios', 'web'] })
+  @IsOptional()
+  @IsEnum(['android', 'ios', 'web'])
+  platform?: 'android' | 'ios' | 'web';
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  browserName?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  osName?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  deviceName?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(300)
+  userAgent?: string;
 }
 
 export class UnregisterDevicePushTokenDto {
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
+  @MaxLength(2048)
   token?: string;
 
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
+  @MaxLength(160)
   deviceId?: string;
 }
 

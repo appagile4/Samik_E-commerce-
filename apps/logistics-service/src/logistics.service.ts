@@ -10,7 +10,14 @@ import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
 import type { Model } from 'mongoose';
 import { CryptoSecurityUtil } from '@app/authentication';
-import { DeliveryPartnerStatus, DeliveryStatus, RequestUserContext, UserRole } from '@app/common';
+import {
+  DeliveryDutyStatus,
+  DeliveryPartnerStatus,
+  DeliveryStatus,
+  getVehicleCapabilities,
+  RequestUserContext,
+  UserRole,
+} from '@app/common';
 import { DomainEventName } from '@app/event-contracts';
 import { RabbitmqService } from '@app/rabbitmq';
 import { RedisService } from '@app/redis';
@@ -21,6 +28,7 @@ import {
   SubmitPartnerOnboardingDto,
   UpdatePartnerLocationDto,
 } from './dto/logistics.dto';
+import { RouteOptimizerService } from './route-optimizer.service';
 import {
   DeliveryJob,
   DeliveryJobDocument,
@@ -125,6 +133,8 @@ export class LogisticsService {
     @Optional()
     @InjectModel(Warehouse.name)
     private readonly warehouseModel?: Model<WarehouseDocument>,
+    @Optional()
+    private readonly routeOptimizer?: RouteOptimizerService,
   ) {}
 
   async submitOnboarding(userId: string, dto: SubmitPartnerOnboardingDto) {
@@ -197,8 +207,50 @@ export class LogisticsService {
     const secret = this.configService.getOrThrow<string>('OTP_HMAC_SECRET');
     const deliveryOtpHash = CryptoSecurityUtil.hmacHash(`${dto.suborderId}:${deliveryOtp}`, secret);
 
+    let pickupLat = dto.pickupLat;
+    let pickupLng = dto.pickupLng;
+    let pickupAddress = dto.pickupAddress || null;
+    if (this.warehouseModel && dto.vendorId) {
+      const wh = await this.warehouseModel
+        .findOne({ $or: [{ vendorId: dto.vendorId }, { sellerId: dto.vendorId }], isPrimary: true })
+        .lean()
+        .catch(() => null);
+      if (wh) {
+        if (typeof wh.lat === 'number' && typeof wh.lng === 'number') {
+          pickupLat = wh.lat;
+          pickupLng = wh.lng;
+        }
+        if (!pickupAddress) {
+          pickupAddress = `${wh.warehouseName}, ${wh.address}, ${wh.city}`;
+        }
+      }
+    }
+
+    const route = this.routeOptimizer
+      ? await this.routeOptimizer
+          .computeRoute(
+            { lat: pickupLat, lng: pickupLng },
+            { lat: dto.dropLat, lng: dto.dropLng },
+          )
+          .catch(() => null)
+      : null;
+
+    const packageWeightKg = dto.packageWeightKg ?? 1;
+    const isHeavyOrBulk = Boolean(dto.isHeavyOrBulk || packageWeightKg > 25);
+
     const job = await this.jobModel.create({
       ...dto,
+      pickupLat,
+      pickupLng,
+      pickupAddress,
+      distanceKm: route?.distanceKm ?? dto.distanceKm,
+      estimatedDurationMin: route?.durationMin ?? Math.max(10, Math.round((dto.distanceKm || 2) * 4)),
+      routePolyline: route?.polyline ?? null,
+      routeProvider: route?.provider ?? 'HAVERSINE',
+      packageWeightKg,
+      isHeavyOrBulk,
+      taskKind: 'FORWARD',
+      dispatchUniqueKey: `FORWARD:${dto.suborderId}`,
       codAmountToCollect: dto.codAmountToCollect ?? '0.00',
       status: DeliveryStatus.SEARCHING_PARTNER,
       deliveryOtpHash,
@@ -213,18 +265,6 @@ export class LogisticsService {
     });
 
     await this.offerToNextPartner(job);
-
-    // Note: in production, the plaintext deliveryOtp is dispatched via Notification Service to the customer ONLY
-    await this.rabbitmq.publish(
-      DomainEventName.DELIVERY_ASSIGNMENT_REQUESTED,
-      {
-        deliveryId: job.id,
-        orderId: dto.orderId,
-        suborderId: dto.suborderId,
-        offeredPartnerId: job.offeredPartnerId,
-      },
-      { producer: 'logistics-service' },
-    );
 
     return { job, deliveryOtpForCustomerNotification: deliveryOtp };
   }
@@ -250,16 +290,33 @@ export class LogisticsService {
     const baseFilter: Record<string, unknown> = {
       status: { $in: [DeliveryPartnerStatus.APPROVED, DeliveryPartnerStatus.ACTIVE] },
       isOnline: true,
+      securityDepositStatus: { $nin: ['PENDING', 'PARTIALLY_PAID'] },
       _id: { $nin: job.rejectedPartnerIds },
       $expr: { $lt: ['$activeDeliveriesCount', '$maxConcurrentDeliveries'] },
     };
+    if (job.isHeavyOrBulk || (job.packageWeightKg ?? 0) > 25) {
+      baseFilter.vehicleType = { $in: ['THREE_WHEELER', 'FOUR_WHEELER', 'VAN'] };
+    }
+    if (job.zoneId) {
+      baseFilter.$or = [{ assignedZoneId: job.zoneId }, { assignedZoneId: null }];
+    }
     if (candidateIds.length > 0) {
       baseFilter._id = { $in: candidateIds, $nin: job.rejectedPartnerIds };
     }
 
-    const candidate = await this.partnerModel
-      .findOne(baseFilter)
-      .sort({ activeDeliveriesCount: 1, acceptanceRatePct: -1 });
+    const candidates = await this.partnerModel
+      .find(baseFilter)
+      .sort({ activeDeliveriesCount: 1, acceptanceRatePct: -1 })
+      .limit(15);
+
+    const candidate = candidates.find((p) => {
+      const caps = getVehicleCapabilities(p.vehicleType);
+      const maxKm = Math.max(p.maxDistanceKm || caps.defaultMaxDistanceKm, caps.defaultMaxDistanceKm);
+      const maxKg = Math.max(p.vehicleCapacityKg || caps.defaultMaxWeightKg, caps.defaultMaxWeightKg);
+      if ((job.distanceKm || 0) > maxKm) return false;
+      if ((job.packageWeightKg || 0) > maxKg) return false;
+      return true;
+    });
 
     if (!candidate) {
       job.status = DeliveryStatus.SEARCHING_PARTNER;
@@ -279,6 +336,32 @@ export class LogisticsService {
       at: new Date().toISOString(),
     });
     await job.save();
+
+    await this.rabbitmq
+      .publish(
+        DomainEventName.DELIVERY_ASSIGNMENT_REQUESTED,
+        {
+          deliveryId: job.id,
+          orderId: job.orderId,
+          suborderId: job.suborderId,
+          taskKind: job.taskKind || job.jobType || 'FORWARD',
+          offeredPartnerId: candidate.id,
+          userId: candidate.userId,
+          distanceKm: job.distanceKm,
+          estimatedDurationMin: job.estimatedDurationMin,
+          codAmountToCollect: job.codAmountToCollect,
+          pickupLat: job.pickupLat,
+          pickupLng: job.pickupLng,
+          dropLat: job.dropLat,
+          dropLng: job.dropLng,
+          pickupAddress: job.pickupAddress,
+          dropAddress: job.dropAddress,
+          offerExpiresAt: job.offerExpiresAt.toISOString(),
+        },
+        { producer: 'logistics-service' },
+      )
+      .catch(() => undefined);
+
     return job;
   }
 
@@ -291,8 +374,23 @@ export class LogisticsService {
     ) {
       throw new ForbiddenException('Only approved delivery partners can accept assignments');
     }
+    if (
+      partner.securityDepositStatus === 'PENDING' ||
+      partner.securityDepositStatus === 'PARTIALLY_PAID'
+    ) {
+      throw new ForbiddenException({
+        message: 'Complete your security deposit before accepting deliveries',
+        errorCode: 'SECURITY_DEPOSIT_PENDING',
+      });
+    }
 
     return this.redis.withDistributedLock(`dispatch:accept:${deliveryId}`, 5000, async () => {
+      const existing = await this.jobModel.findById(deliveryId).lean();
+      const targetStatus =
+        existing?.jobType === 'REVERSE'
+          ? DeliveryStatus.RETURN_PICKUP_ASSIGNED
+          : DeliveryStatus.ASSIGNED;
+
       const job = await this.jobModel.findOneAndUpdate(
         {
           _id: deliveryId,
@@ -301,11 +399,11 @@ export class LogisticsService {
           offerExpiresAt: { $gt: new Date() },
         },
         {
-          $set: { status: DeliveryStatus.ASSIGNED, assignedPartnerId: partner.id },
+          $set: { status: targetStatus, assignedPartnerId: partner.id },
           $push: {
             statusHistory: {
               from: DeliveryStatus.ASSIGNMENT_OFFERED,
-              to: DeliveryStatus.ASSIGNED,
+              to: targetStatus,
               actorId: partner.id,
               at: new Date().toISOString(),
             },
@@ -321,18 +419,41 @@ export class LogisticsService {
         });
       }
 
+      if (this.routeOptimizer && partner.lastLat != null && partner.lastLng != null) {
+        const route = await this.routeOptimizer
+          .computeRoute(
+            { lat: partner.lastLat, lng: partner.lastLng },
+            { lat: job.dropLat, lng: job.dropLng },
+            [{ lat: job.pickupLat, lng: job.pickupLng }],
+          )
+          .catch(() => null);
+        if (route) {
+          job.routePolyline = route.polyline;
+          job.estimatedDurationMin = route.durationMin;
+          job.routeProvider = route.provider;
+          await job.save();
+        }
+      }
+
       await this.partnerModel.updateOne(
         { _id: partner.id },
-        { $inc: { activeDeliveriesCount: 1 } },
+        {
+          $inc: { activeDeliveriesCount: 1 },
+          $set: { dutyStatus: DeliveryDutyStatus.ORDER_ASSIGNED },
+        },
       );
 
       await this.rabbitmq.publish(
         DomainEventName.DELIVERY_PARTNER_ASSIGNED,
         {
           deliveryId: job.id,
+          jobType: job.jobType || 'FORWARD',
+          returnRequestId: job.returnRequestId ?? null,
           orderId: job.orderId,
           suborderId: job.suborderId,
+          deliveryPartnerId: partner.id,
           partnerId: partner.id,
+          userId: partner.userId,
         },
         { producer: 'logistics-service' },
       );
@@ -386,11 +507,62 @@ export class LogisticsService {
 
     const prev = job.status;
     job.status = targetStatus;
+    const now = new Date();
+    if (targetStatus === DeliveryStatus.REACHED_PICKUP) {
+      job.arrivedAtPickupAt = now;
+    } else if (
+      targetStatus === DeliveryStatus.PICKED_UP ||
+      targetStatus === DeliveryStatus.RETURN_PICKED_UP
+    ) {
+      job.pickedUpAt = now;
+      if (job.arrivedAtPickupAt) {
+        job.pickupWaitMinutes = Math.max(
+          0,
+          Math.round((now.getTime() - job.arrivedAtPickupAt.getTime()) / 60_000),
+        );
+      }
+      if (job.assignedPartnerId) {
+        await this.partnerModel.updateOne(
+          { _id: job.assignedPartnerId },
+          { $set: { dutyStatus: DeliveryDutyStatus.DELIVERING } },
+        );
+      }
+      await this.rabbitmq
+        .publish(
+          DomainEventName.DELIVERY_PICKED_UP,
+          {
+            deliveryId: job.id,
+            jobType: job.jobType || 'FORWARD',
+            returnRequestId: job.returnRequestId ?? null,
+            orderId: job.orderId,
+            suborderId: job.suborderId,
+            deliveryPartnerId: job.assignedPartnerId,
+          },
+          { producer: 'logistics-service' },
+        )
+        .catch(() => undefined);
+    } else if (targetStatus === DeliveryStatus.OUT_FOR_DELIVERY) {
+      await this.rabbitmq
+        .publish(
+          DomainEventName.ORDER_OUT_FOR_DELIVERY,
+          {
+            deliveryId: job.id,
+            orderId: job.orderId,
+            suborderId: job.suborderId,
+            deliveryPartnerId: job.assignedPartnerId,
+          },
+          { producer: 'logistics-service' },
+        )
+        .catch(() => undefined);
+    } else if (targetStatus === DeliveryStatus.REACHED_CUSTOMER) {
+      job.arrivedAtCustomerAt = now;
+    }
+
     job.statusHistory.push({
       from: prev,
       to: targetStatus,
       actorId: user.userId,
-      at: new Date().toISOString(),
+      at: now.toISOString(),
     });
     await job.save();
     return job;
@@ -400,6 +572,7 @@ export class LogisticsService {
     const job = await this.jobModel.findById(deliveryId);
     if (!job) throw new NotFoundException('Delivery job not found');
 
+    let completedPartner: DeliveryPartnerDocument | null = null;
     if (dto.adminExceptionOverride) {
       if (user.role !== UserRole.SUPER_ADMIN && user.role !== UserRole.DELIVERY_OPS_ADMIN) {
         throw new ForbiddenException('Only Ops/Superadmin can execute OTP exception override');
@@ -407,11 +580,15 @@ export class LogisticsService {
       if (!dto.exceptionReason?.trim()) {
         throw new BadRequestException('Exception override requires an audited reason');
       }
+      if (job.assignedPartnerId) {
+        completedPartner = await this.partnerModel.findById(job.assignedPartnerId);
+      }
     } else {
       const partner = await this.partnerModel.findOne({ userId: user.userId });
       if (!partner || job.assignedPartnerId !== partner.id) {
         throw new ForbiddenException('Only the assigned delivery partner can complete delivery');
       }
+      completedPartner = partner;
       const secret = this.configService.getOrThrow<string>('OTP_HMAC_SECRET');
       const ok = CryptoSecurityUtil.verifyHmacHash(
         `${job.suborderId}:${dto.otp}`,
@@ -426,8 +603,19 @@ export class LogisticsService {
       }
     }
 
+    const codExpected = Number(job.codAmountToCollect || 0);
+    if (codExpected > 0 && dto.codCollectedAmount !== undefined) {
+      job.codCollectedAmount = Number(dto.codCollectedAmount).toFixed(2);
+      job.codCollectionMethod = dto.codCollectionMethod || 'CASH';
+    } else if (codExpected > 0) {
+      job.codCollectedAmount = codExpected.toFixed(2);
+      job.codCollectionMethod = dto.codCollectionMethod || 'CASH';
+    }
+
     const prev = job.status;
-    job.status = DeliveryStatus.DELIVERED;
+    const finalStatus =
+      job.jobType === 'REVERSE' ? DeliveryStatus.RETURN_DELIVERED : DeliveryStatus.DELIVERED;
+    job.status = finalStatus;
     job.completedAt = new Date();
     if (dto.deliveryProofUrl) job.deliveryProofUrl = dto.deliveryProofUrl;
     if (dto.gpsLat !== undefined && dto.gpsLng !== undefined) {
@@ -435,7 +623,7 @@ export class LogisticsService {
     }
     job.statusHistory.push({
       from: prev,
-      to: DeliveryStatus.DELIVERED,
+      to: finalStatus,
       actorId: user.userId,
       note: dto.adminExceptionOverride
         ? `EXCEPTION_OVERRIDE: ${dto.exceptionReason}`
@@ -445,9 +633,21 @@ export class LogisticsService {
     await job.save();
 
     if (job.assignedPartnerId) {
+      const nextActiveCount = Math.max(0, (completedPartner?.activeDeliveriesCount ?? 1) - 1);
+      const nextDutyStatus =
+        nextActiveCount <= 0
+          ? completedPartner?.isOnline
+            ? DeliveryDutyStatus.ONLINE
+            : DeliveryDutyStatus.OFFLINE
+          : undefined;
       await this.partnerModel.updateOne(
-        { _id: job.assignedPartnerId, activeDeliveriesCount: { $gt: 0 } },
-        { $inc: { activeDeliveriesCount: -1 } },
+        { _id: job.assignedPartnerId },
+        {
+          ...(completedPartner && completedPartner.activeDeliveriesCount > 0
+            ? { $inc: { activeDeliveriesCount: -1, completedDeliveriesCount: 1, onTimeDeliveriesCount: 1 } }
+            : { $inc: { completedDeliveriesCount: 1, onTimeDeliveriesCount: 1 } }),
+          ...(nextDutyStatus ? { $set: { dutyStatus: nextDutyStatus } } : {}),
+        },
       );
     }
 
@@ -456,14 +656,23 @@ export class LogisticsService {
       {
         deliveryId: job.id,
         jobType: job.jobType || 'FORWARD',
+        taskKind: job.taskKind || job.jobType || 'FORWARD',
         returnRequestId: job.returnRequestId ?? null,
+        replacementRequestId: job.replacementRequestId ?? null,
         orderId: job.orderId,
         suborderId: job.suborderId,
         vendorId: job.vendorId,
         deliveryPartnerId: job.assignedPartnerId,
+        userId: completedPartner?.userId ?? null,
+        vehicleType: completedPartner?.vehicleType ?? null,
+        zone: job.zoneName ?? job.zoneId ?? null,
+        packageWeightKg: job.packageWeightKg ?? 1,
+        isPriority: Boolean(job.isPriority),
+        waitingMinutes: job.pickupWaitMinutes ?? 0,
+        partnerRating: completedPartner?.customerRating ?? 5,
         distanceKm: job.distanceKm,
         completedAt: job.completedAt.toISOString(),
-        codCollectedAmount: job.codAmountToCollect,
+        codCollectedAmount: job.codCollectedAmount || job.codAmountToCollect,
       },
       { producer: 'logistics-service' },
     );
@@ -487,6 +696,8 @@ export class LogisticsService {
       pinCode: string;
       landmark?: string;
       warehouseType: string;
+      lat?: number;
+      lng?: number;
     },
   ) {
     if (!this.warehouseModel) return null;
@@ -508,6 +719,8 @@ export class LogisticsService {
           pinCode: body.pinCode,
           landmark: body.landmark || null,
           warehouseType: body.warehouseType,
+          lat: body.lat ?? null,
+          lng: body.lng ?? null,
           isPrimary: true,
         },
       },
@@ -623,6 +836,8 @@ export class LogisticsService {
       pinCode: string;
       landmark: string;
       warehouseType: string;
+      lat: number;
+      lng: number;
     }>,
   ) {
     if (!this.warehouseModel) throw new NotFoundException('Warehouse storage unavailable');

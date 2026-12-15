@@ -24,6 +24,7 @@ import {
 import {
   AdminCreateSupportStaffDto,
   AdminUpdateSupportStaffDto,
+  AdminUpdateSupportStaffPasswordDto,
   AssignOrTransferTicketDto,
   CreateDepartmentTicketDto,
   EscalateTicketDto,
@@ -409,6 +410,31 @@ export class SupportOpsController {
 
   @ApiBearerAuth()
   @Roles(UserRole.SUPER_ADMIN)
+  @Get('admin/staff/:userId/password')
+  @ApiOperation({ summary: 'Super Admin: view decrypted support staff password with audit logging' })
+  adminGetStaffPassword(
+    @CurrentUser() actor: RequestUserContext,
+    @Param('userId') userId: string,
+    @Req() req: Request,
+  ) {
+    return this.adminService.getSupportStaffPassword(userId, actor, req.ip || '');
+  }
+
+  @ApiBearerAuth()
+  @Roles(UserRole.SUPER_ADMIN)
+  @Patch('admin/staff/:userId/password')
+  @ApiOperation({ summary: 'Super Admin: change support staff password directly & revoke active sessions' })
+  adminUpdateStaffPassword(
+    @CurrentUser() actor: RequestUserContext,
+    @Param('userId') userId: string,
+    @Body() dto: AdminUpdateSupportStaffPasswordDto,
+    @Req() req: Request,
+  ) {
+    return this.adminService.updateSupportStaffPassword(userId, dto, actor, req.ip || '');
+  }
+
+  @ApiBearerAuth()
+  @Roles(UserRole.SUPER_ADMIN)
   @Get('admin/departments')
   @ApiOperation({ summary: 'Super Admin: list all support departments' })
   adminListDepartments() {
@@ -598,5 +624,93 @@ export class SupportOpsController {
     @Query('limit') limit?: number,
   ) {
     return this.adminService.listActivityLogs({ actorId, ticketId, action, limit });
+  }
+}
+
+@ApiTags('Delivery Partner Support')
+@Controller('delivery/support')
+export class DeliverySupportController {
+  constructor(
+    private readonly ticketService: SupportTicketService,
+    private readonly cloudinary: CloudinaryService,
+  ) {}
+
+  @Public()
+  @Get('kb')
+  @ApiOperation({ summary: 'Public Delivery Partner Knowledge Base articles' })
+  kb(@Query('search') search?: string, @Query('category') category?: string) {
+    return this.ticketService.listPublicKnowledgeBase('DELIVERY', search, category);
+  }
+
+  @ApiBearerAuth()
+  @Roles(UserRole.DELIVERY_PARTNER)
+  @Post('tickets')
+  createTicket(
+    @CurrentUser() user: RequestUserContext,
+    @Body() dto: CreateDepartmentTicketDto,
+    @Req() req: Request,
+  ) {
+    return this.ticketService.createRequesterOrStaffTicket(user, dto, 'DELIVERY_APP', req.ip || '');
+  }
+
+  @ApiBearerAuth()
+  @Roles(UserRole.DELIVERY_PARTNER)
+  @Get('tickets')
+  listTickets(@CurrentUser() user: RequestUserContext) {
+    return this.ticketService.listRequesterTickets(user);
+  }
+
+  @ApiBearerAuth()
+  @Roles(UserRole.DELIVERY_PARTNER)
+  @Get('tickets/:ticketId')
+  getTicket(@CurrentUser() user: RequestUserContext, @Param('ticketId') ticketId: string) {
+    return this.ticketService.getRequesterTicketDetail(user, ticketId);
+  }
+
+  @ApiBearerAuth()
+  @Roles(UserRole.DELIVERY_PARTNER)
+  @Post('tickets/:ticketId/reply')
+  replyTicket(
+    @CurrentUser() user: RequestUserContext,
+    @Param('ticketId') ticketId: string,
+    @Body() dto: TicketConversationReplyDto,
+    @Req() req: Request,
+  ) {
+    return this.ticketService.replyToTicket(user, ticketId, dto, req.ip || '');
+  }
+
+  @ApiBearerAuth()
+  @Roles(UserRole.DELIVERY_PARTNER)
+  @Post('tickets/:ticketId/reopen')
+  reopenTicket(
+    @CurrentUser() user: RequestUserContext,
+    @Param('ticketId') ticketId: string,
+    @Body() body: { reason?: string },
+  ) {
+    return this.ticketService.reopenByRequester(user, ticketId, body?.reason || '');
+  }
+
+  @ApiBearerAuth()
+  @Roles(UserRole.DELIVERY_PARTNER)
+  @Post('tickets/:ticketId/csat')
+  rateTicket(
+    @CurrentUser() user: RequestUserContext,
+    @Param('ticketId') ticketId: string,
+    @Body() dto: SubmitCsatDto,
+  ) {
+    return this.ticketService.submitCsat(user, ticketId, dto);
+  }
+
+  @ApiBearerAuth()
+  @Roles(UserRole.DELIVERY_PARTNER)
+  @Post('media/signed-upload')
+  signedUpload(
+    @CurrentUser() user: RequestUserContext,
+    @Body() body?: { mimeType?: string; sizeBytes?: number },
+  ) {
+    if (body?.mimeType && body?.sizeBytes) {
+      this.cloudinary.validateUploadRequest(body.mimeType, body.sizeBytes, 'PUBLIC');
+    }
+    return this.cloudinary.createSignedUploadParams(`support/${user.userId}`, 'PUBLIC');
   }
 }

@@ -12,6 +12,8 @@ import { RabbitmqModule } from '@app/rabbitmq';
 import { RedisModule } from '@app/redis';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
+import { DeliveryAuthController } from './delivery-auth.controller';
+import { DeliveryAuthService } from './delivery-auth.service';
 import { RbacController } from './rbac.controller';
 import { SellerAuthController } from './seller-auth.controller';
 import { SellerAuthService } from './seller-auth.service';
@@ -51,9 +53,16 @@ const IdentityHealthController = createServiceHealthController('identity-service
       { name: AccountActivationToken.name, schema: AccountActivationTokenSchema },
     ]),
   ],
-  controllers: [IdentityHealthController, AuthController, SellerAuthController, RbacController],
+  controllers: [
+    IdentityHealthController,
+    AuthController,
+    DeliveryAuthController,
+    SellerAuthController,
+    RbacController,
+  ],
   providers: [
     AuthService,
+    DeliveryAuthService,
     SellerAuthService,
     { provide: APP_GUARD, useClass: JwtAuthGuard },
     { provide: APP_GUARD, useClass: RbacGuard },

@@ -18,68 +18,10 @@ import {
 } from './dto/engagement.dto';
 import { EngagementService } from './engagement.service';
 
-@ApiTags('Notifications, Support, Reviews, Media & Analytics')
+@ApiTags('Support, Reviews, Media & Analytics')
 @Controller()
 export class EngagementController {
   constructor(private readonly engagementService: EngagementService) {}
-
-  @ApiBearerAuth()
-  @Get('notifications/me')
-  listMyNotifications(@CurrentUser() user: RequestUserContext) {
-    return this.engagementService.listMyNotifications(user.userId);
-  }
-
-  @Public()
-  @Get('notifications/push/capabilities')
-  @ApiOperation({ summary: 'Get active mobile & web push capabilities + VAPID public key' })
-  pushCapabilities() {
-    return this.engagementService.getPushCapabilities();
-  }
-
-  @ApiBearerAuth()
-  @Post('notifications/devices/register')
-  @ApiOperation({ summary: 'Register Android FCM, iOS APNs, Expo Push, or Web Push subscription' })
-  registerPushDevice(
-    @CurrentUser() user: RequestUserContext,
-    @Body() dto: RegisterDevicePushTokenDto,
-  ) {
-    return this.engagementService.registerDevicePushToken(user.userId, dto);
-  }
-
-  @ApiBearerAuth()
-  @Post('notifications/devices/unregister')
-  @ApiOperation({ summary: 'Unregister push token on logout or account switch' })
-  unregisterPushDevice(
-    @CurrentUser() user: RequestUserContext,
-    @Body() dto: UnregisterDevicePushTokenDto,
-  ) {
-    return this.engagementService.unregisterDevicePushToken(user.userId, dto);
-  }
-
-  @ApiBearerAuth()
-  @Post('notifications/test')
-  @ApiOperation({ summary: 'Send a live test notification via In-App, Socket.IO, and Push' })
-  sendTestNotification(
-    @CurrentUser() user: RequestUserContext,
-    @Body() dto: SendTestNotificationDto,
-  ) {
-    return this.engagementService.sendTestNotification(user, dto);
-  }
-
-  @ApiBearerAuth()
-  @Patch('notifications/:notificationId/read')
-  markNotificationRead(
-    @CurrentUser() user: RequestUserContext,
-    @Param('notificationId') notificationId: string,
-  ) {
-    return this.engagementService.markNotificationRead(user.userId, notificationId);
-  }
-
-  @ApiBearerAuth()
-  @Post('notifications/read-all')
-  markAllNotificationsRead(@CurrentUser() user: RequestUserContext) {
-    return this.engagementService.markAllNotificationsRead(user.userId);
-  }
 
   @ApiBearerAuth()
   @Post('support/tickets')
@@ -280,22 +222,5 @@ export class EngagementController {
     },
   ) {
     return this.engagementService.upsertNotificationTemplate(body);
-  }
-
-  @ApiBearerAuth()
-  @InternalOnly()
-  @Roles(UserRole.SUPER_ADMIN)
-  @Post('notifications/internal/dispatch')
-  @ApiOperation({ summary: 'Internal fallback notification dispatch when RabbitMQ is offline' })
-  async internalDispatch(
-    @Body() body: { eventName: DomainEventName; payload: Record<string, unknown> },
-  ) {
-    await this.engagementService.processNotificationEvent(
-      `internal-${Date.now()}`,
-      body.eventName,
-      body.payload,
-      true,
-    );
-    return { dispatched: true };
   }
 }

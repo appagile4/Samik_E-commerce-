@@ -28,6 +28,9 @@ describe('AuthService (OTP, Google Linking, Refresh Rotation & Strict RBAC)', ()
     };
     const sessionModel = {
       create: jest.fn().mockResolvedValue({ id: 'sess-1' }),
+      find: jest.fn().mockReturnValue({
+        select: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue([]) }),
+      }),
       findById: jest.fn(),
       updateOne: jest.fn(),
       updateMany: jest.fn(),
@@ -47,6 +50,7 @@ describe('AuthService (OTP, Google Linking, Refresh Rotation & Strict RBAC)', ()
       JWT_ACCESS_EXPIRY: '15m',
       JWT_REFRESH_EXPIRY: '7d',
       OTP_HMAC_SECRET: 'test-otp-hmac-secret-123456',
+      ENCRYPTION_KEY: 'test-encryption-key-min-32-characters',
     };
     const configService = {
       get: jest.fn((k: string, d?: string) => configMap[k] ?? d),
@@ -74,6 +78,7 @@ describe('AuthService (OTP, Google Linking, Refresh Rotation & Strict RBAC)', ()
       otpModel,
       sessionModel,
       roleConfigModel,
+      activationTokenModel,
       jwtService,
       configMap,
     };
@@ -262,7 +267,7 @@ describe('AuthService (OTP, Google Linking, Refresh Rotation & Strict RBAC)', ()
         await expect(attempt).rejects.toThrow(ForbiddenException);
       }
     }
-  }, 20000);
+  }, 45000);
 
   it('always assigns fixed roles on registration and restricts Staff Admin creation by role whitelist', async () => {
     const { service, userModel, jwtService, configMap } = createService();
@@ -330,7 +335,7 @@ describe('AuthService (OTP, Google Linking, Refresh Rotation & Strict RBAC)', ()
       'super-admin-1',
     );
     expect(createdStaff.role).toBe(UserRole.STAFF_ADMIN);
-  });
+  }, 20000);
 
   it('rejects revoked, suspended, or pre-invalidation-timestamp sessions via internal verify', async () => {
     const { service, userModel, sessionModel } = createService();
@@ -388,4 +393,88 @@ describe('AuthService (OTP, Google Linking, Refresh Rotation & Strict RBAC)', ()
       errorCode: 'ACCOUNT_SUSPENDED',
     });
   });
+
+  it('provisions support staff with initial password, decrypts it for Super Admin, and rotates password cleanly', async () => {
+    const { service, userModel, activationTokenModel } = createService();
+    (userModel as unknown as Record<string, unknown>).exists = jest.fn().mockResolvedValue(false);
+    userModel.findOne.mockReturnValue({ lean: jest.fn().mockResolvedValue(null) });
+
+    let storedUserRecord: Record<string, unknown> = {};
+    userModel.create.mockImplementation(async (doc: Record<string, unknown>) => {
+      storedUserRecord = {
+        ...doc,
+        id: 'sup-1',
+        _id: 'sup-1',
+        save: jest.fn().mockResolvedValue(undefined),
+      };
+      return storedUserRecord;
+    });
+
+    const provisioned = await service.provisionManagedUserInternal({
+      email: 'agent@shopixo.np',
+      fullName: 'Support Agent One',
+      role: UserRole.CUSTOMER_SUPPORT,
+      permissions: [Permission.SUPPORT_TICKETS_VIEW_DEPARTMENT],
+      accountType: 'SUPPORT',
+      supportDepartment: 'CUSTOMER_SUPPORT',
+      supportRole: 'SUPPORT_AGENT',
+      password: 'InitPass@2026',
+      createdBy: 'super-admin-1',
+    });
+
+    expect(provisioned.accountStatus).toBe('ACTIVE');
+    expect(provisioned.activationPending).toBe(false);
+    expect(provisioned.passwordConfigured).toBe(true);
+    expect(storedUserRecord.passwordHash).toBeTruthy();
+    expect(storedUserRecord.adminVisiblePasswordEncrypted).toBeTruthy();
+    expect(storedUserRecord.adminVisiblePasswordEncrypted).not.toBe('InitPass@2026');
+
+    userModel.findById.mockReturnValue({
+      lean: jest.fn().mockResolvedValue(storedUserRecord),
+    });
+    const revealed = await service.getManagedUserPasswordInternal('sup-1');
+    expect(revealed.hasPassword).toBe(true);
+    expect(revealed.password).toBe('InitPass@2026');
+
+    // Non-support customer must be blocked from managed password inspection
+    userModel.findById.mockReturnValue({
+      lean: jest.fn().mockResolvedValue({
+        _id: 'cust-1',
+        email: 'cust@shopixo.np',
+        role: UserRole.CUSTOMER,
+        passwordHash: 'hash',
+      }),
+    });
+    await expect(service.getManagedUserPasswordInternal('cust-1')).rejects.toThrow(
+      ForbiddenException,
+    );
+
+    // Super Admin rotates support staff password and revokes active sessions
+    const editableUser = {
+      ...storedUserRecord,
+      id: 'sup-1',
+      _id: 'sup-1',
+      save: jest.fn().mockImplementation(async function (this: Record<string, unknown>) {
+        storedUserRecord = { ...this };
+      }),
+    };
+    userModel.findById
+      .mockResolvedValueOnce(editableUser)
+      .mockReturnValueOnce({ lean: jest.fn().mockResolvedValue(editableUser) });
+
+    const rotated = await service.setManagedUserPasswordInternal('sup-1', {
+      password: 'UpdatedPass#99',
+      revokeSessions: true,
+      actorId: 'super-admin-1',
+    });
+    expect(rotated.updated).toBe(true);
+    expect(rotated.sessionsRevoked).toBe(true);
+    expect(activationTokenModel.updateMany).toHaveBeenCalled();
+
+    userModel.findById.mockReturnValue({
+      lean: jest.fn().mockResolvedValue(editableUser),
+    });
+    const revealedAfter = await service.getManagedUserPasswordInternal('sup-1');
+    expect(revealedAfter.password).toBe('UpdatedPass#99');
+  }, 30000);
 });

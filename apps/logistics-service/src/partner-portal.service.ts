@@ -5,6 +5,7 @@ import {
   Logger,
   NotFoundException,
   OnModuleInit,
+  Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
@@ -12,8 +13,10 @@ import axios from 'axios';
 import type { Model } from 'mongoose';
 import { CryptoSecurityUtil } from '@app/authentication';
 import {
+  DeliveryDutyStatus,
   DeliveryPartnerStatus,
   DeliveryStatus,
+  getVehicleCapabilities,
   Permission,
   RequestUserContext,
   UserRole,
@@ -21,6 +24,7 @@ import {
 import { DomainEventName } from '@app/event-contracts';
 import { RabbitmqService } from '@app/rabbitmq';
 import {
+  CreateReplacementDeliveryDto,
   CreateReversePickupDto,
   MarkDeliveryPickupDto,
   ReportFailedDeliveryDto,
@@ -35,6 +39,8 @@ import {
   DeliveryPartnerApplication,
   DeliveryPartnerApplicationDocument,
   DeliveryPartnerDocument,
+  Warehouse,
+  WarehouseDocument,
 } from './schemas/logistics.schemas';
 
 @Injectable()
@@ -51,11 +57,15 @@ export class PartnerPortalService implements OnModuleInit {
     private readonly logisticsService: LogisticsService,
     private readonly rabbitmq: RabbitmqService,
     private readonly configService: ConfigService,
+    @Optional()
+    @InjectModel(Warehouse.name)
+    private readonly warehouseModel?: Model<WarehouseDocument>,
   ) {}
 
   async onModuleInit() {
     if (process.env.SKIP_INFRA_CONNECT === 'true') return;
     await this.jobModel.collection.dropIndex('suborderId_1').catch(() => undefined);
+    await this.jobModel.collection.dropIndex('suborderId_1_jobType_1').catch(() => undefined);
   }
 
   private maskSensitiveTail(raw: unknown): string {
@@ -95,11 +105,20 @@ export class PartnerPortalService implements OnModuleInit {
       };
     }
     if (dto.bankInfo) {
-      const acct = String(dto.bankInfo.accountNumber || '');
+      const acct = String(dto.bankInfo.accountNumber || '').trim();
+      const encKey =
+        this.configService.get<string>('ENCRYPTION_KEY') ||
+        this.configService.get<string>('JWT_REFRESH_SECRET') ||
+        'shopixo-dev-encryption-fallback-key32';
       app.bankInfoEncrypted = {
         accountHolderName: dto.bankInfo.accountHolderName || '',
         bankName: dto.bankInfo.bankName || '',
-        maskedAccountNumber: acct ? this.maskSensitiveTail(acct) : '',
+        maskedAccountNumber: acct
+          ? this.maskSensitiveTail(acct)
+          : app.bankInfoEncrypted?.maskedAccountNumber || '',
+        encryptedAccountNumber: acct
+          ? CryptoSecurityUtil.encryptSensitive(acct, encKey)
+          : app.bankInfoEncrypted?.encryptedAccountNumber || null,
         ifscCode: dto.bankInfo.ifscCode || dto.bankInfo.branchCode || '',
         upiId: dto.bankInfo.upiId || null,
         verificationStatus: 'PENDING_VERIFICATION',
@@ -144,11 +163,19 @@ export class PartnerPortalService implements OnModuleInit {
       const bank = app.bankInfoEncrypted || {};
       const prefs = app.workPreferences || {};
 
+      const vehicleType = String(vehicle.vehicleType || 'MOTORCYCLE').toUpperCase();
+      const caps = getVehicleCapabilities(vehicleType);
+      const existingPartner = await this.partnerModel.findOne({ userId: user.userId }).select('partnerCode').lean();
+      const partnerCode =
+        existingPartner?.partnerCode ||
+        `SHX-DP-${Math.random().toString(36).slice(2, 6).toUpperCase()}${Date.now().toString().slice(-3)}`;
+
       const partner = await this.partnerModel.findOneAndUpdate(
         { userId: user.userId },
         {
           $set: {
             userId: user.userId,
+            partnerCode,
             fullName: String(personal.fullName || user.email),
             phone: String(personal.mobile || personal.phone || '+9779800000000'),
             citizenshipNumber: String(identity.maskedIdNumber || 'PENDING'),
@@ -161,7 +188,13 @@ export class PartnerPortalService implements OnModuleInit {
             province: String(location.province || 'Bagmati'),
             district: String(location.district || 'Kathmandu'),
             municipality: String(location.municipality || 'Kathmandu'),
-            vehicleType: String(vehicle.vehicleType || 'MOTORCYCLE'),
+            vehicleType,
+            vehicleBrand: vehicle.brand ? String(vehicle.brand) : null,
+            vehicleModel: vehicle.model ? String(vehicle.model) : null,
+            fuelType: vehicle.fuelType ? String(vehicle.fuelType) : null,
+            vehicleCapacityKg: Number(vehicle.capacityKg || caps.defaultMaxWeightKg),
+            maxConcurrentDeliveries: caps.defaultMaxConcurrentOrders,
+            vehiclePhotoUrl: vehicle.vehiclePhotoUrl ? String(vehicle.vehiclePhotoUrl) : null,
             vehicleRegistrationNumber: vehicle.registrationNumber
               ? String(vehicle.registrationNumber)
               : null,
@@ -172,16 +205,17 @@ export class PartnerPortalService implements OnModuleInit {
             preferredZones: Array.isArray(prefs.preferredZones)
               ? prefs.preferredZones.map(String)
               : [],
-            maxDistanceKm: Number(prefs.maxDistanceKm || 15),
+            maxDistanceKm: Number(prefs.maxDistanceKm || caps.defaultMaxDistanceKm),
             maskedBankSummary: bank.maskedAccountNumber
               ? {
                   accountHolderName: String(bank.accountHolderName || ''),
                   bankName: String(bank.bankName || ''),
                   maskedAccountNumber: String(bank.maskedAccountNumber || ''),
                   ifscCode: String(bank.ifscCode || ''),
-                  verificationStatus: 'PENDING_VERIFICATION',
+                  verificationStatus: String(bank.verificationStatus || 'PENDING_VERIFICATION'),
                 }
               : null,
+            encryptedBankRef: bank.encryptedAccountNumber ? String(bank.encryptedAccountNumber) : null,
             emergencyContact: {
               name: String(personal.emergencyName || 'Emergency Contact'),
               phone: String(personal.emergencyPhone || personal.mobile || '+9779800000000'),
@@ -197,6 +231,8 @@ export class PartnerPortalService implements OnModuleInit {
         },
         { upsert: true, new: true },
       );
+
+      await this.syncPartnerIdentityAndDeposit(user.userId, partner.id, vehicleType, false);
 
       await this.rabbitmq.publish(
         DomainEventName.DELIVERY_PARTNER_REGISTERED,
@@ -282,6 +318,34 @@ export class PartnerPortalService implements OnModuleInit {
       if (dto.compensationModelType) partner.compensationModelType = dto.compensationModelType;
       if (dto.trainingCompleted !== undefined) partner.trainingCompleted = dto.trainingCompleted;
       if (dto.status === DeliveryPartnerStatus.ACTIVE) partner.trainingCompleted = true;
+      if (dto.assignedZoneId !== undefined) partner.assignedZoneId = dto.assignedZoneId || null;
+      if (dto.assignedZoneName !== undefined) partner.assignedZoneName = dto.assignedZoneName || null;
+      if (dto.vehicleType) {
+        const vt = dto.vehicleType.trim().toUpperCase();
+        const caps = getVehicleCapabilities(vt);
+        partner.vehicleType = vt;
+        partner.vehicleCapacityKg = caps.defaultMaxWeightKg;
+        partner.maxConcurrentDeliveries = caps.defaultMaxConcurrentOrders;
+        partner.maxDistanceKm = caps.defaultMaxDistanceKm;
+      }
+      if (dto.internalRemarks !== undefined) partner.internalAdminRemarks = dto.internalRemarks;
+      if (dto.status === DeliveryPartnerStatus.SUSPENDED) {
+        partner.isOnline = false;
+        partner.dutyStatus = DeliveryDutyStatus.SUSPENDED;
+      }
+      if (!partner.partnerCode) {
+        partner.partnerCode = `SHX-DP-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+      }
+      partner.kycAuditTrail = [
+        ...(partner.kycAuditTrail || []),
+        {
+          actorId: admin.userId,
+          action: 'ADMIN_REVIEW',
+          status: dto.status,
+          notes: dto.reason || dto.internalRemarks || undefined,
+          at: new Date().toISOString(),
+        },
+      ];
       await partner.save();
     }
 
@@ -289,47 +353,39 @@ export class PartnerPortalService implements OnModuleInit {
       application.status = dto.status;
       application.rejectionReason = dto.reason ?? null;
       application.reviewedBy = admin.userId;
+      if (dto.documentDecisions?.length) {
+        application.documents = application.documents.map((doc) => {
+          const decision = dto.documentDecisions?.find((d) => d.docType === doc.docType);
+          return decision ? { ...doc, verified: Boolean(decision.verified) } : doc;
+        });
+      }
       await application.save();
     }
+
+    await this.syncPartnerIdentityAndDeposit(
+      effectiveUserId,
+      partner?.id || effectiveUserId,
+      partner?.vehicleType || 'MOTORCYCLE',
+      dto.status === DeliveryPartnerStatus.APPROVED || dto.status === DeliveryPartnerStatus.ACTIVE,
+    );
+
+    await this.rabbitmq
+      .publish(
+        DomainEventName.DELIVERY_KYC_STATUS_CHANGED,
+        {
+          userId: effectiveUserId,
+          partnerId: partner?.id || effectiveUserId,
+          status: dto.status,
+          reason: dto.reason || null,
+        },
+        { producer: 'logistics-service' },
+      )
+      .catch(() => undefined);
 
     if (
       dto.status === DeliveryPartnerStatus.APPROVED ||
       dto.status === DeliveryPartnerStatus.ACTIVE
     ) {
-      // Promote user role to DELIVERY_PARTNER in identity-service & bind deliveryPartnerId
-      try {
-        const identityUrl = this.configService.get<string>(
-          'IDENTITY_SERVICE_URL',
-          'http://localhost:3001',
-        );
-        const secret = this.configService.getOrThrow<string>('INTERNAL_SERVICE_SECRET');
-        const encoded = Buffer.from(
-          JSON.stringify({
-            userId: admin.userId,
-            email: admin.email,
-            role: UserRole.SUPER_ADMIN,
-            permissions: Object.values(Permission),
-          }),
-          'utf8',
-        ).toString('base64');
-        await axios.post(
-          `${identityUrl}/auth/internal/delivery-partner-link`,
-          { userId: effectiveUserId, deliveryPartnerId: partner?.id || effectiveUserId },
-          {
-            headers: {
-              'x-internal-user-context': encoded,
-              'x-internal-signature': CryptoSecurityUtil.hmacHash(encoded, secret),
-              'x-internal-service-caller': 'logistics-service',
-            },
-            timeout: 5000,
-          },
-        );
-      } catch (err) {
-        this.logger.warn(
-          `Identity link deferred for ${effectiveUserId}: ${(err as Error).message}`,
-        );
-      }
-
       await this.rabbitmq.publish(
         DomainEventName.DELIVERY_PARTNER_APPROVED,
         {
@@ -342,6 +398,64 @@ export class PartnerPortalService implements OnModuleInit {
     }
 
     return { partner, application };
+  }
+
+  private async syncPartnerIdentityAndDeposit(
+    userId: string,
+    partnerId: string,
+    vehicleType: string,
+    notifyDepositDue: boolean,
+  ) {
+    try {
+      const identityUrl = this.configService.get<string>(
+        'IDENTITY_SERVICE_URL',
+        'http://localhost:3001',
+      );
+      const financeUrl = this.configService.get<string>(
+        'FINANCE_SERVICE_URL',
+        'http://localhost:3008',
+      );
+      const secret = this.configService.getOrThrow<string>('INTERNAL_SERVICE_SECRET');
+      const encoded = Buffer.from(
+        JSON.stringify({
+          userId: 'logistics-internal-sync',
+          email: 'logistics@shopixo.internal',
+          role: UserRole.SUPER_ADMIN,
+          permissions: Object.values(Permission),
+        }),
+        'utf8',
+      ).toString('base64');
+      const headers = {
+        'x-internal-user-context': encoded,
+        'x-internal-signature': CryptoSecurityUtil.hmacHash(encoded, secret),
+        'x-internal-service-caller': 'logistics-service',
+      };
+
+      await axios
+        .post(
+          `${identityUrl}/auth/internal/delivery-partner-link`,
+          { userId, deliveryPartnerId: partnerId },
+          { headers, timeout: 4000 },
+        )
+        .catch(() => undefined);
+
+      const depRes = await axios
+        .post<{ data?: { account?: { status?: string } } }>(
+          `${financeUrl}/finance/internal/delivery-deposit/sync`,
+          { partnerId, vehicleType, notifyIfDue: notifyDepositDue },
+          { headers, timeout: 4000 },
+        )
+        .catch(() => null);
+
+      const status = depRes?.data?.data?.account?.status;
+      if (status) {
+        await this.partnerModel
+          .updateOne({ _id: partnerId }, { $set: { securityDepositStatus: status } })
+          .catch(() => undefined);
+      }
+    } catch (err) {
+      this.logger.warn(`Partner identity/deposit sync deferred for ${userId}: ${(err as Error).message}`);
+    }
   }
 
   async adminListApplications(query: { status?: string; page?: number; limit?: number }) {
@@ -366,17 +480,55 @@ export class PartnerPortalService implements OnModuleInit {
 
   async getPartnerTasks(user: RequestUserContext, filter: { jobType?: string; bucket?: string }) {
     const partner = await this.partnerModel.findOne({ userId: user.userId });
-    if (!partner) throw new NotFoundException('Delivery partner profile not found');
+    if (!partner) return { partnerId: null, jobs: [] };
 
     const query: Record<string, unknown> = {};
     if (filter.jobType && filter.jobType !== 'ALL') {
       query.jobType = filter.jobType;
     }
 
-    if (filter.bucket === 'OFFERED') {
+    const bucket = (filter.bucket || 'ALL').toUpperCase();
+    if (bucket === 'OFFERED' || bucket === 'AVAILABLE') {
       query.offeredPartnerId = partner.id;
       query.status = { $in: [DeliveryStatus.ASSIGNMENT_OFFERED, DeliveryStatus.OFFERED] };
-    } else if (filter.bucket === 'HISTORY') {
+    } else if (bucket === 'ASSIGNED') {
+      query.assignedPartnerId = partner.id;
+      query.status = {
+        $in: [
+          DeliveryStatus.ASSIGNED,
+          DeliveryStatus.ACCEPTED,
+          DeliveryStatus.ARRIVING_AT_PICKUP,
+          DeliveryStatus.REACHED_PICKUP,
+          DeliveryStatus.RETURN_PICKUP_ASSIGNED,
+        ],
+      };
+    } else if (bucket === 'ACTIVE') {
+      query.assignedPartnerId = partner.id;
+      query.status = {
+        $in: [
+          DeliveryStatus.PICKED_UP,
+          DeliveryStatus.IN_TRANSIT,
+          DeliveryStatus.OUT_FOR_DELIVERY,
+          DeliveryStatus.REACHED_CUSTOMER,
+          DeliveryStatus.DELIVERY_VERIFICATION_PENDING,
+          DeliveryStatus.RETURN_PICKED_UP,
+          DeliveryStatus.RETURN_IN_TRANSIT,
+        ],
+      };
+    } else if (bucket === 'COMPLETED') {
+      query.assignedPartnerId = partner.id;
+      query.status = { $in: [DeliveryStatus.DELIVERED, DeliveryStatus.RETURN_DELIVERED] };
+    } else if (bucket === 'FAILED') {
+      query.assignedPartnerId = partner.id;
+      query.status = { $in: [DeliveryStatus.FAILED, DeliveryStatus.DELIVERY_FAILED] };
+    } else if (bucket === 'RETURNS') {
+      query.$or = [{ offeredPartnerId: partner.id }, { assignedPartnerId: partner.id }];
+      query.jobType = 'REVERSE';
+      query.taskKind = { $in: ['RETURN_PICKUP', null] };
+    } else if (bucket === 'REPLACEMENTS') {
+      query.$or = [{ offeredPartnerId: partner.id }, { assignedPartnerId: partner.id }];
+      query.taskKind = { $in: ['REPLACEMENT_COLLECT_AND_DELIVER', 'REPLACEMENT_DELIVERY'] };
+    } else if (bucket === 'HISTORY') {
       query.assignedPartnerId = partner.id;
       query.status = {
         $in: [
@@ -483,8 +635,13 @@ export class PartnerPortalService implements OnModuleInit {
     await job.save();
 
     await this.partnerModel.updateOne(
-      { _id: partner.id, activeDeliveriesCount: { $gt: 0 } },
-      { $inc: { activeDeliveriesCount: -1 } },
+      { _id: partner.id },
+      {
+        $inc: { activeDeliveriesCount: partner.activeDeliveriesCount > 0 ? -1 : 0, failedDeliveriesCount: 1 },
+        ...(partner.activeDeliveriesCount <= 1
+          ? { $set: { dutyStatus: partner.isOnline ? DeliveryDutyStatus.ONLINE : DeliveryDutyStatus.OFFLINE } }
+          : {}),
+      },
     );
 
     await this.rabbitmq.publish(
@@ -494,11 +651,37 @@ export class PartnerPortalService implements OnModuleInit {
         suborderId: job.suborderId,
         orderId: job.orderId,
         partnerId: partner.id,
+        deliveryPartnerId: partner.id,
+        zone: job.zoneName || job.zoneId || null,
         reason: job.failureReason,
       },
       { producer: 'logistics-service' },
     );
 
+    return job;
+  }
+
+  async markOldItemCollectedForReplacement(
+    user: RequestUserContext,
+    deliveryId: string,
+    body: { proofUrl?: string; notes?: string },
+  ) {
+    const partner = await this.partnerModel.findOne({ userId: user.userId });
+    if (!partner) throw new NotFoundException('Partner profile not found');
+    const job = await this.jobModel.findById(deliveryId);
+    if (!job || job.assignedPartnerId !== partner.id) {
+      throw new ForbiddenException('Not authorized for this replacement delivery');
+    }
+    job.oldItemCollected = true;
+    if (body.proofUrl) job.oldItemProofUrl = body.proofUrl;
+    job.statusHistory.push({
+      from: job.status,
+      to: job.status,
+      actorId: user.userId,
+      note: `OLD_ITEM_COLLECTED${body.notes ? `: ${body.notes}` : ''}`,
+      at: new Date().toISOString(),
+    });
+    await job.save();
     return job;
   }
 
@@ -514,6 +697,25 @@ export class PartnerPortalService implements OnModuleInit {
     const secret = this.configService.getOrThrow<string>('OTP_HMAC_SECRET');
     const deliveryOtpHash = CryptoSecurityUtil.hmacHash(`${dto.suborderId}:${deliveryOtp}`, secret);
 
+    let dropLat = dto.dropLat ?? 27.7172;
+    let dropLng = dto.dropLng ?? 85.324;
+    let dropAddress = dto.dropAddress || null;
+    if (this.warehouseModel && dto.vendorId) {
+      const wh = await this.warehouseModel
+        .findOne({ $or: [{ vendorId: dto.vendorId }, { sellerId: dto.vendorId }], isPrimary: true })
+        .lean()
+        .catch(() => null);
+      if (wh) {
+        if (typeof wh.lat === 'number' && typeof wh.lng === 'number') {
+          dropLat = wh.lat;
+          dropLng = wh.lng;
+        }
+        if (!dropAddress) {
+          dropAddress = `${wh.warehouseName}, ${wh.address}, ${wh.city}`;
+        }
+      }
+    }
+
     const job = await this.jobModel.create({
       orderId: dto.orderId,
       suborderId: dto.suborderId,
@@ -521,12 +723,18 @@ export class PartnerPortalService implements OnModuleInit {
       storeId: dto.storeId,
       pickupLat: dto.pickupLat,
       pickupLng: dto.pickupLng,
-      dropLat: 27.7172,
-      dropLng: 85.324,
+      dropLat,
+      dropLng,
+      pickupAddress: dto.pickupAddress || null,
+      dropAddress,
+      customerName: dto.customerName || null,
+      customerPhone: dto.customerPhone || null,
       distanceKm: dto.distanceKm ?? 3,
       codAmountToCollect: '0.00',
       jobType: 'REVERSE',
+      taskKind: 'RETURN_PICKUP',
       returnRequestId: dto.returnRequestId,
+      dispatchUniqueKey: `REVERSE:${dto.returnRequestId}`,
       status: DeliveryStatus.SEARCHING_PARTNER,
       deliveryOtpHash,
       statusHistory: [
@@ -542,14 +750,58 @@ export class PartnerPortalService implements OnModuleInit {
 
     await this.logisticsService.offerToNextPartner(job);
 
-    if (job.status === DeliveryStatus.ASSIGNED || job.offeredPartnerId) {
-      throwIfInvalid(job);
+    if (!job) {
+      throw new BadRequestException('Invalid reverse delivery job');
     }
 
     return job;
   }
-}
 
-function throwIfInvalid(_job: DeliveryJobDocument) {
-  if (!_job) throw new BadRequestException('Invalid reverse delivery job');
+  async createReplacementDeliveryJob(dto: CreateReplacementDeliveryDto) {
+    const existing = await this.jobModel.findOne({
+      replacementRequestId: dto.replacementRequestId,
+    });
+    if (existing) return existing;
+
+    const deliveryOtp = CryptoSecurityUtil.generateNumericOtp(6);
+    const secret = this.configService.getOrThrow<string>('OTP_HMAC_SECRET');
+    const deliveryOtpHash = CryptoSecurityUtil.hmacHash(`${dto.suborderId}:${deliveryOtp}`, secret);
+
+    const job = await this.jobModel.create({
+      orderId: dto.orderId,
+      suborderId: dto.suborderId,
+      vendorId: dto.vendorId,
+      storeId: dto.storeId,
+      pickupLat: dto.pickupLat,
+      pickupLng: dto.pickupLng,
+      dropLat: dto.dropLat,
+      dropLng: dto.dropLng,
+      pickupAddress: dto.pickupAddress || null,
+      dropAddress: dto.dropAddress || null,
+      customerName: dto.customerName || null,
+      customerPhone: dto.customerPhone || null,
+      distanceKm: dto.distanceKm ?? 3,
+      codAmountToCollect: '0.00',
+      jobType: 'FORWARD',
+      taskKind: dto.collectOldItemFirst !== false
+        ? 'REPLACEMENT_COLLECT_AND_DELIVER'
+        : 'REPLACEMENT_DELIVERY',
+      replacementRequestId: dto.replacementRequestId,
+      dispatchUniqueKey: `REPLACEMENT:${dto.replacementRequestId}`,
+      status: DeliveryStatus.SEARCHING_PARTNER,
+      deliveryOtpHash,
+      statusHistory: [
+        {
+          from: null,
+          to: DeliveryStatus.SEARCHING_PARTNER,
+          actorId: 'SYSTEM_REPLACEMENT',
+          note: `Replacement dispatch for request ${dto.replacementRequestId}`,
+          at: new Date().toISOString(),
+        },
+      ],
+    });
+
+    await this.logisticsService.offerToNextPartner(job);
+    return job;
+  }
 }

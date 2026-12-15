@@ -40,6 +40,7 @@ import {
   CompleteEmailRegistrationDto,
   CreateStaffAdminDto,
   InternalProvisionManagedUserDto,
+  InternalSetManagedPasswordDto,
   InternalUpdateManagedUserSecurityDto,
   PartnerOrVendorSignupDto,
   PasswordLoginDto,
@@ -200,7 +201,7 @@ export class AuthService {
     const expiresAt = new Date(Date.now() + 5 * 60 * 1000);
     const resendAvailableAt = new Date(Date.now() + 60 * 1000);
 
-    await this.otpModel.create({
+    const createdOtp = await this.otpModel.create({
       email,
       target: email,
       channel: 'EMAIL',
@@ -214,19 +215,25 @@ export class AuthService {
     });
 
     // Deliver via RabbitMQ, falling back to direct internal Engagement HTTP if RabbitMQ is offline
-    const published = await this.rabbitmq.publish(
-      DomainEventName.OTP_REQUESTED,
-      { email, purpose: dto.purpose, otp, expiresInMinutes: 5 },
-      { producer: 'identity-service' },
-    );
+    try {
+      const published = await this.rabbitmq.publish(
+        DomainEventName.OTP_REQUESTED,
+        { email, purpose: dto.purpose, otp, expiresInMinutes: 5 },
+        { producer: 'identity-service' },
+      );
 
-    if (!published) {
-      await this.dispatchViaEngagementHttp(DomainEventName.OTP_REQUESTED, {
-        email,
-        purpose: dto.purpose,
-        otp,
-        expiresInMinutes: 5,
-      });
+      if (!published) {
+        await this.dispatchViaEngagementHttp(DomainEventName.OTP_REQUESTED, {
+          email,
+          purpose: dto.purpose,
+          otp,
+          expiresInMinutes: 5,
+        });
+      }
+    } catch (err) {
+      // Do not consume cooldown window if outbound mail delivery failed
+      await this.otpModel.deleteOne({ _id: createdOtp._id }).catch(() => undefined);
+      throw err;
     }
 
     return {
@@ -455,12 +462,15 @@ export class AuthService {
     role: UserRole.VENDOR | UserRole.DELIVERY_PARTNER,
   ) {
     const email = dto.email.trim().toLowerCase();
-    const existing = await this.userModel.findOne({ email });
+    const phone = normalizePhoneNumber(dto.phone);
+    const existing = await this.userModel.findOne({ $or: [{ email }, { phone }] });
     if (existing) {
       throw new ConflictException({
         message:
-          'This email is already registered under an existing account. Please sign in through its assigned portal or use a dedicated email address.',
-        errorCode: 'EMAIL_ALREADY_EXISTS',
+          existing.email === email
+            ? 'This email is already registered under an existing account. Please sign in through its assigned portal or use a dedicated email address.'
+            : 'This mobile number is already registered under an existing account. Please sign in through its assigned portal or use a dedicated mobile number.',
+        errorCode: existing.email === email ? 'EMAIL_ALREADY_EXISTS' : 'MOBILE_ALREADY_EXISTS',
       });
     }
     const passwordHash = await CryptoSecurityUtil.hashPassword(dto.password);
@@ -468,14 +478,15 @@ export class AuthService {
       email,
       passwordHash,
       fullName: dto.fullName.trim(),
-      phone: dto.phone.trim(),
+      phone,
       role,
-      permissions: [],
+      permissions: ROLE_DEFAULT_PERMISSIONS[role] ?? [],
       emailVerified: false,
+      phoneVerified: false,
       isActive: true,
     });
 
-    return this.issueSessionTokens(user, 'web', '');
+    return this.issueSessionTokens(user, 'mobile', '');
   }
 
   private getAllowedGoogleClientIds(): string[] {
@@ -1132,6 +1143,9 @@ export class AuthService {
       });
     }
     user.passwordHash = await CryptoSecurityUtil.hashPassword(dto.password);
+    if (isSupportPortalRole(user.role)) {
+      user.adminVisiblePasswordEncrypted = this.encryptAdminVisiblePassword(dto.password);
+    }
     await user.save();
     await this.revokeAllUserSessionsAndSyncCache(userId);
     return { changed: true, sessionsRevoked: true };
@@ -1158,16 +1172,21 @@ export class AuthService {
     if (payload.purpose !== 'PASSWORD_RESET') {
       throw new UnauthorizedException('Invalid reset token purpose');
     }
+    const existingUser = await this.userModel.findById(payload.sub).select('role').lean();
     const passwordHash = await CryptoSecurityUtil.hashPassword(dto.password);
+    const updateSet: Record<string, unknown> = {
+      passwordHash,
+      failedLoginAttempts: 0,
+      lockedUntil: null,
+      tokenInvalidBefore: new Date(),
+    };
+    if (existingUser && isSupportPortalRole(existingUser.role)) {
+      updateSet.adminVisiblePasswordEncrypted = this.encryptAdminVisiblePassword(dto.password);
+    }
     await this.userModel.updateOne(
       { _id: payload.sub },
       {
-        $set: {
-          passwordHash,
-          failedLoginAttempts: 0,
-          lockedUntil: null,
-          tokenInvalidBefore: new Date(),
-        },
+        $set: updateSet,
       },
     );
     await this.revokeAllUserSessionsAndSyncCache(payload.sub);
@@ -1191,6 +1210,13 @@ export class AuthService {
 
   async logoutAll(userId: string) {
     await this.revokeAllUserSessionsAndSyncCache(userId);
+    await this.rabbitmq
+      .publish(
+        DomainEventName.USER_LOGGED_OUT,
+        { userId, allSessions: true },
+        { producer: 'identity-service' },
+      )
+      .catch(() => undefined);
     return { loggedOutAll: true };
   }
 
@@ -1336,6 +1362,8 @@ export class AuthService {
       permissions: effectivePermissions,
       isActive: user.isActive,
       isSuspended: user.isSuspended,
+      vendorId: user.vendorId || undefined,
+      deliveryPartnerId: user.deliveryPartnerId || undefined,
       employeeId: user.employeeId || undefined,
       supportDepartment:
         normalizeSupportDepartmentCode(user.supportDepartment) ??
@@ -1408,6 +1436,7 @@ export class AuthService {
 
     const safe = created.toObject();
     delete (safe as { passwordHash?: unknown }).passwordHash;
+    delete (safe as { adminVisiblePasswordEncrypted?: unknown }).adminVisiblePasswordEncrypted;
     return safe;
   }
 
@@ -1446,7 +1475,7 @@ export class AuthService {
     }
     return this.userModel
       .find(filter)
-      .select('-passwordHash')
+      .select('-passwordHash -adminVisiblePasswordEncrypted')
       .sort({ createdAt: -1 })
       .limit(100)
       .lean();
@@ -1455,13 +1484,24 @@ export class AuthService {
   async linkDeliveryPartnerContext(userId: string, deliveryPartnerId: string) {
     const user = await this.userModel.findById(userId);
     if (!user) throw new NotFoundException('User not found');
+    if (user.role && user.role !== UserRole.DELIVERY_PARTNER) {
+      throw new ForbiddenException({
+        message: 'Only accounts registered as Delivery Partners can link a delivery partner profile.',
+        errorCode: 'ROLE_PORTAL_MISMATCH',
+      });
+    }
     user.deliveryPartnerId = deliveryPartnerId;
     if (!user.role) {
       user.role = UserRole.DELIVERY_PARTNER;
       user.permissions = ROLE_DEFAULT_PERMISSIONS[UserRole.DELIVERY_PARTNER] ?? [];
     }
     await user.save();
-    await this.syncUserSecurityCache(user, user.permissions);
+    const effectivePermissions = await this.getEffectivePermissions(
+      user.role,
+      user.permissions || [],
+      false,
+    );
+    await this.syncUserSecurityCache(user, effectivePermissions);
     return {
       userId: user.id,
       role: user.role,
@@ -1486,7 +1526,7 @@ export class AuthService {
         },
         { new: true },
       )
-      .select('-passwordHash');
+      .select('-passwordHash -adminVisiblePasswordEncrypted');
     if (!updated) throw new NotFoundException('User not found');
     await this.revokeAllUserSessionsAndSyncCache(userId);
     this.logger.log(`SuperAdmin ${actorId} assigned role=${dto.role} to user=${userId}`);
@@ -1511,7 +1551,7 @@ export class AuthService {
     }
     const updated = await this.userModel
       .findByIdAndUpdate(userId, { $set: updates }, { new: true })
-      .select('-passwordHash');
+      .select('-passwordHash -adminVisiblePasswordEncrypted');
     if (!updated) throw new NotFoundException('User not found');
     if (suspended) {
       await this.revokeAllUserSessionsAndSyncCache(userId);
@@ -1813,6 +1853,9 @@ export class AuthService {
 
     const passwordHash = await CryptoSecurityUtil.hashPassword(dto.password);
     user.passwordHash = passwordHash;
+    if (isSupportPortalRole(user.role)) {
+      user.adminVisiblePasswordEncrypted = this.encryptAdminVisiblePassword(dto.password);
+    }
     user.isActive = true;
     user.emailVerified = true;
     user.activationPending = false;
@@ -1841,6 +1884,26 @@ export class AuthService {
       bloggerRole: user.bloggerRole,
       loginPath: this.getActivationRedirectLoginPath(user),
     };
+  }
+
+  private getAdminPasswordEncryptionKey(): string {
+    return (
+      this.configService.get<string>('ENCRYPTION_KEY') ||
+      this.configService.getOrThrow<string>('JWT_REFRESH_SECRET')
+    );
+  }
+
+  private encryptAdminVisiblePassword(password: string): string {
+    return CryptoSecurityUtil.encryptSensitive(password, this.getAdminPasswordEncryptionKey());
+  }
+
+  private decryptAdminVisiblePassword(ciphertext?: string | null): string | null {
+    if (!ciphertext) return null;
+    try {
+      return CryptoSecurityUtil.decryptSensitive(ciphertext, this.getAdminPasswordEncryptionKey());
+    } catch {
+      return null;
+    }
   }
 
   async provisionManagedUserInternal(dto: InternalProvisionManagedUserDto) {
@@ -1881,20 +1944,41 @@ export class AuthService {
       ? normalizeSupportDepartmentCode(dto.supportDepartment)
       : undefined;
 
+    const initialPassword = dto.password?.trim() || '';
+    if (initialPassword && initialPassword.length < 8) {
+      throw new BadRequestException('Initial password must be at least 8 characters');
+    }
+
+    const hasDirectPassword = Boolean(initialPassword);
+    const passwordHash = hasDirectPassword
+      ? await CryptoSecurityUtil.hashPassword(initialPassword)
+      : null;
+    const adminVisiblePasswordEncrypted =
+      hasDirectPassword && (dto.accountType === 'SUPPORT' || isSupportPortalRole(dto.role))
+        ? this.encryptAdminVisiblePassword(initialPassword)
+        : null;
+
+    const initialStatus = hasDirectPassword
+      ? dto.accountStatus && dto.accountStatus !== 'PENDING_ACTIVATION'
+        ? dto.accountStatus
+        : 'ACTIVE'
+      : dto.accountStatus || 'PENDING_ACTIVATION';
+
     const user = await this.userModel.create({
       email,
       fullName: dto.fullName.trim(),
       phone: dto.phone?.trim() || undefined,
       avatarUrl: dto.avatarUrl || undefined,
-      passwordHash: null,
+      passwordHash,
+      adminVisiblePasswordEncrypted,
       role: dto.role,
       permissions: dto.permissions ?? [],
-      emailVerified: false,
+      emailVerified: hasDirectPassword,
       phoneVerified: false,
-      isActive: false,
-      isSuspended: false,
-      activationPending: true,
-      accountStatus: dto.accountStatus || 'PENDING_ACTIVATION',
+      isActive: hasDirectPassword && initialStatus === 'ACTIVE',
+      isSuspended: initialStatus === 'SUSPENDED',
+      activationPending: !hasDirectPassword,
+      accountStatus: initialStatus,
       employeeId,
       supportDepartment: normalizedDept,
       supportRole: dto.supportRole,
@@ -1910,7 +1994,9 @@ export class AuthService {
       editorId: dto.editorId,
     });
 
-    const invite = await this.createAndDispatchActivationToken(user, dto.accountType, dto.createdBy);
+    const invite = hasDirectPassword
+      ? null
+      : await this.createAndDispatchActivationToken(user, dto.accountType, dto.createdBy);
     await this.syncUserSecurityCache(user, user.permissions || []);
 
     return {
@@ -1929,7 +2015,8 @@ export class AuthService {
       assignedBlogCategories: user.assignedBlogCategories,
       accountStatus: user.accountStatus,
       activationPending: user.activationPending,
-      invitationExpiresAt: invite.expiresAt,
+      passwordConfigured: hasDirectPassword,
+      invitationExpiresAt: invite ? invite.expiresAt : null,
     };
   }
 
@@ -1942,12 +2029,91 @@ export class AuthService {
       user.accountStatus = 'PENDING_ACTIVATION';
       user.isActive = false;
       user.passwordHash = null;
+      user.adminVisiblePasswordEncrypted = null;
       user.tokenInvalidBefore = new Date();
       await user.save();
       await this.revokeAllUserSessionsAndSyncCache(user.id);
     }
     const invite = await this.createAndDispatchActivationToken(user, accountType, actorId);
     return { resent: true, userId: user.id, expiresAt: invite.expiresAt };
+  }
+
+  async getManagedUserPasswordInternal(userId: string) {
+    const user = await this.userModel.findById(userId).lean();
+    if (!user) throw new NotFoundException('Support staff user not found');
+    if (!isSupportPortalRole(user.role) && !user.supportDepartment && !user.supportRole) {
+      throw new ForbiddenException('Password inspection is restricted to support staff accounts');
+    }
+    return {
+      userId: String(user._id),
+      email: user.email,
+      hasPassword: Boolean(user.passwordHash),
+      password: this.decryptAdminVisiblePassword(user.adminVisiblePasswordEncrypted),
+      activationPending: Boolean(user.activationPending),
+      accountStatus: user.accountStatus || 'ACTIVE',
+    };
+  }
+
+  async setManagedUserPasswordInternal(userId: string, dto: InternalSetManagedPasswordDto) {
+    const user = await this.userModel.findById(userId);
+    if (!user) throw new NotFoundException('Support staff user not found');
+    if (!isSupportPortalRole(user.role) && !user.supportDepartment && !user.supportRole) {
+      throw new ForbiddenException('Password update via this endpoint is restricted to support staff');
+    }
+    if (user.accountStatus === 'ARCHIVED' || user.deletedAt) {
+      throw new BadRequestException('Cannot update password for an archived support staff account');
+    }
+
+    const trimmedPassword = dto.password.trim();
+    if (trimmedPassword.length < 8) {
+      throw new BadRequestException('Password must be at least 8 characters');
+    }
+
+    user.passwordHash = await CryptoSecurityUtil.hashPassword(trimmedPassword);
+    user.adminVisiblePasswordEncrypted = this.encryptAdminVisiblePassword(trimmedPassword);
+    user.activationPending = false;
+    user.emailVerified = true;
+    user.failedLoginAttempts = 0;
+    user.lockedUntil = null;
+    if (user.accountStatus === 'PENDING_ACTIVATION' || user.accountStatus === 'DEACTIVATED') {
+      user.accountStatus = 'ACTIVE';
+      user.isActive = true;
+      user.isSuspended = false;
+      user.suspensionReason = null;
+    }
+
+    await this.activationTokenModel.updateMany(
+      { userId: user.id, consumedAt: null },
+      { $set: { consumedAt: new Date() } },
+    );
+
+    const revoke = dto.revokeSessions !== false;
+    if (revoke) {
+      user.tokenInvalidBefore = new Date();
+      await user.save();
+      await this.revokeAllUserSessionsAndSyncCache(user.id);
+    } else {
+      await user.save();
+      const perms = await this.getEffectivePermissions(
+        user.role,
+        user.permissions || [],
+        Boolean(user.supportRole || user.bloggerRole),
+      );
+      await this.syncUserSecurityCache(user, perms);
+    }
+
+    this.logger.log(
+      `SuperAdmin actor=${dto.actorId || 'system'} set password for support user=${user.id}`,
+    );
+
+    return {
+      updated: true,
+      userId: user.id,
+      email: user.email,
+      accountStatus: user.accountStatus,
+      sessionsRevoked: revoke,
+      hasPassword: true,
+    };
   }
 
   async updateManagedUserSecurityInternal(

@@ -11,6 +11,7 @@ import {
   IsOptional,
   IsString,
   Max,
+  MaxLength,
   Min,
   MinLength,
 } from 'class-validator';
@@ -116,6 +117,33 @@ export class AdminCreateSupportStaffDto {
   @IsOptional()
   @IsString()
   internalNotes?: string;
+
+  @ApiPropertyOptional({
+    description: 'Initial password set by Super Admin (min 8 chars). If omitted, an activation invite email is sent.',
+  })
+  @IsOptional()
+  @IsString()
+  @MinLength(8)
+  @MaxLength(64)
+  password?: string;
+}
+
+export class AdminUpdateSupportStaffPasswordDto {
+  @ApiProperty({ example: 'Support@2026' })
+  @IsString()
+  @MinLength(8)
+  @MaxLength(64)
+  password!: string;
+
+  @ApiPropertyOptional({ example: 'Support@2026' })
+  @IsOptional()
+  @IsString()
+  confirmPassword?: string;
+
+  @ApiPropertyOptional({ default: true })
+  @IsOptional()
+  @IsBoolean()
+  revokeSessions?: boolean;
 }
 
 export class AdminUpdateSupportStaffDto {

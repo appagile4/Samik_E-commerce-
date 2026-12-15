@@ -3,6 +3,8 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  HttpException,
+  HttpStatus,
   Injectable,
   Logger,
   NotFoundException,
@@ -38,6 +40,16 @@ import {
 import { PushDispatcherService } from './push-dispatcher.service';
 import { RealtimeGateway } from './realtime.gateway';
 import {
+  NotificationPreference,
+  NotificationPreferenceDocument,
+} from './notifications/notification.schemas';
+import {
+  MANDATORY_SECURITY_CATEGORIES,
+  mapEventCategoryFromName,
+  preferenceGroupForCategory,
+  validateActionUrl,
+} from './notifications/notification-helpers';
+import {
   DevicePushToken,
   DevicePushTokenDocument,
   Notification,
@@ -57,13 +69,29 @@ const EVENT_FRIENDLY_MESSAGES: Record<string, { title: string; body: string }> =
     title: 'Welcome to Samik Shopping!',
     body: 'Your account is active. Explore verified Nepal stores, live deals & fast ward delivery.',
   },
+  [DomainEventName.CUSTOMER_EMAIL_VERIFIED]: {
+    title: 'Email Verified',
+    body: 'Your Shopixo email verification is complete.',
+  },
+  [DomainEventName.SECURITY_LOGIN_ALERT]: {
+    title: 'New Sign-In Detected',
+    body: 'A new login was recorded on your Shopixo account. Reset your password if this was not you.',
+  },
   [DomainEventName.ORDER_CREATED]: {
     title: 'Order Placed Successfully',
     body: 'Your order has been received and is being prepared by the seller.',
   },
+  [DomainEventName.ORDER_CONFIRMED]: {
+    title: 'Order Confirmed',
+    body: 'Your order has been confirmed and queued for fulfillment.',
+  },
   [DomainEventName.ORDER_PAID]: {
     title: 'Payment Confirmed',
     body: 'Payment verified. Thank you for shopping with Samik Shopping.',
+  },
+  [DomainEventName.PAYMENT_SUCCESS]: {
+    title: 'Payment Successful',
+    body: 'Your order payment has been confirmed.',
   },
   [DomainEventName.ORDER_ACCEPTED]: {
     title: 'Order Accepted by Seller',
@@ -72,6 +100,18 @@ const EVENT_FRIENDLY_MESSAGES: Record<string, { title: string; body: string }> =
   [DomainEventName.ORDER_READY_FOR_PICKUP]: {
     title: 'Order Packed & Ready for Pickup',
     body: 'Your package is packed and ready for dispatch with our delivery fleet.',
+  },
+  [DomainEventName.ORDER_SHIPPED]: {
+    title: 'Order Shipped',
+    body: 'Your package has been handed over to delivery.',
+  },
+  [DomainEventName.ORDER_OUT_FOR_DELIVERY]: {
+    title: 'Out for Delivery',
+    body: 'Our delivery partner is on the way with your parcel.',
+  },
+  [DomainEventName.ORDER_DELIVERED]: {
+    title: 'Order Delivered Successfully',
+    body: 'Your order has been delivered cleanly.',
   },
   [DomainEventName.ORDER_CANCELLED]: {
     title: 'Order Cancelled',
@@ -93,6 +133,10 @@ const EVENT_FRIENDLY_MESSAGES: Record<string, { title: string; body: string }> =
     title: 'Return Request Received',
     body: 'Return request submitted and pending review.',
   },
+  [DomainEventName.RETURN_UPDATED]: {
+    title: 'Return Request Updated',
+    body: 'There is a status update on your return request.',
+  },
   [DomainEventName.RETURN_APPROVED]: {
     title: 'Return Approved / Pickup Scheduled',
     body: 'Your return request has been approved for reverse pickup.',
@@ -108,6 +152,142 @@ const EVENT_FRIENDLY_MESSAGES: Record<string, { title: string; body: string }> =
   [DomainEventName.REPLACEMENT_CREATED]: {
     title: 'Replacement / Exchange Requested',
     body: 'Your replacement or variant exchange request is active.',
+  },
+  [DomainEventName.REPLACEMENT_APPROVED]: {
+    title: 'Replacement Request Approved',
+    body: 'Your replacement item has been approved for dispatch.',
+  },
+  [DomainEventName.SELLER_REGISTERED]: {
+    title: 'Seller Registration Submitted',
+    body: 'Your seller onboarding profile was received for KYC verification.',
+  },
+  [DomainEventName.SELLER_ONBOARDING_SUBMITTED]: {
+    title: 'New Seller Application Received',
+    body: 'A seller KYC onboarding packet is awaiting verification review.',
+  },
+  [DomainEventName.VENDOR_APPLICATION_SUBMITTED]: {
+    title: 'New Seller Store Application',
+    body: 'A vendor verification application is pending admin approval.',
+  },
+  [DomainEventName.VENDOR_REJECTED]: {
+    title: 'Storefront Application Update',
+    body: 'Verification notes were posted on your store application.',
+  },
+  [DomainEventName.VENDOR_DOCUMENTS_REQUIRED]: {
+    title: 'Additional Store Documents Required',
+    body: 'Please upload the requested verification documents to continue onboarding.',
+  },
+  [DomainEventName.SELLER_KYC_APPROVED]: {
+    title: 'Seller KYC Approved',
+    body: 'Your seller verification has been approved.',
+  },
+  [DomainEventName.SELLER_KYC_REJECTED]: {
+    title: 'Seller KYC Update',
+    body: 'Please inspect the verification feedback on your KYC application.',
+  },
+  [DomainEventName.VENDOR_WALLET_CREDITED]: {
+    title: 'Seller Wallet Credited',
+    body: 'Order proceeds have been credited to your seller wallet ledger.',
+  },
+  [DomainEventName.SELLER_SETTLEMENT_INITIATED]: {
+    title: 'Settlement Initiated',
+    body: 'Your seller settlement batch is being processed.',
+  },
+  [DomainEventName.VENDOR_SETTLEMENT_COMPLETED]: {
+    title: 'Settlement Completed',
+    body: 'Your seller settlement payout has completed.',
+  },
+  [DomainEventName.WITHDRAWAL_APPROVED]: {
+    title: 'Withdrawal Request Approved',
+    body: 'Your withdrawal payout has been approved for transfer.',
+  },
+  [DomainEventName.WITHDRAWAL_REJECTED]: {
+    title: 'Withdrawal Request Update',
+    body: 'Your withdrawal request was not approved. View Finance notes for details.',
+  },
+  [DomainEventName.DELIVERY_PARTNER_VERIFIED]: {
+    title: 'Delivery Partner Verified',
+    body: 'Your identity & vehicle KYC documents have been verified.',
+  },
+  [DomainEventName.DELIVERY_ACCEPTED]: {
+    title: 'Delivery Accepted',
+    body: 'A rider accepted the pickup request and is proceeding to the store.',
+  },
+  [DomainEventName.DELIVERY_PICKUP_REMINDER]: {
+    title: 'Pickup Reminder',
+    body: 'Reminder: please proceed to pick up the assigned package.',
+  },
+  [DomainEventName.DELIVERY_PAYOUT_INITIATED]: {
+    title: 'Delivery Payout Initiated',
+    body: 'Your delivery partner payout has been initiated.',
+  },
+  [DomainEventName.DELIVERY_PAYOUT_COMPLETED]: {
+    title: 'Delivery Payout Completed',
+    body: 'Your delivery partner payout has been transferred.',
+  },
+  [DomainEventName.DELIVERY_PENALTY_UPDATED]: {
+    title: 'Delivery Dispute / Penalty Update',
+    body: 'An update was posted regarding your delivery penalty or dispute review.',
+  },
+  [DomainEventName.DELIVERY_ASSIGNMENT_REQUESTED]: {
+    title: 'New Delivery Offer Near You',
+    body: 'Tap to inspect pickup, drop distance & accept before the timer expires.',
+  },
+  [DomainEventName.DELIVERY_BATCH_ASSIGNED]: {
+    title: 'Multi-Order Route Assigned',
+    body: 'An optimized multi-stop delivery route batch has been assigned to you.',
+  },
+  [DomainEventName.DELIVERY_KYC_STATUS_CHANGED]: {
+    title: 'Delivery KYC Application Update',
+    body: 'Your onboarding KYC status has been reviewed. Open the Delivery Partner App for details.',
+  },
+  [DomainEventName.DELIVERY_SECURITY_DEPOSIT_DUE]: {
+    title: 'Security Deposit Pending',
+    body: 'Complete your refundable security deposit to activate duty availability.',
+  },
+  [DomainEventName.DELIVERY_SECURITY_DEPOSIT_PAID]: {
+    title: 'Security Deposit Verified',
+    body: 'Your security deposit has been verified. You can now switch ON DUTY.',
+  },
+  [DomainEventName.DELIVERY_SECURITY_DEPOSIT_FAILED]: {
+    title: 'Security Deposit Payment Failed',
+    body: 'Your security deposit transaction could not be verified. Please retry.',
+  },
+  [DomainEventName.DELIVERY_SECURITY_DEPOSIT_REFUND_REQUESTED]: {
+    title: 'Security Deposit Refund Requested',
+    body: 'Your refundable deposit clearance request is under finance review.',
+  },
+  [DomainEventName.DELIVERY_SECURITY_DEPOSIT_REFUNDED]: {
+    title: 'Security Deposit Refund Update',
+    body: 'Your security deposit refund status has been updated.',
+  },
+  [DomainEventName.DELIVERY_SECURITY_DEPOSIT_DISPUTED]: {
+    title: 'Security Deposit Dispute Logged',
+    body: 'Your security deposit deduction dispute has been recorded for review.',
+  },
+  [DomainEventName.DELIVERY_WITHDRAWAL_REQUESTED]: {
+    title: 'Withdrawal Request Submitted',
+    body: 'Your delivery earnings withdrawal request is queued for payout review.',
+  },
+  [DomainEventName.DELIVERY_WITHDRAWAL_REJECTED]: {
+    title: 'Withdrawal Request Returned',
+    body: 'Your withdrawal request was not approved and funds have been returned to your wallet.',
+  },
+  [DomainEventName.STAFF_TASK_ASSIGNED]: {
+    title: 'New Staff Task Assigned',
+    body: 'A new operational task has been assigned to you.',
+  },
+  [DomainEventName.STAFF_WORK_ASSIGNMENT_UPDATED]: {
+    title: 'Work Assignment Updated',
+    body: 'Your operational work assignment was updated.',
+  },
+  [DomainEventName.SYSTEM_ALERT]: {
+    title: 'Important System Alert',
+    body: 'An operational system alert requires your attention.',
+  },
+  [DomainEventName.BLOG_ARTICLE_ASSIGNED]: {
+    title: 'New Article Assigned',
+    body: 'An editorial article has been assigned to you.',
   },
   [DomainEventName.PRODUCT_APPROVED]: {
     title: 'Product Approved & Live',
@@ -292,6 +472,9 @@ export class EngagementService implements OnModuleInit {
     private readonly pushDispatcher?: PushDispatcherService,
     @Optional()
     private readonly redis?: RedisService,
+    @Optional()
+    @InjectModel(NotificationPreference.name)
+    private readonly preferenceModel?: Model<NotificationPreferenceDocument>,
   ) {
     const smtpHost = this.configService.get<string>('SMTP_HOST', '').trim();
     if (smtpHost && smtpHost !== 'smtp.example.com') {
@@ -337,38 +520,77 @@ export class EngagementService implements OnModuleInit {
         'engagement.notifications',
         [
           DomainEventName.CUSTOMER_REGISTERED,
+          DomainEventName.CUSTOMER_EMAIL_VERIFIED,
+          DomainEventName.SECURITY_LOGIN_ALERT,
           DomainEventName.OTP_REQUESTED,
           DomainEventName.SMS_OTP_REQUESTED,
           DomainEventName.ORDER_CREATED,
+          DomainEventName.ORDER_CONFIRMED,
           DomainEventName.ORDER_PAID,
+          DomainEventName.PAYMENT_SUCCESS,
           DomainEventName.ORDER_ACCEPTED,
           DomainEventName.ORDER_READY_FOR_PICKUP,
+          DomainEventName.ORDER_SHIPPED,
+          DomainEventName.ORDER_OUT_FOR_DELIVERY,
+          DomainEventName.ORDER_DELIVERED,
           DomainEventName.ORDER_CANCELLED,
           DomainEventName.PAYMENT_FAILED,
           DomainEventName.PAYMENT_REFUND_INITIATED,
           DomainEventName.PAYMENT_REFUNDED,
           DomainEventName.RETURN_REQUESTED,
+          DomainEventName.RETURN_UPDATED,
           DomainEventName.RETURN_APPROVED,
           DomainEventName.RETURN_REJECTED,
           DomainEventName.RETURN_INSPECTED,
           DomainEventName.REPLACEMENT_CREATED,
+          DomainEventName.REPLACEMENT_APPROVED,
           DomainEventName.PRODUCT_APPROVED,
           DomainEventName.PRODUCT_REJECTED,
           DomainEventName.INVENTORY_LOW_STOCK,
+          DomainEventName.SELLER_REGISTERED,
+          DomainEventName.SELLER_ONBOARDING_SUBMITTED,
+          DomainEventName.VENDOR_APPLICATION_SUBMITTED,
           DomainEventName.VENDOR_APPROVED,
           DomainEventName.VENDOR_REJECTED,
           DomainEventName.VENDOR_DOCUMENTS_REQUIRED,
+          DomainEventName.SELLER_KYC_APPROVED,
+          DomainEventName.SELLER_KYC_REJECTED,
           DomainEventName.SELLER_APPROVED,
           DomainEventName.SELLER_REJECTED,
           DomainEventName.SELLER_DOCUMENTS_REQUESTED,
+          DomainEventName.VENDOR_WALLET_CREDITED,
+          DomainEventName.SELLER_SETTLEMENT_INITIATED,
+          DomainEventName.VENDOR_SETTLEMENT_COMPLETED,
+          DomainEventName.WITHDRAWAL_APPROVED,
+          DomainEventName.WITHDRAWAL_REJECTED,
           DomainEventName.DELIVERY_PARTNER_REGISTERED,
+          DomainEventName.DELIVERY_PARTNER_VERIFIED,
           DomainEventName.DELIVERY_PARTNER_APPROVED,
+          DomainEventName.DELIVERY_ASSIGNMENT_REQUESTED,
+          DomainEventName.DELIVERY_OFFER_EXPIRED,
+          DomainEventName.DELIVERY_DUTY_CHANGED,
+          DomainEventName.DELIVERY_LOCATION_UPDATED,
+          DomainEventName.DELIVERY_BATCH_ASSIGNED,
+          DomainEventName.DELIVERY_KYC_STATUS_CHANGED,
+          DomainEventName.DELIVERY_SECURITY_DEPOSIT_DUE,
+          DomainEventName.DELIVERY_SECURITY_DEPOSIT_PAID,
+          DomainEventName.DELIVERY_SECURITY_DEPOSIT_FAILED,
+          DomainEventName.DELIVERY_SECURITY_DEPOSIT_REFUND_REQUESTED,
+          DomainEventName.DELIVERY_SECURITY_DEPOSIT_REFUNDED,
+          DomainEventName.DELIVERY_SECURITY_DEPOSIT_DISPUTED,
+          DomainEventName.DELIVERY_WITHDRAWAL_REQUESTED,
+          DomainEventName.DELIVERY_WITHDRAWAL_REJECTED,
           DomainEventName.DELIVERY_PARTNER_ASSIGNED,
+          DomainEventName.DELIVERY_ACCEPTED,
+          DomainEventName.DELIVERY_PICKUP_REMINDER,
           DomainEventName.DELIVERY_PICKED_UP,
           DomainEventName.DELIVERY_COMPLETED,
           DomainEventName.DELIVERY_FAILED,
           DomainEventName.DELIVERY_EARNING_CREATED,
           DomainEventName.DELIVERY_INCENTIVE_ACHIEVED,
+          DomainEventName.DELIVERY_PAYOUT_INITIATED,
+          DomainEventName.DELIVERY_PAYOUT_COMPLETED,
+          DomainEventName.DELIVERY_PENALTY_UPDATED,
           DomainEventName.AD_CAMPAIGN_SUBMITTED,
           DomainEventName.AD_CAMPAIGN_APPROVED,
           DomainEventName.AD_CAMPAIGN_REJECTED,
@@ -386,6 +608,9 @@ export class EngagementService implements OnModuleInit {
           DomainEventName.SUPPORT_SLA_BREACHED,
           DomainEventName.STAFF_PERMISSIONS_CHANGED,
           DomainEventName.STAFF_ACCOUNT_SUSPENDED,
+          DomainEventName.STAFF_TASK_ASSIGNED,
+          DomainEventName.STAFF_WORK_ASSIGNMENT_UPDATED,
+          DomainEventName.SYSTEM_ALERT,
           DomainEventName.ACCOUNT_INVITATION,
           DomainEventName.BLOG_ARTICLE_SUBMITTED,
           DomainEventName.BLOG_ARTICLE_CHANGES_REQUESTED,
@@ -393,14 +618,13 @@ export class EngagementService implements OnModuleInit {
           DomainEventName.BLOG_ARTICLE_REJECTED,
           DomainEventName.BLOG_ARTICLE_PUBLISHED,
           DomainEventName.BLOG_ARTICLE_SCHEDULED,
+          DomainEventName.BLOG_ARTICLE_ASSIGNED,
+          DomainEventName.USER_LOGGED_OUT,
         ],
         async (event) => {
           await this.processNotificationEvent(event.eventId, event.eventName, event.payload);
         },
-        async (eventId) => {
-          const exists = await this.notificationModel.exists({ eventId });
-          return Boolean(exists);
-        },
+        async () => false,
       )
       .catch((err) =>
         this.logger.warn(`Notification subscriber deferred: ${(err as Error).message}`),
@@ -450,8 +674,48 @@ export class EngagementService implements OnModuleInit {
     };
 
     addIfPresent(payload.userId);
+    addIfPresent(payload.recipientUserId);
     addIfPresent(payload.customerId);
     addIfPresent(payload.ownerUserId);
+    addIfPresent(payload.assigneeId);
+    addIfPresent(payload.authorId);
+    addIfPresent(payload.editorId);
+
+    if (
+      payload.notifyStaffAdmins === true ||
+      [
+        DomainEventName.SELLER_ONBOARDING_SUBMITTED,
+        DomainEventName.VENDOR_APPLICATION_SUBMITTED,
+        DomainEventName.SUPPORT_TICKET_ESCALATED,
+      ].includes(eventName)
+    ) {
+      try {
+        const staffAdmins = await this.notificationModel.db
+          .collection('identity_users')
+          .find(
+            {
+              role: {
+                $in: [
+                  UserRole.STAFF_ADMIN,
+                  UserRole.OPERATIONS_ADMIN,
+                  UserRole.VENDOR_VERIFICATION_ADMIN,
+                  UserRole.SUPPORT_MANAGER,
+                ],
+              },
+              isActive: { $ne: false },
+              isSuspended: { $ne: true },
+            },
+            { projection: { _id: 1 } },
+          )
+          .limit(20)
+          .toArray();
+        for (const sa of staffAdmins) {
+          if (sa?._id) recipients.add(String(sa._id));
+        }
+      } catch {
+        // optional staff admin routing
+      }
+    }
 
     if (payload.notifySuperAdmin === true) {
       try {
@@ -524,11 +788,13 @@ export class EngagementService implements OnModuleInit {
     }
 
     const partnerRaw =
-      typeof payload.deliveryPartnerId === 'string'
-        ? payload.deliveryPartnerId.trim()
-        : typeof payload.partnerId === 'string'
-          ? payload.partnerId.trim()
-          : '';
+      typeof payload.offeredPartnerId === 'string'
+        ? payload.offeredPartnerId.trim()
+        : typeof payload.deliveryPartnerId === 'string'
+          ? payload.deliveryPartnerId.trim()
+          : typeof payload.partnerId === 'string'
+            ? payload.partnerId.trim()
+            : '';
     if (partnerRaw) {
       const partnerUserId = await this.resolvePartnerUserId(partnerRaw);
       if (partnerUserId) recipients.add(partnerUserId);
@@ -584,8 +850,13 @@ export class EngagementService implements OnModuleInit {
       const errMsg = (err as Error).message;
       this.logger.warn(`Email OTP delivery failed (${errMsg})`);
       if (throwOnFailure) {
-        throw new BadGatewayException(
-          `Failed to send OTP email via SMTP: ${errMsg}. Verify SMTP_USER and Gmail App Password (SMTP_PASS) in Backend/.env.`,
+        const isAuthRejected = /535|Invalid login|BadCredentials|EAUTH|Username and Password not accepted/i.test(
+          errMsg,
+        );
+        throw new ServiceUnavailableException(
+          isAuthRejected
+            ? 'Email verification service cannot authenticate with the configured Gmail SMTP account. Update SMTP_USER and a valid 16-character Gmail App Password (SMTP_PASS) in Backend/.env.'
+            : `Failed to send OTP email via SMTP: ${errMsg}`,
         );
       }
     }
@@ -606,7 +877,68 @@ export class EngagementService implements OnModuleInit {
     }
 
     if (eventName === DomainEventName.SMS_OTP_REQUESTED) {
-      await this.dispatchSmsOtp(String(payload.phone || ''), String(payload.otp || ''));
+      await this.dispatchSmsOtp(
+        String(payload.phone || ''),
+        String(payload.otp || ''),
+        typeof payload.message === 'string' ? payload.message : undefined,
+      );
+      return;
+    }
+
+    if (eventName === DomainEventName.DELIVERY_LOCATION_UPDATED) {
+      this.realtime.emitToDeliveryOpsAdmins('admin:delivery:partner:location', payload);
+      return;
+    }
+
+    if (eventName === DomainEventName.DELIVERY_DUTY_CHANGED) {
+      this.realtime.emitToDeliveryOpsAdmins('admin:delivery:partner:duty', payload);
+      if (typeof payload.partnerId === 'string' && payload.partnerId) {
+        this.realtime.emitToPartner(payload.partnerId, 'delivery:duty:changed', payload);
+      }
+      return;
+    }
+
+    if (eventName === DomainEventName.DELIVERY_ASSIGNMENT_REQUESTED) {
+      const targetPartnerId = String(payload.offeredPartnerId || '');
+      if (targetPartnerId) {
+        this.realtime.emitToPartner(targetPartnerId, 'delivery:order:offer', payload);
+      }
+      this.realtime.emitToDeliveryOpsAdmins('admin:delivery:job:offered', payload);
+    }
+
+    if (eventName === DomainEventName.DELIVERY_OFFER_EXPIRED) {
+      const expiredPartnerId = String(payload.expiredPartnerId || '');
+      if (expiredPartnerId) {
+        this.realtime.emitToPartner(expiredPartnerId, 'delivery:order:offer_expired', payload);
+      }
+      return;
+    }
+
+    if (eventName === DomainEventName.DELIVERY_BATCH_ASSIGNED) {
+      const targetPartnerId = String(payload.partnerId || '');
+      if (targetPartnerId) {
+        this.realtime.emitToPartner(targetPartnerId, 'delivery:batch:assigned', payload);
+      }
+      this.realtime.emitToDeliveryOpsAdmins('admin:delivery:batch:assigned', payload);
+    }
+
+    if (eventName === DomainEventName.USER_LOGGED_OUT) {
+      const targetUserId = typeof payload.userId === 'string' ? payload.userId.trim() : '';
+      if (targetUserId && payload.allSessions === true && this.pushTokenModel) {
+        await this.pushTokenModel
+          .updateMany(
+            { userId: targetUserId, isActive: true },
+            {
+              $set: {
+                isActive: false,
+                tokenStatus: 'LOGGED_OUT',
+                deactivatedAt: new Date(),
+                deactivationReason: 'LOGOUT_ALL_SESSIONS',
+              },
+            },
+          )
+          .catch(() => undefined);
+      }
       return;
     }
 
@@ -632,9 +964,43 @@ export class EngagementService implements OnModuleInit {
         : '';
     const title = customTemplate?.titleTemplate || `${defaultMsg.title}${orderNumSuffix}`;
     const body = customTemplate?.bodyTemplate || defaultMsg.body;
-    const enrichedMetadata = { ...payload, eventName };
+    const category = mapEventCategoryFromName(
+      eventName,
+      typeof payload.category === 'string' ? payload.category : null,
+    );
+    const rawActionUrl =
+      typeof payload.actionUrl === 'string'
+        ? payload.actionUrl
+        : payload.ticketId
+          ? '/support'
+          : payload.orderId
+            ? '/account?tab=orders'
+            : payload.slug
+              ? `/blog/${String(payload.slug)}`
+              : null;
+    let actionUrl: string | null = null;
+    try {
+      actionUrl = validateActionUrl(rawActionUrl);
+    } catch {
+      actionUrl = null;
+    }
+    const enrichedMetadata = { ...payload, eventName, category, actionUrl };
 
     for (const userId of recipients) {
+      let allowedPushScopes: Array<'PUSH' | 'WEB_PUSH'> = ['PUSH', 'WEB_PUSH'];
+      if (this.preferenceModel && !MANDATORY_SECURITY_CATEGORIES.has(category)) {
+        const pref = await this.preferenceModel.findOne({ userId }).lean().catch(() => null);
+        const prefGroup = preferenceGroupForCategory(category);
+        if (pref && pref.categoryPreferences?.[prefGroup] === false) {
+          continue;
+        }
+        if (pref?.channelPreferences) {
+          allowedPushScopes = allowedPushScopes.filter(
+            (scope) => pref.channelPreferences?.[scope] !== false,
+          );
+        }
+      }
+
       const alreadyExists = await this.notificationModel.exists({ eventId, userId });
       if (alreadyExists) continue;
 
@@ -646,6 +1012,9 @@ export class EngagementService implements OnModuleInit {
             eventId,
             title,
             body,
+            category,
+            priority: typeof payload.priority === 'string' ? payload.priority : 'NORMAL',
+            actionUrl,
             channel: 'IN_APP',
             metadata: enrichedMetadata,
           },
@@ -653,18 +1022,28 @@ export class EngagementService implements OnModuleInit {
         { upsert: true, new: true },
       );
 
+      if (this.redis?.client.status === 'ready') {
+        await this.redis.client.del(`notifications:unread:${userId}`).catch(() => undefined);
+      }
+
       this.realtime.emitToUser(userId, 'notification', notif);
-      await this.pushDispatcher
-        ?.sendToUser(userId, {
-          notificationId: String(notif._id),
-          eventId,
-          title,
-          body,
-          data: enrichedMetadata,
-        })
-        .catch((err) =>
-          this.logger.warn(`Push dispatch error for ${userId}: ${(err as Error).message}`),
-        );
+      if (allowedPushScopes.length > 0) {
+        await this.pushDispatcher
+          ?.sendToUser(
+            userId,
+            {
+              notificationId: String(notif._id),
+              eventId,
+              title,
+              body,
+              data: enrichedMetadata,
+            },
+            allowedPushScopes,
+          )
+          .catch((err) =>
+            this.logger.warn(`Push dispatch error for ${userId}: ${(err as Error).message}`),
+          );
+      }
     }
   }
 
@@ -751,7 +1130,7 @@ export class EngagementService implements OnModuleInit {
     );
   }
 
-  private async dispatchSmsOtp(phone: string, otp: string): Promise<void> {
+  private async dispatchSmsOtp(phone: string, otp: string, customMessage?: string): Promise<void> {
     const token = this.configService.get<string>('SMS_API_TOKEN', '');
     const apiUrl = this.configService.get<string>(
       'SMS_API_URL',
@@ -773,7 +1152,7 @@ export class EngagementService implements OnModuleInit {
           token,
           from: sender,
           to: phone,
-          text: `Shopixo Seller verification OTP: ${otp}. Valid for 5 minutes.`,
+          text: customMessage?.trim() || `Shopixo verification OTP: ${otp}. Valid for 5 minutes.`,
         },
         { timeout: 5000 },
       );
@@ -795,9 +1174,32 @@ export class EngagementService implements OnModuleInit {
     );
   }
 
+  private async enforcePushEndpointRateLimit(userId: string, bucket: 'register' | 'test', max = 25) {
+    if (!userId || this.redis?.client.status !== 'ready') return;
+    const key = `ratelimit:push-${bucket}:${userId}`;
+    try {
+      const count = await this.redis.client.incr(key);
+      if (count === 1) {
+        await this.redis.client.expire(key, 60);
+      }
+      if (count > max) {
+        throw new HttpException(
+          {
+            message: 'Too many notification requests. Please wait a minute and retry.',
+            errorCode: 'RATE_LIMIT_EXCEEDED',
+          },
+          HttpStatus.TOO_MANY_REQUESTS,
+        );
+      }
+    } catch (err) {
+      if (err instanceof HttpException) throw err;
+    }
+  }
+
   private inferPushTokenType(dto: RegisterDevicePushTokenDto): 'EXPO' | 'FCM' | 'APNS' | 'WEB_PUSH' {
     if (dto.tokenType) return dto.tokenType;
-    if (dto.subscription || dto.platform === 'web') return 'WEB_PUSH';
+    if (dto.subscription) return 'WEB_PUSH';
+    if (dto.platform === 'web') return 'FCM';
     if (dto.token.startsWith('ExponentPushToken[') || dto.token.startsWith('ExpoPushToken[')) {
       return 'EXPO';
     }
@@ -811,8 +1213,10 @@ export class EngagementService implements OnModuleInit {
     if (!this.pushTokenModel) {
       throw new BadRequestException('Push token repository unavailable');
     }
+    await this.enforcePushEndpointRateLimit(userId, 'register', 25);
     const token = dto.token.trim();
     const tokenType = this.inferPushTokenType(dto);
+    const now = new Date();
 
     if (dto.deviceId?.trim()) {
       await this.pushTokenModel.updateMany(
@@ -820,10 +1224,16 @@ export class EngagementService implements OnModuleInit {
           userId,
           deviceId: dto.deviceId.trim(),
           platform: dto.platform,
-          tokenType,
           token: { $ne: token },
         },
-        { $set: { isActive: false } },
+        {
+          $set: {
+            isActive: false,
+            tokenStatus: 'EXPIRED',
+            deactivatedAt: now,
+            deactivationReason: 'REPLACED_BY_NEW_DEVICE_TOKEN',
+          },
+        },
       );
     }
 
@@ -837,9 +1247,17 @@ export class EngagementService implements OnModuleInit {
           platform: dto.platform,
           deviceId: dto.deviceId?.trim() || null,
           appVersion: dto.appVersion?.trim() || null,
+          browserName: dto.browserName?.trim() || null,
+          osName: dto.osName?.trim() || null,
+          deviceName: dto.deviceName?.trim() || null,
+          userAgent: dto.userAgent?.trim() || null,
           subscription: dto.subscription || null,
           isActive: true,
-          lastSeenAt: new Date(),
+          tokenStatus: 'ACTIVE',
+          deactivatedAt: null,
+          deactivationReason: null,
+          lastError: null,
+          lastSeenAt: now,
         },
       },
       { upsert: true, new: true },
@@ -850,6 +1268,9 @@ export class EngagementService implements OnModuleInit {
       id: String(doc._id),
       tokenType: doc.tokenType,
       platform: doc.platform,
+      browserName: doc.browserName ?? null,
+      osName: doc.osName ?? null,
+      deviceName: doc.deviceName ?? null,
     };
   }
 
@@ -861,11 +1282,19 @@ export class EngagementService implements OnModuleInit {
     } else if (dto.deviceId?.trim()) {
       filter.deviceId = dto.deviceId.trim();
     }
-    const res = await this.pushTokenModel.updateMany(filter, { $set: { isActive: false } });
+    const res = await this.pushTokenModel.updateMany(filter, {
+      $set: {
+        isActive: false,
+        tokenStatus: 'LOGGED_OUT',
+        deactivatedAt: new Date(),
+        deactivationReason: 'USER_LOGOUT',
+      },
+    });
     return { unregistered: res.modifiedCount };
   }
 
   async sendTestNotification(user: RequestUserContext, dto: SendTestNotificationDto) {
+    await this.enforcePushEndpointRateLimit(user.userId, 'test', 15);
     const targetUserId =
       dto.userId?.trim() && user.role === UserRole.SUPER_ADMIN
         ? dto.userId.trim()
@@ -876,16 +1305,21 @@ export class EngagementService implements OnModuleInit {
     const body =
       dto.body?.trim() ||
       'Push and live real-time notifications are working cleanly on this device.';
-    const metadata = { screen: 'notifications', test: true };
+    const metadata = { screen: 'notifications', actionUrl: '/notifications', test: true };
 
     const notif = await this.notificationModel.create({
       userId: targetUserId,
       eventId,
       title,
       body,
+      actionUrl: '/notifications',
       channel: 'PUSH',
       metadata,
     });
+
+    if (this.redis?.client.status === 'ready') {
+      await this.redis.client.del(`notifications:unread:${targetUserId}`).catch(() => undefined);
+    }
 
     this.realtime.emitToUser(targetUserId, 'notification', notif);
     const pushResult = (await this.pushDispatcher?.sendToUser(targetUserId, {

@@ -1,6 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
   IsArray,
+  IsBoolean,
   IsEmail,
   IsEnum,
   IsIn,
@@ -9,6 +10,7 @@ import {
   IsString,
   Length,
   Matches,
+  MaxLength,
   MinLength,
 } from 'class-validator';
 import {
@@ -418,10 +420,35 @@ export class InternalProvisionManagedUserDto {
   @IsString()
   accountStatus?: string;
 
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MinLength(8)
+  @MaxLength(64)
+  password?: string;
+
   @ApiProperty()
   @IsString()
   @IsNotEmpty()
   createdBy!: string;
+}
+
+export class InternalSetManagedPasswordDto {
+  @ApiProperty({ example: 'Support@2026' })
+  @IsString()
+  @MinLength(8)
+  @MaxLength(64)
+  password!: string;
+
+  @ApiPropertyOptional({ default: true })
+  @IsOptional()
+  @IsBoolean()
+  revokeSessions?: boolean;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  actorId?: string;
 }
 
 export class InternalUpdateManagedUserSecurityDto {

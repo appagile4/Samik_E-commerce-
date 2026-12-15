@@ -63,6 +63,8 @@ export const envValidationSchema = Joi.object({
   GOOGLE_IOS_CLIENT_ID: Joi.string().allow('').default(''),
 
   FIREBASE_SERVICE_ACCOUNT_PATH: Joi.string().allow('').default(''),
+  FIREBASE_PROJECT_ID: Joi.string().allow('').default(''),
+  FIREBASE_WEB_VAPID_KEY: Joi.string().allow('').default(''),
   APNS_KEY_PATH: Joi.string().allow('').default(''),
   APNS_KEY_ID: Joi.string().allow('').default(''),
   APNS_TEAM_ID: Joi.string().allow('').default(''),
@@ -94,6 +96,12 @@ export const envValidationSchema = Joi.object({
   DEFAULT_COD_MAX_ITEM_AMOUNT: Joi.number().positive().default(5000),
   DEFAULT_PLATFORM_COMMISSION_PERCENT: Joi.number().min(0).max(100).default(10),
   ROUTING_OSRM_BASE_URL: Joi.string().allow('').default('http://router.project-osrm.org'),
+  GOOGLE_MAPS_SERVER_API_KEY: Joi.string().allow('').default(''),
+  DISPATCH_SEARCH_RADIUS_KM: Joi.number().positive().default(8),
+  DISPATCH_OFFER_TIMEOUT_SEC: Joi.number().positive().default(45),
+  PARTNER_HEARTBEAT_TIMEOUT_SEC: Joi.number().positive().default(180),
+  DELIVERY_BATCH_MAX_ORDERS: Joi.number().positive().default(4),
+  DELIVERY_BATCH_MAX_DETOUR_KM: Joi.number().positive().default(3.5),
 
   LOG_LEVEL: Joi.string().valid('fatal', 'error', 'warn', 'info', 'debug', 'trace').default('info'),
   SENTRY_DSN: Joi.string().allow('').default(''),

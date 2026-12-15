@@ -8,8 +8,14 @@ export class Notification {
   @Prop({ required: true, index: true })
   userId!: string;
 
+  @Prop({ type: String, default: null, index: true })
+  recipientRole!: string | null;
+
   @Prop({ required: true, index: true })
   eventId!: string;
+
+  @Prop({ type: String, default: null, index: true })
+  campaignId!: string | null;
 
   @Prop({ required: true })
   title!: string;
@@ -17,17 +23,55 @@ export class Notification {
   @Prop({ required: true })
   body!: string;
 
+  @Prop({ type: String, default: null })
+  description!: string | null;
+
+  @Prop({ default: 'GENERAL_ANNOUNCEMENT', index: true })
+  category!: string;
+
+  @Prop({ type: String, default: null })
+  customCategory!: string | null;
+
+  @Prop({ default: 'NORMAL', enum: ['LOW', 'NORMAL', 'HIGH', 'URGENT'], index: true })
+  priority!: string;
+
+  @Prop({ type: String, default: null })
+  imageUrl!: string | null;
+
+  @Prop({ type: String, default: null })
+  icon!: string | null;
+
+  @Prop({ type: String, default: null })
+  actionUrl!: string | null;
+
   @Prop({ default: 'IN_APP', enum: ['IN_APP', 'EMAIL', 'SMS', 'WEB_PUSH', 'PUSH'] })
   channel!: string;
 
   @Prop({ default: false, index: true })
   isRead!: boolean;
 
+  @Prop({ type: Date, default: null })
+  readAt!: Date | null;
+
+  @Prop({ default: false, index: true })
+  isArchived!: boolean;
+
+  @Prop({ type: Date, default: null })
+  archivedAt!: Date | null;
+
+  @Prop({ type: Date, default: null })
+  clickedAt!: Date | null;
+
+  @Prop({ type: Date, default: null })
+  expiresAt!: Date | null;
+
   @Prop({ type: Object, default: {} })
   metadata!: Record<string, unknown>;
 }
 export const NotificationSchema = SchemaFactory.createForClass(Notification);
 NotificationSchema.index({ eventId: 1, userId: 1 }, { unique: true });
+NotificationSchema.index({ userId: 1, isArchived: 1, isRead: 1, createdAt: -1 });
+NotificationSchema.index({ userId: 1, category: 1, createdAt: -1 });
 
 export type DevicePushTokenDocument = HydratedDocument<DevicePushToken>;
 
@@ -51,17 +95,50 @@ export class DevicePushToken {
   @Prop({ type: String, default: null })
   appVersion!: string | null;
 
+  @Prop({ type: String, default: null })
+  browserName!: string | null;
+
+  @Prop({ type: String, default: null })
+  osName!: string | null;
+
+  @Prop({ type: String, default: null })
+  deviceName!: string | null;
+
+  @Prop({ type: String, default: null })
+  userAgent!: string | null;
+
   @Prop({ type: Object, default: null })
   subscription!: Record<string, unknown> | null;
 
   @Prop({ default: true, index: true })
   isActive!: boolean;
 
+  @Prop({
+    default: 'ACTIVE',
+    enum: ['ACTIVE', 'INVALID', 'LOGGED_OUT', 'EXPIRED'],
+    index: true,
+  })
+  tokenStatus!: 'ACTIVE' | 'INVALID' | 'LOGGED_OUT' | 'EXPIRED';
+
+  @Prop({ type: Date, default: null })
+  deactivatedAt!: Date | null;
+
+  @Prop({ type: String, default: null })
+  deactivationReason!: string | null;
+
+  @Prop({ type: String, default: null })
+  lastDeliveryStatus!: string | null;
+
+  @Prop({ type: String, default: null })
+  lastError!: string | null;
+
   @Prop({ type: Date, default: () => new Date() })
   lastSeenAt!: Date;
 }
 export const DevicePushTokenSchema = SchemaFactory.createForClass(DevicePushToken);
 DevicePushTokenSchema.index({ userId: 1, isActive: 1 });
+DevicePushTokenSchema.index({ userId: 1, platform: 1, isActive: 1 });
+DevicePushTokenSchema.index({ userId: 1, deviceId: 1 });
 
 export type SupportTicketDocument = HydratedDocument<SupportTicket>;
 
@@ -302,14 +379,38 @@ export class NotificationTemplate {
   @Prop({ required: true, unique: true, index: true })
   eventKey!: string;
 
+  @Prop({ type: String, default: '' })
+  name!: string;
+
+  @Prop({ default: 'GENERAL_ANNOUNCEMENT', index: true })
+  category!: string;
+
+  @Prop({ type: [String], default: ['ALL'] })
+  roleScope!: string[];
+
   @Prop({ required: true })
   titleTemplate!: string;
 
   @Prop({ required: true })
   bodyTemplate!: string;
 
+  @Prop({ type: Object, default: {} })
+  channelTemplates!: {
+    inApp?: { title?: string; body?: string };
+    push?: { title?: string; body?: string };
+    webPush?: { title?: string; body?: string };
+    email?: { subject?: string; headline?: string; bodyHtml?: string };
+    sms?: { text?: string };
+  };
+
+  @Prop({ type: [String], default: [] })
+  placeholders!: string[];
+
   @Prop({ type: [String], default: ['IN_APP', 'EMAIL'] })
   channels!: string[];
+
+  @Prop({ default: 'ACTIVE', enum: ['ACTIVE', 'ARCHIVED'], index: true })
+  status!: string;
 
   @Prop({ default: true })
   isActive!: boolean;

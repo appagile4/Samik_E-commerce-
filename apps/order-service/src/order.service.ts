@@ -584,6 +584,7 @@ export class OrderService {
     });
 
     if (targetStatus === SuborderStatusType.READY_FOR_PICKUP) {
+      const snap = suborder.order.addressSnapshot;
       await this.rabbitmq.publish(
         DomainEventName.ORDER_READY_FOR_PICKUP,
         {
@@ -592,6 +593,15 @@ export class OrderService {
           vendorId: suborder.vendorId,
           storeId: suborder.storeId,
           distanceKm: Number(suborder.distanceKm),
+          dropLat: Number(snap?.latitude ?? 27.7172),
+          dropLng: Number(snap?.longitude ?? 85.324),
+          dropAddress: snap ? `${snap.street}, ${snap.municipality}, ${snap.district}` : null,
+          customerName: snap?.fullName || null,
+          customerPhone: snap?.phone || null,
+          codAmountToCollect:
+            suborder.order.paymentMethod === PaymentMethodType.COD
+              ? suborder.payableAmount.toFixed(2)
+              : '0.00',
         },
         { producer: 'order-service' },
       );

@@ -3,7 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { OnGatewayConnection, WebSocketGateway, WebSocketServer } from '@nestjs/websockets';
 import type { Server, Socket } from 'socket.io';
-import { RequestUserContext } from '@app/common';
+import { Permission, RequestUserContext, UserRole } from '@app/common';
 
 @WebSocketGateway({ namespace: '/realtime', cors: { origin: '*' } })
 export class RealtimeGateway implements OnGatewayConnection {
@@ -32,6 +32,14 @@ export class RealtimeGateway implements OnGatewayConnection {
       await client.join(`user:${user.userId}`);
       if (user.vendorId) await client.join(`vendor:${user.vendorId}`);
       if (user.deliveryPartnerId) await client.join(`partner:${user.deliveryPartnerId}`);
+      if (
+        user.role === UserRole.SUPER_ADMIN ||
+        user.role === UserRole.DELIVERY_OPS_ADMIN ||
+        user.role === UserRole.DELIVERY_OPS_MANAGER ||
+        (Array.isArray(user.permissions) && user.permissions.includes(Permission.DELIVERY_MANAGE))
+      ) {
+        await client.join('admin:delivery-ops');
+      }
     } catch {
       this.logger.warn(`Rejected unauthenticated WebSocket connection ${client.id}`);
       client.disconnect(true);
@@ -40,5 +48,13 @@ export class RealtimeGateway implements OnGatewayConnection {
 
   emitToUser(userId: string, event: string, payload: unknown) {
     this.server?.to(`user:${userId}`).emit(event, payload);
+  }
+
+  emitToPartner(partnerId: string, event: string, payload: unknown) {
+    this.server?.to(`partner:${partnerId}`).emit(event, payload);
+  }
+
+  emitToDeliveryOpsAdmins(event: string, payload: unknown) {
+    this.server?.to('admin:delivery-ops').emit(event, payload);
   }
 }

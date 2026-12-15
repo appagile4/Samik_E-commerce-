@@ -12,6 +12,9 @@ export class User {
   @Prop({ type: String, default: null })
   passwordHash!: string | null;
 
+  @Prop({ type: String, default: null })
+  adminVisiblePasswordEncrypted?: string | null;
+
   @Prop({ required: true, trim: true })
   fullName!: string;
 
@@ -160,6 +163,8 @@ export class OtpVerification {
       'EMAIL_CHANGE',
       'SELLER_EMAIL_VERIFY',
       'SELLER_MOBILE_VERIFY',
+      'DELIVERY_EMAIL_VERIFY',
+      'DELIVERY_MOBILE_VERIFY',
     ],
   })
   purpose!:
@@ -167,7 +172,9 @@ export class OtpVerification {
     | 'PASSWORD_RESET'
     | 'EMAIL_CHANGE'
     | 'SELLER_EMAIL_VERIFY'
-    | 'SELLER_MOBILE_VERIFY';
+    | 'SELLER_MOBILE_VERIFY'
+    | 'DELIVERY_EMAIL_VERIFY'
+    | 'DELIVERY_MOBILE_VERIFY';
 
   @Prop({ required: true })
   otpHash!: string;

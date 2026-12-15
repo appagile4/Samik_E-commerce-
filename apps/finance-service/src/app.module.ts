@@ -24,6 +24,7 @@ import {
   RazorpayPaymentAdapter,
 } from './payment-adapters.service';
 import { PolicyGovernanceService } from './policy-governance.service';
+import { SecurityDepositService } from './security-deposit.service';
 
 const FinanceHealthController = createServiceHealthController('finance-service');
 
@@ -51,6 +52,7 @@ const FinanceHealthController = createServiceHealthController('finance-service')
     LedgerSettlementService,
     CompensationAdsService,
     PolicyGovernanceService,
+    SecurityDepositService,
     FinanceEventsConsumer,
     { provide: APP_GUARD, useClass: JwtAuthGuard },
     { provide: APP_GUARD, useClass: RbacGuard },

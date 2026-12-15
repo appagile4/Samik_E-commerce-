@@ -520,6 +520,58 @@ export class UpsertCompensationRuleDto {
   @IsOptional()
   @IsNumber()
   @Min(0)
+  nightBonus?: number;
+
+  @ApiPropertyOptional({ default: 1 })
+  @IsOptional()
+  @IsNumber()
+  @Min(1)
+  nightMultiplier?: number;
+
+  @ApiPropertyOptional({ default: '21:00' })
+  @IsOptional()
+  @IsString()
+  nightStartTime?: string;
+
+  @ApiPropertyOptional({ default: '06:00' })
+  @IsOptional()
+  @IsString()
+  nightEndTime?: string;
+
+  @ApiPropertyOptional({ default: 0 })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  weekendBonus?: number;
+
+  @ApiPropertyOptional({ default: 0 })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  loadingAllowance?: number;
+
+  @ApiPropertyOptional({ default: 0 })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  priorityBonus?: number;
+
+  @ApiPropertyOptional({ default: 0 })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  codHandlingBonus?: number;
+
+  @ApiPropertyOptional({ default: 2 })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  baseDistanceKm?: number;
+
+  @ApiPropertyOptional({ default: 0 })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
   minGuaranteedAmount?: number;
 
   @ApiPropertyOptional()
@@ -573,6 +625,35 @@ export class CreateIncentiveCampaignDto {
   @IsOptional()
   @IsString()
   eligibleZone?: string;
+
+  @ApiPropertyOptional({ default: 0 })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  targetHours?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  maxBonusCap?: number;
+
+  @ApiPropertyOptional({ default: 0 })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  minQualityRating?: number;
+
+  @ApiPropertyOptional({ default: 5 })
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  maxFailuresAllowed?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  exclusionRulesNote?: string;
 
   @ApiProperty()
   @IsString()

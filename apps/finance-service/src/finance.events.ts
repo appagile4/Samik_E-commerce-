@@ -26,6 +26,7 @@ export class FinanceEventsConsumer implements OnModuleInit {
           DomainEventName.PAYMENT_SUCCESS,
           DomainEventName.ORDER_PAID,
           DomainEventName.DELIVERY_COMPLETED,
+          DomainEventName.DELIVERY_FAILED,
         ],
         async (event) => {
           await this.handleDomainEvent(event.eventId, event.eventName, event.payload);
@@ -127,6 +128,16 @@ export class FinanceEventsConsumer implements OnModuleInit {
               deliveryId,
               suborderId,
               distanceKm: Number.isFinite(distanceKm) && distanceKm >= 0 ? distanceKm : 1,
+              waitingMinutes: Number(payload.waitingMinutes || 0),
+              isPeakHour: Boolean(payload.isPeakHour),
+              isPriority: Boolean(payload.isPriority),
+              isCod: codCollectedAmount > 0,
+              packageWeightKg: payload.packageWeightKg ? Number(payload.packageWeightKg) : undefined,
+              taskKind: String(payload.taskKind || jobType || 'FORWARD'),
+              zone: payload.zone ? String(payload.zone) : undefined,
+              vehicleType: payload.vehicleType ? String(payload.vehicleType) : undefined,
+              partnerRating: payload.partnerRating ? Number(payload.partnerRating) : undefined,
+              completedAt: payload.completedAt ? new Date(String(payload.completedAt)) : new Date(),
             })
             .catch((e) =>
               this.logger.warn(
@@ -158,6 +169,16 @@ export class FinanceEventsConsumer implements OnModuleInit {
               update: {},
             });
           }
+        }
+      }
+
+      if (eventName === DomainEventName.DELIVERY_FAILED) {
+        const partnerId = String(payload.deliveryPartnerId || payload.partnerId || '');
+        const zone = payload.zone ? String(payload.zone) : undefined;
+        if (partnerId) {
+          await this.compensationAds
+            .recordPartnerFailureForIncentives(partnerId, zone)
+            .catch(() => undefined);
         }
       }
 

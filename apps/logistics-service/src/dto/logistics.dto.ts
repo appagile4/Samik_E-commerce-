@@ -1,5 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
+  IsArray,
   IsBoolean,
   IsEnum,
   IsLatitude,
@@ -12,7 +13,11 @@ import {
   Length,
   Min,
 } from 'class-validator';
-import { DeliveryPartnerStatus, NEPAL_DEFAULTS } from '@app/common';
+import {
+  ALL_DELIVERY_VEHICLE_CATEGORIES,
+  DeliveryPartnerStatus,
+  NEPAL_DEFAULTS,
+} from '@app/common';
 import { IsNepalPhone } from '@app/validation';
 
 export class SubmitPartnerOnboardingDto {
@@ -41,9 +46,9 @@ export class SubmitPartnerOnboardingDto {
   @IsString()
   municipality!: string;
 
-  @ApiProperty({ enum: ['BICYCLE', 'MOTORCYCLE', 'SCOOTER', 'VAN'] })
-  @IsEnum(['BICYCLE', 'MOTORCYCLE', 'SCOOTER', 'VAN'])
-  vehicleType!: 'BICYCLE' | 'MOTORCYCLE' | 'SCOOTER' | 'VAN';
+  @ApiProperty({ enum: ALL_DELIVERY_VEHICLE_CATEGORIES })
+  @IsEnum(ALL_DELIVERY_VEHICLE_CATEGORIES)
+  vehicleType!: string;
 
   @ApiPropertyOptional()
   @IsOptional()
@@ -79,6 +84,31 @@ export class ReviewPartnerDto {
   @IsOptional()
   @IsBoolean()
   trainingCompleted?: boolean;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  assignedZoneId?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  assignedZoneName?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  vehicleType?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  internalRemarks?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsArray()
+  documentDecisions?: Array<{ docType: string; verified: boolean; note?: string }>;
 }
 
 export class UpdatePartnerLocationDto {
@@ -89,6 +119,21 @@ export class UpdatePartnerLocationDto {
   @ApiProperty({ example: 85.3189 })
   @IsLongitude()
   lng!: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsNumber()
+  heading?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsNumber()
+  speedKmh?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsNumber()
+  batteryPct?: number;
 }
 
 export class RequestDispatchDto {
@@ -133,6 +178,57 @@ export class RequestDispatchDto {
   @IsOptional()
   @IsString()
   codAmountToCollect?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  pickupAddress?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  dropAddress?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  customerName?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  customerPhone?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  sellerName?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  sellerPhone?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  zoneId?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  packageWeightKg?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  isHeavyOrBulk?: boolean;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  isPriority?: boolean;
 }
 
 export class CompleteDeliveryOtpDto {
@@ -165,6 +261,16 @@ export class CompleteDeliveryOtpDto {
   @IsOptional()
   @IsLongitude()
   gpsLng?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  codCollectedAmount?: string;
+
+  @ApiPropertyOptional({ enum: ['CASH', 'UPI', 'NONE'] })
+  @IsOptional()
+  @IsString()
+  codCollectionMethod?: string;
 }
 
 export class SavePartnerApplicationStepDto {
@@ -295,4 +401,220 @@ export class CreateReversePickupDto {
   @IsNumber()
   @Min(0)
   distanceKm?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsNumber()
+  dropLat?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsNumber()
+  dropLng?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  pickupAddress?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  dropAddress?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  customerName?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  customerPhone?: string;
+}
+
+export class PartnerDutyToggleDto {
+  @ApiProperty({ enum: ['GO_ONLINE', 'GO_OFFLINE', 'START_BREAK', 'END_BREAK'] })
+  @IsEnum(['GO_ONLINE', 'GO_OFFLINE', 'START_BREAK', 'END_BREAK'])
+  action!: 'GO_ONLINE' | 'GO_OFFLINE' | 'START_BREAK' | 'END_BREAK';
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsLatitude()
+  lat?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsLongitude()
+  lng?: number;
+}
+
+export class SignedPartnerDocUploadDto {
+  @ApiProperty({ example: 'DRIVING_LICENSE' })
+  @IsString()
+  @IsNotEmpty()
+  docType!: string;
+
+  @ApiPropertyOptional({ example: 'image/jpeg' })
+  @IsOptional()
+  @IsString()
+  mimeType?: string;
+
+  @ApiPropertyOptional({ example: 512000 })
+  @IsOptional()
+  @IsNumber()
+  sizeBytes?: number;
+}
+
+export class UpsertDeliveryZoneDto {
+  @ApiProperty({ example: 'Kathmandu Ring Road Core' })
+  @IsString()
+  @IsNotEmpty()
+  name!: string;
+
+  @ApiProperty({ example: 'KTM-CORE' })
+  @IsString()
+  @IsNotEmpty()
+  code!: string;
+
+  @ApiProperty({ example: 'Kathmandu' })
+  @IsString()
+  @IsNotEmpty()
+  city!: string;
+
+  @ApiProperty({ example: 'Bagmati' })
+  @IsString()
+  @IsNotEmpty()
+  province!: string;
+
+  @ApiProperty()
+  @IsLatitude()
+  centerLat!: number;
+
+  @ApiProperty()
+  @IsLongitude()
+  centerLng!: number;
+
+  @ApiPropertyOptional({ default: 10 })
+  @IsOptional()
+  @IsNumber()
+  @Min(0.5)
+  radiusKm?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsArray()
+  polygonCoords?: Array<{ lat: number; lng: number }>;
+
+  @ApiPropertyOptional({ default: true })
+  @IsOptional()
+  @IsBoolean()
+  isActive?: boolean;
+
+  @ApiPropertyOptional({ default: 1.0 })
+  @IsOptional()
+  @IsNumber()
+  @Min(0.5)
+  surgeMultiplier?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsArray()
+  allowedVehicleTypes?: string[];
+}
+
+export class AdminManualAssignDto {
+  @ApiProperty()
+  @IsString()
+  @IsNotEmpty()
+  partnerId!: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  reason?: string;
+}
+
+export class AdminCreateBatchDto {
+  @ApiProperty()
+  @IsArray()
+  deliveryIds!: string[];
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  partnerId?: string;
+}
+
+export class CreateReplacementDeliveryDto {
+  @ApiProperty()
+  @IsString()
+  @IsNotEmpty()
+  replacementRequestId!: string;
+
+  @ApiProperty()
+  @IsString()
+  @IsNotEmpty()
+  orderId!: string;
+
+  @ApiProperty()
+  @IsString()
+  @IsNotEmpty()
+  suborderId!: string;
+
+  @ApiProperty()
+  @IsString()
+  @IsNotEmpty()
+  vendorId!: string;
+
+  @ApiProperty()
+  @IsString()
+  @IsNotEmpty()
+  storeId!: string;
+
+  @ApiProperty()
+  @IsLatitude()
+  pickupLat!: number;
+
+  @ApiProperty()
+  @IsLongitude()
+  pickupLng!: number;
+
+  @ApiProperty()
+  @IsLatitude()
+  dropLat!: number;
+
+  @ApiProperty()
+  @IsLongitude()
+  dropLng!: number;
+
+  @ApiPropertyOptional({ default: 3 })
+  @IsOptional()
+  @IsNumber()
+  distanceKm?: number;
+
+  @ApiPropertyOptional({ default: true })
+  @IsOptional()
+  @IsBoolean()
+  collectOldItemFirst?: boolean;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  pickupAddress?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  dropAddress?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  customerName?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  customerPhone?: string;
 }

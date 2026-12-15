@@ -4,9 +4,11 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import {
   CompensationModelType,
+  DeliveryCompensationRule,
   LedgerDirection,
   PayoutCycleType,
   Prisma,
@@ -14,10 +16,11 @@ import {
 } from '@prisma/client';
 import { createHash, randomUUID } from 'crypto';
 import Decimal from 'decimal.js';
-import { RequestUserContext } from '@app/common';
+import { getKathmanduTimeParts, RequestUserContext } from '@app/common';
 import { DomainEventName } from '@app/event-contracts';
 import { PrismaService } from '@app/postgresql';
 import { RabbitmqService } from '@app/rabbitmq';
+import { DeliveryFareEngine } from './delivery-fare.engine';
 import {
   CreateAdCampaignDto,
   CreateIncentiveCampaignDto,
@@ -30,6 +33,8 @@ export class CompensationAdsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly rabbitmq: RabbitmqService,
+    @Optional()
+    private readonly fareEngine: DeliveryFareEngine = new DeliveryFareEngine(),
   ) {}
 
   // ==========================================================================
@@ -37,6 +42,8 @@ export class CompensationAdsService {
   // ==========================================================================
 
   async upsertCompensationRule(admin: RequestUserContext, dto: UpsertCompensationRuleDto) {
+    const normalizedZone = dto.zone?.trim() || null;
+    const normalizedVehicle = dto.vehicleType?.trim().toUpperCase() || null;
     return this.prisma.runInTransaction(async (tx) => {
       const latest = await tx.deliveryCompensationRule.findFirst({
         where: { name: dto.name.trim() },
@@ -45,8 +52,8 @@ export class CompensationAdsService {
       await tx.deliveryCompensationRule.updateMany({
         where: {
           isActive: true,
-          zone: dto.zone ?? null,
-          vehicleType: dto.vehicleType ?? null,
+          zone: normalizedZone,
+          vehicleType: normalizedVehicle,
         },
         data: { isActive: false, effectiveTo: new Date() },
       });
@@ -65,11 +72,20 @@ export class CompensationAdsService {
           waitingPerMinRate: new Prisma.Decimal(dto.waitingPerMinRate ?? 0),
           peakHourAllowance: new Prisma.Decimal(dto.peakHourAllowance ?? 0),
           attendanceBonus: new Prisma.Decimal(dto.attendanceBonus ?? 0),
+          nightBonus: new Prisma.Decimal(dto.nightBonus ?? 0),
+          nightMultiplier: new Prisma.Decimal(dto.nightMultiplier ?? 1),
+          nightStartTime: dto.nightStartTime?.trim() || '21:00',
+          nightEndTime: dto.nightEndTime?.trim() || '06:00',
+          weekendBonus: new Prisma.Decimal(dto.weekendBonus ?? 0),
+          loadingAllowance: new Prisma.Decimal(dto.loadingAllowance ?? 0),
+          priorityBonus: new Prisma.Decimal(dto.priorityBonus ?? 0),
+          codHandlingBonus: new Prisma.Decimal(dto.codHandlingBonus ?? 0),
+          baseDistanceKm: new Prisma.Decimal(dto.baseDistanceKm ?? 2),
           minGuaranteedAmount: new Prisma.Decimal(dto.minGuaranteedAmount ?? 0),
           maxEarningCap:
             dto.maxEarningCap !== undefined ? new Prisma.Decimal(dto.maxEarningCap) : null,
-          zone: dto.zone ?? null,
-          vehicleType: dto.vehicleType ?? null,
+          zone: normalizedZone,
+          vehicleType: normalizedVehicle,
           payoutSchedule: (dto.payoutSchedule as PayoutCycleType) ?? PayoutCycleType.WEEKLY,
           createdBy: admin.userId,
         },
@@ -83,14 +99,58 @@ export class CompensationAdsService {
     });
   }
 
+  async listActiveCompensationRulesForPartner(zone?: string, vehicleType?: string) {
+    const activeRules = await this.prisma.deliveryCompensationRule.findMany({
+      where: { isActive: true },
+      orderBy: [{ createdAt: 'desc' }],
+    });
+    const best = this.selectBestCompensationRule(activeRules, zone, vehicleType);
+    return {
+      applicableRule: best,
+      allActiveRules: activeRules,
+    };
+  }
+
+  private selectBestCompensationRule(
+    rules: DeliveryCompensationRule[],
+    zone?: string | null,
+    vehicleType?: string | null,
+  ): DeliveryCompensationRule | null {
+    if (!rules.length) return null;
+    const z = zone?.trim().toLowerCase() || null;
+    const v = vehicleType?.trim().toUpperCase() || null;
+    const scored = rules
+      .filter((r) => {
+        const rz = r.zone?.trim().toLowerCase() || null;
+        const rv = r.vehicleType?.trim().toUpperCase() || null;
+        if (rz && z && rz !== z) return false;
+        if (rz && !z) return false;
+        if (rv && v && rv !== v) return false;
+        if (rv && !v) return false;
+        return true;
+      })
+      .map((r) => {
+        const zScore = r.zone ? 2 : 0;
+        const vScore = r.vehicleType ? 4 : 0;
+        return { rule: r, score: zScore + vScore };
+      })
+      .sort((a, b) => b.score - a.score);
+    return scored[0]?.rule ?? null;
+  }
+
   async createIncentiveCampaign(admin: RequestUserContext, dto: CreateIncentiveCampaignDto) {
     const campaign = await this.prisma.deliveryIncentiveCampaign.create({
       data: {
         name: dto.name.trim(),
         incentiveType: dto.incentiveType,
         targetDeliveries: dto.targetDeliveries,
+        targetHours: dto.targetHours ?? 0,
         bonusAmount: new Prisma.Decimal(dto.bonusAmount),
-        eligibleZone: dto.eligibleZone ?? null,
+        maxBonusCap: dto.maxBonusCap !== undefined ? new Prisma.Decimal(dto.maxBonusCap) : null,
+        minQualityRating: new Prisma.Decimal(dto.minQualityRating ?? 0),
+        maxFailuresAllowed: dto.maxFailuresAllowed ?? 5,
+        eligibleZone: dto.eligibleZone?.trim() || null,
+        exclusionRulesNote: dto.exclusionRulesNote?.trim() || null,
         startDate: new Date(dto.startDate),
         endDate: new Date(dto.endDate),
         isActive: true,
@@ -114,28 +174,57 @@ export class CompensationAdsService {
     distanceKm: number;
     waitingMinutes?: number;
     isPeakHour?: boolean;
+    isPriority?: boolean;
+    isCod?: boolean;
+    packageWeightKg?: number;
+    taskKind?: string;
     zone?: string;
     vehicleType?: string;
+    partnerRating?: number;
+    completedAt?: Date;
   }) {
     const existing = await this.prisma.deliveryEarning.findUnique({
       where: { deliveryId: params.deliveryId },
     });
     if (existing) return existing;
 
-    const rule =
-      (await this.prisma.deliveryCompensationRule.findFirst({
-        where: {
-          isActive: true,
-          OR: [{ zone: params.zone ?? null }, { zone: null }],
-        },
-        orderBy: [{ zone: 'desc' }, { createdAt: 'desc' }],
-      })) ?? null;
+    const ruleDelegate = this.prisma.deliveryCompensationRule as unknown as {
+      findMany?: (args: unknown) => Promise<DeliveryCompensationRule[]>;
+      findFirst?: (args: unknown) => Promise<DeliveryCompensationRule | null>;
+    };
+    const activeRules =
+      typeof ruleDelegate?.findMany === 'function'
+        ? await ruleDelegate.findMany({
+            where: { isActive: true },
+            orderBy: { createdAt: 'desc' },
+          })
+        : typeof ruleDelegate?.findFirst === 'function'
+          ? [await ruleDelegate.findFirst({ where: { isActive: true } })].filter(
+              (r): r is DeliveryCompensationRule => Boolean(r),
+            )
+          : [];
+    const rule = this.selectBestCompensationRule(activeRules, params.zone, params.vehicleType);
+
+    const ktm = getKathmanduTimeParts(params.completedAt ?? new Date());
+    const isWeekend = ktm.dayOfWeek === 6;
+    const isNightShift = rule
+      ? this.fareEngine.isWithinWindow(
+          ktm.hhmm,
+          rule.nightStartTime || '21:00',
+          rule.nightEndTime || '06:00',
+        )
+      : this.fareEngine.isWithinWindow(ktm.hhmm, '21:00', '06:00');
 
     let baseAmount = new Decimal(30);
     let distanceAmount = new Decimal(params.distanceKm).mul(5);
+    let waitingAmount = new Decimal(0);
+    let nightAllowance = new Decimal(0);
     let bonusAmount = new Decimal(0);
 
     if (rule) {
+      const baseDist = new Decimal(rule.baseDistanceKm?.toString() || '0');
+      const billableKm = Decimal.max(new Decimal(0), new Decimal(params.distanceKm).minus(baseDist));
+
       switch (rule.modelType) {
         case CompensationModelType.PER_DELIVERY:
           baseAmount = new Decimal(rule.perDeliveryAmount.toString());
@@ -143,17 +232,18 @@ export class CompensationAdsService {
           break;
         case CompensationModelType.DISTANCE_BASED:
           baseAmount = new Decimal(rule.baseAmount.toString());
-          distanceAmount = new Decimal(params.distanceKm).mul(rule.perKmRate.toString());
+          distanceAmount = billableKm.mul(rule.perKmRate.toString());
           break;
         case CompensationModelType.BASE_PLUS_DISTANCE:
           baseAmount = new Decimal(rule.baseAmount.toString()).plus(
             rule.perDeliveryAmount.toString(),
           );
-          distanceAmount = new Decimal(params.distanceKm).mul(rule.perKmRate.toString());
+          distanceAmount = billableKm.mul(rule.perKmRate.toString());
           break;
         case CompensationModelType.FIXED_DAILY:
         case CompensationModelType.FIXED_WEEKLY:
         case CompensationModelType.FIXED_MONTHLY:
+          // Fixed salary settled by payroll runner; per-delivery add-on allowed via perDeliveryAmount
           baseAmount = new Decimal(rule.perDeliveryAmount.toString());
           distanceAmount = new Decimal(0);
           break;
@@ -161,26 +251,56 @@ export class CompensationAdsService {
           baseAmount = new Decimal(rule.baseAmount.toString()).plus(
             rule.perDeliveryAmount.toString(),
           );
-          distanceAmount = new Decimal(params.distanceKm).mul(rule.perKmRate.toString());
+          distanceAmount = billableKm.mul(rule.perKmRate.toString());
           break;
       }
-      if (params.waitingMinutes && params.waitingMinutes > 0) {
-        bonusAmount = bonusAmount.plus(
-          new Decimal(params.waitingMinutes).mul(rule.waitingPerMinRate.toString()),
-        );
+
+      if (params.waitingMinutes && params.waitingMinutes > 0 && rule.waitingPerMinRate) {
+        waitingAmount = new Decimal(params.waitingMinutes).mul(rule.waitingPerMinRate.toString());
+        bonusAmount = bonusAmount.plus(waitingAmount);
       }
-      if (params.isPeakHour) {
+      if (params.isPeakHour && rule.peakHourAllowance) {
         bonusAmount = bonusAmount.plus(rule.peakHourAllowance.toString());
+      }
+      if (isWeekend && Number(rule.weekendBonus || 0) > 0) {
+        bonusAmount = bonusAmount.plus(rule.weekendBonus.toString());
+      }
+      if (params.isPriority && Number(rule.priorityBonus || 0) > 0) {
+        bonusAmount = bonusAmount.plus(rule.priorityBonus.toString());
+      }
+      if (params.isCod && Number(rule.codHandlingBonus || 0) > 0) {
+        bonusAmount = bonusAmount.plus(rule.codHandlingBonus.toString());
+      }
+      const isHeavyVehicle =
+        params.vehicleType === 'THREE_WHEELER' ||
+        params.vehicleType === 'FOUR_WHEELER' ||
+        params.vehicleType === 'VAN';
+      if (
+        (isHeavyVehicle || (params.packageWeightKg ?? 0) >= 15) &&
+        Number(rule.loadingAllowance || 0) > 0
+      ) {
+        bonusAmount = bonusAmount.plus(rule.loadingAllowance.toString());
+      }
+      if (isNightShift && (Number(rule.nightBonus || 0) > 0 || Number(rule.nightMultiplier || 1) > 1)) {
+        const mult = new Decimal(rule.nightMultiplier?.toString() || '1');
+        const multDelta = mult.gt(1) ? baseAmount.plus(distanceAmount).mul(mult.minus(1)) : new Decimal(0);
+        nightAllowance = multDelta.plus(rule.nightBonus?.toString() || '0');
       }
     }
 
-    let total = baseAmount.plus(distanceAmount).plus(bonusAmount);
+    let total = baseAmount
+      .plus(distanceAmount)
+      .plus(nightAllowance)
+      .plus(bonusAmount);
+
     if (rule && Number(rule.minGuaranteedAmount) > 0) {
       total = Decimal.max(total, new Decimal(rule.minGuaranteedAmount.toString()));
     }
     if (rule?.maxEarningCap) {
       total = Decimal.min(total, new Decimal(rule.maxEarningCap.toString()));
     }
+
+    const totalBonusForWallet = bonusAmount.plus(nightAllowance).plus(waitingAmount);
 
     const earning = await this.prisma.runInTransaction(async (tx) => {
       const wallet = await tx.deliveryWallet.upsert({
@@ -190,7 +310,7 @@ export class CompensationAdsService {
       });
       const nextAvail = new Decimal(wallet.availableBalance.toString()).plus(total);
       const nextTotal = new Decimal(wallet.totalEarnings.toString()).plus(total);
-      const nextBonus = new Decimal(wallet.bonusEarnings.toString()).plus(bonusAmount);
+      const nextBonus = new Decimal(wallet.bonusEarnings.toString()).plus(totalBonusForWallet);
 
       await tx.deliveryWallet.update({
         where: { id: wallet.id },
@@ -210,7 +330,7 @@ export class CompensationAdsService {
           entryType: 'DELIVERY_EARNING',
           referenceId: params.deliveryId,
           idempotencyKey: `comp-earning:${params.deliveryId}`,
-          reason: `Compensation (${rule?.modelType ?? 'DEFAULT'}) for delivery ${params.deliveryId}`,
+          reason: `Compensation (${rule?.modelType ?? 'DEFAULT'}${isNightShift ? ', Night' : ''}) for ${params.taskKind || 'DELIVERY'} ${params.deliveryId}`,
         },
       });
       return tx.deliveryEarning.create({
@@ -223,19 +343,29 @@ export class CompensationAdsService {
           baseAmount: new Prisma.Decimal(baseAmount.toFixed(2)),
           distanceAmount: new Prisma.Decimal(distanceAmount.toFixed(2)),
           bonusAmount: new Prisma.Decimal(bonusAmount.toFixed(2)),
+          nightAllowance: new Prisma.Decimal(nightAllowance.toFixed(2)),
+          waitingAmount: new Prisma.Decimal(waitingAmount.toFixed(2)),
           totalEarning: new Prisma.Decimal(total.toFixed(2)),
-          ruleSnapshotJson: (rule ?? { modelType: 'DEFAULT' }) as unknown as Prisma.InputJsonValue,
+          isNightShift,
+          vehicleType: params.vehicleType || null,
+          taskKind: params.taskKind || 'FORWARD',
+          ruleSnapshotJson: (rule ?? {
+            modelType: 'DEFAULT',
+            isNightShift,
+            isWeekend,
+          }) as unknown as Prisma.InputJsonValue,
         },
       });
     });
 
-    await this.advancePartnerIncentives(params.partnerId, params.zone);
+    await this.advancePartnerIncentives(params.partnerId, params.zone, params.partnerRating);
     await this.rabbitmq.publish(
       DomainEventName.DELIVERY_EARNING_CREATED,
       {
         partnerId: params.partnerId,
         deliveryId: params.deliveryId,
         totalEarning: total.toFixed(2),
+        isNightShift,
       },
       { producer: 'finance-service' },
     );
@@ -243,7 +373,30 @@ export class CompensationAdsService {
     return earning;
   }
 
-  private async advancePartnerIncentives(partnerId: string, zone?: string) {
+  async recordPartnerFailureForIncentives(partnerId: string, zone?: string) {
+    const now = new Date();
+    const activeCampaigns = await this.prisma.deliveryIncentiveCampaign.findMany({
+      where: {
+        isActive: true,
+        startDate: { lte: now },
+        endDate: { gte: now },
+        OR: [{ eligibleZone: zone ?? null }, { eligibleZone: null }],
+      },
+    });
+    for (const c of activeCampaigns) {
+      await this.prisma.deliveryIncentiveProgress.upsert({
+        where: { campaignId_partnerId: { campaignId: c.id, partnerId } },
+        create: { campaignId: c.id, partnerId, completedDeliveries: 0, failedDeliveries: 1 },
+        update: { failedDeliveries: { increment: 1 } },
+      });
+    }
+  }
+
+  private async advancePartnerIncentives(
+    partnerId: string,
+    zone?: string,
+    partnerRating?: number,
+  ) {
     const now = new Date();
     const activeCampaigns = await this.prisma.deliveryIncentiveCampaign.findMany({
       where: {
@@ -254,6 +407,8 @@ export class CompensationAdsService {
       },
     });
 
+    const achievedCampaigns: Array<{ campaignId: string; name: string; bonusAmount: string }> = [];
+
     for (const c of activeCampaigns) {
       await this.prisma.runInTransaction(async (tx) => {
         const prog = await tx.deliveryIncentiveProgress.upsert({
@@ -261,17 +416,30 @@ export class CompensationAdsService {
           create: { campaignId: c.id, partnerId, completedDeliveries: 1 },
           update: { completedDeliveries: { increment: 1 } },
         });
-        if (!prog.achieved && prog.completedDeliveries >= c.targetDeliveries) {
+        const exceedsFailures = prog.failedDeliveries > c.maxFailuresAllowed;
+        const failsRating =
+          typeof partnerRating === 'number' &&
+          Number(c.minQualityRating) > 0 &&
+          partnerRating < Number(c.minQualityRating);
+
+        if (!prog.achieved && !exceedsFailures && !failsRating && prog.completedDeliveries >= c.targetDeliveries) {
+          let bonus = new Decimal(c.bonusAmount.toString());
+          if (c.maxBonusCap && Number(c.maxBonusCap) > 0) {
+            bonus = Decimal.min(bonus, new Decimal(c.maxBonusCap.toString()));
+          }
           await tx.deliveryIncentiveProgress.update({
             where: { id: prog.id },
-            data: { achieved: true, bonusAwarded: c.bonusAmount, awardedAt: new Date() },
+            data: {
+              achieved: true,
+              bonusAwarded: new Prisma.Decimal(bonus.toFixed(2)),
+              awardedAt: new Date(),
+            },
           });
           const wallet = await tx.deliveryWallet.upsert({
             where: { partnerId },
             create: { partnerId },
             update: {},
           });
-          const bonus = new Decimal(c.bonusAmount.toString());
           const nextAvail = new Decimal(wallet.availableBalance.toString()).plus(bonus);
           await tx.deliveryWallet.update({
             where: { id: wallet.id },
@@ -290,7 +458,7 @@ export class CompensationAdsService {
             data: {
               walletId: wallet.id,
               direction: LedgerDirection.CREDIT,
-              amount: c.bonusAmount,
+              amount: new Prisma.Decimal(bonus.toFixed(2)),
               balanceAfter: new Prisma.Decimal(nextAvail.toFixed(2)),
               entryType: 'BONUS',
               referenceId: c.id,
@@ -298,22 +466,386 @@ export class CompensationAdsService {
               reason: `Achieved incentive milestone: ${c.name}`,
             },
           });
+          achievedCampaigns.push({
+            campaignId: c.id,
+            name: c.name,
+            bonusAmount: bonus.toFixed(2),
+          });
         }
       });
+    }
+
+    for (const ac of achievedCampaigns) {
+      await this.rabbitmq
+        .publish(
+          DomainEventName.DELIVERY_INCENTIVE_ACHIEVED,
+          { partnerId, campaignId: ac.campaignId, name: ac.name, bonusAmount: ac.bonusAmount },
+          { producer: 'finance-service' },
+        )
+        .catch(() => undefined);
     }
   }
 
   async getDeliveryPartnerProgress(partnerId: string) {
-    return this.prisma.deliveryIncentiveProgress.findMany({
-      where: { partnerId },
-      include: { campaign: true },
-      orderBy: { updatedAt: 'desc' },
+    const now = new Date();
+    const [progress, campaigns] = await Promise.all([
+      this.prisma.deliveryIncentiveProgress.findMany({
+        where: { partnerId },
+        include: { campaign: true },
+        orderBy: { updatedAt: 'desc' },
+      }),
+      this.prisma.deliveryIncentiveCampaign.findMany({
+        where: { isActive: true, endDate: { gte: now } },
+        orderBy: { startDate: 'desc' },
+      }),
+    ]);
+
+    const progressMap = new Map(progress.map((p) => [p.campaignId, p]));
+    const unified = campaigns.map((c) => {
+      const p = progressMap.get(c.id);
+      return {
+        campaign: c,
+        completedDeliveries: p?.completedDeliveries ?? 0,
+        failedDeliveries: p?.failedDeliveries ?? 0,
+        achieved: Boolean(p?.achieved),
+        bonusAwarded: p?.bonusAwarded?.toString() ?? '0.00',
+        awardedAt: p?.awardedAt ?? null,
+      };
     });
+    return {
+      progress,
+      campaigns: unified,
+    };
+  }
+
+  async getPartnerEarningsSummary(partnerId: string) {
+    const now = new Date();
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const startOfWeek = new Date(startOfToday);
+    startOfWeek.setDate(startOfWeek.getDate() - startOfWeek.getDay());
+    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+
+    const [wallet, todayAgg, weekAgg, monthAgg, lifetimeCount, upcomingCycle, codPendingAgg] =
+      await Promise.all([
+        this.prisma.deliveryWallet.upsert({
+          where: { partnerId },
+          create: { partnerId },
+          update: {},
+        }),
+        this.prisma.deliveryEarning.aggregate({
+          where: { partnerId, createdAt: { gte: startOfToday } },
+          _sum: { totalEarning: true, bonusAmount: true, nightAllowance: true },
+          _count: true,
+        }),
+        this.prisma.deliveryEarning.aggregate({
+          where: { partnerId, createdAt: { gte: startOfWeek } },
+          _sum: { totalEarning: true },
+          _count: true,
+        }),
+        this.prisma.deliveryEarning.aggregate({
+          where: { partnerId, createdAt: { gte: startOfMonth } },
+          _sum: { totalEarning: true },
+          _count: true,
+        }),
+        this.prisma.deliveryEarning.count({ where: { partnerId } }),
+        this.prisma.payoutCycle.findFirst({
+          where: { status: { in: ['OPEN', 'PROCESSING'] }, scheduledDate: { gte: startOfToday } },
+          orderBy: { scheduledDate: 'asc' },
+        }),
+        this.prisma.codReconciliation.aggregate({
+          where: { partnerId, status: { in: ['PENDING', 'COLLECTED', 'DISPUTED'] } },
+          _sum: { collectedAmount: true, expectedAmount: true },
+          _count: true,
+        }),
+      ]);
+
+    return {
+      currency: wallet.currency,
+      todayEarnings: Number(todayAgg._sum.totalEarning || 0).toFixed(2),
+      todayDeliveries: todayAgg._count,
+      weekEarnings: Number(weekAgg._sum.totalEarning || 0).toFixed(2),
+      weekDeliveries: weekAgg._count,
+      monthEarnings: Number(monthAgg._sum.totalEarning || 0).toFixed(2),
+      monthDeliveries: monthAgg._count,
+      totalEarnings: wallet.totalEarnings.toString(),
+      availableBalance: wallet.availableBalance.toString(),
+      pendingEarnings: wallet.pendingEarnings.toString(),
+      paidBalance: wallet.paidBalance.toString(),
+      bonusEarnings: wallet.bonusEarnings.toString(),
+      completedDeliveries: lifetimeCount,
+      codOutstanding: Number(codPendingAgg._sum.collectedAmount || 0).toFixed(2),
+      codPendingCount: codPendingAgg._count,
+      upcomingPayoutDate: upcomingCycle?.scheduledDate ?? null,
+    };
+  }
+
+  async listPartnerEarningsHistory(
+    partnerId: string,
+    page = 1,
+    limit = 20,
+    period?: 'TODAY' | 'WEEK' | 'MONTH' | 'ALL',
+  ) {
+    const safePage = Math.max(1, page);
+    const safeLimit = Math.min(100, Math.max(1, limit));
+    const where: Prisma.DeliveryEarningWhereInput = { partnerId };
+    const now = new Date();
+    if (period === 'TODAY') {
+      where.createdAt = { gte: new Date(now.getFullYear(), now.getMonth(), now.getDate()) };
+    } else if (period === 'WEEK') {
+      const startOfWeek = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      startOfWeek.setDate(startOfWeek.getDate() - startOfWeek.getDay());
+      where.createdAt = { gte: startOfWeek };
+    } else if (period === 'MONTH') {
+      where.createdAt = { gte: new Date(now.getFullYear(), now.getMonth(), 1) };
+    }
+    const [items, total] = await Promise.all([
+      this.prisma.deliveryEarning.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip: (safePage - 1) * safeLimit,
+        take: safeLimit,
+      }),
+      this.prisma.deliveryEarning.count({ where }),
+    ]);
+    return {
+      items,
+      meta: {
+        page: safePage,
+        limit: safeLimit,
+        total,
+        totalPages: Math.max(1, Math.ceil(total / safeLimit)),
+      },
+    };
+  }
+
+  async listPartnerWalletTransactions(
+    partnerId: string,
+    page = 1,
+    limit = 25,
+    entryType?: string,
+  ) {
+    const safePage = Math.max(1, page);
+    const safeLimit = Math.min(100, Math.max(1, limit));
+    const wallet = await this.prisma.deliveryWallet.upsert({
+      where: { partnerId },
+      create: { partnerId },
+      update: {},
+    });
+    const where: Prisma.DeliveryLedgerEntryWhereInput = { walletId: wallet.id };
+    if (entryType && entryType !== 'ALL') {
+      where.entryType = entryType;
+    }
+    const [items, total] = await Promise.all([
+      this.prisma.deliveryLedgerEntry.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip: (safePage - 1) * safeLimit,
+        take: safeLimit,
+      }),
+      this.prisma.deliveryLedgerEntry.count({ where }),
+    ]);
+    return {
+      wallet,
+      items,
+      meta: {
+        page: safePage,
+        limit: safeLimit,
+        total,
+        totalPages: Math.max(1, Math.ceil(total / safeLimit)),
+      },
+    };
+  }
+
+  async listPartnerPayouts(partnerId: string, page = 1, limit = 20) {
+    const safePage = Math.max(1, page);
+    const safeLimit = Math.min(100, Math.max(1, limit));
+    const [payouts, totalPayouts, withdrawals] = await Promise.all([
+      this.prisma.deliveryPayout.findMany({
+        where: { partnerId },
+        include: { payoutCycle: true, withdrawal: true },
+        orderBy: { createdAt: 'desc' },
+        skip: (safePage - 1) * safeLimit,
+        take: safeLimit,
+      }),
+      this.prisma.deliveryPayout.count({ where: { partnerId } }),
+      this.prisma.deliveryWithdrawal.findMany({
+        where: { partnerId },
+        orderBy: { createdAt: 'desc' },
+        take: 25,
+      }),
+    ]);
+    return {
+      items: payouts,
+      withdrawals,
+      meta: {
+        page: safePage,
+        limit: safeLimit,
+        total: totalPayouts,
+        totalPages: Math.max(1, Math.ceil(totalPayouts / safeLimit)),
+      },
+    };
+  }
+
+  async listPartnerCodSummary(partnerId: string, page = 1, limit = 20, status?: string) {
+    const safePage = Math.max(1, page);
+    const safeLimit = Math.min(100, Math.max(1, limit));
+    const where: Prisma.CodReconciliationWhereInput = { partnerId };
+    if (status && status !== 'ALL') where.status = status;
+
+    const [items, total, pendingAgg, settledAgg] = await Promise.all([
+      this.prisma.codReconciliation.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip: (safePage - 1) * safeLimit,
+        take: safeLimit,
+      }),
+      this.prisma.codReconciliation.count({ where }),
+      this.prisma.codReconciliation.aggregate({
+        where: { partnerId, status: { in: ['PENDING', 'COLLECTED', 'DISPUTED'] } },
+        _sum: { collectedAmount: true, expectedAmount: true },
+        _count: true,
+      }),
+      this.prisma.codReconciliation.aggregate({
+        where: { partnerId, status: 'SETTLED' },
+        _sum: { settledAmount: true },
+        _count: true,
+      }),
+    ]);
+
+    return {
+      summary: {
+        pendingCashInHand: Number(pendingAgg._sum.collectedAmount || 0).toFixed(2),
+        pendingCount: pendingAgg._count,
+        settledTotal: Number(settledAgg._sum.settledAmount || 0).toFixed(2),
+        settledCount: settledAgg._count,
+      },
+      items,
+      meta: {
+        page: safePage,
+        limit: safeLimit,
+        total,
+        totalPages: Math.max(1, Math.ceil(total / safeLimit)),
+      },
+    };
+  }
+
+  async runDeliverySalaryPayroll(
+    admin: RequestUserContext,
+    body: {
+      cycleType: 'DAILY' | 'WEEKLY' | 'MONTHLY';
+      periodStart: string;
+      periodEnd: string;
+      partnerTargets: Array<{ partnerId: string; vehicleType?: string; zone?: string }>;
+    },
+  ) {
+    const start = new Date(body.periodStart);
+    const end = new Date(body.periodEnd);
+    const cycle = await this.prisma.payoutCycle.upsert({
+      where: {
+        cycleType_periodStart_periodEnd: {
+          cycleType: body.cycleType as PayoutCycleType,
+          periodStart: start,
+          periodEnd: end,
+        },
+      },
+      create: {
+        cycleType: body.cycleType as PayoutCycleType,
+        periodStart: start,
+        periodEnd: end,
+        scheduledDate: end,
+        status: 'PROCESSING',
+      },
+      update: { status: 'PROCESSING' },
+    });
+
+    const rules = await this.prisma.deliveryCompensationRule.findMany({ where: { isActive: true } });
+    const payoutsCreated = [];
+
+    for (const target of body.partnerTargets) {
+      const rule = this.selectBestCompensationRule(rules, target.zone, target.vehicleType);
+      if (!rule) continue;
+      const salaryNum =
+        body.cycleType === 'DAILY'
+          ? Number(rule.fixedDailyPay)
+          : body.cycleType === 'WEEKLY'
+            ? Number(rule.fixedWeeklyPay)
+            : Number(rule.fixedMonthlyPay);
+      const attendanceBonus = Number(rule.attendanceBonus || 0);
+      const totalSalary = new Decimal(salaryNum).plus(attendanceBonus);
+      if (totalSalary.lte(0)) continue;
+
+      const idempKey = `salary:${cycle.id}:${target.partnerId}`;
+      const existingLedger = await this.prisma.deliveryLedgerEntry.findUnique({
+        where: { idempotencyKey: idempKey },
+      });
+      if (existingLedger) continue;
+
+      const payout = await this.prisma.runInTransaction(async (tx) => {
+        const wallet = await tx.deliveryWallet.upsert({
+          where: { partnerId: target.partnerId },
+          create: { partnerId: target.partnerId },
+          update: {},
+        });
+        const nextAvail = new Decimal(wallet.availableBalance.toString()).plus(totalSalary);
+        const nextTotal = new Decimal(wallet.totalEarnings.toString()).plus(totalSalary);
+        await tx.deliveryWallet.update({
+          where: { id: wallet.id },
+          data: {
+            availableBalance: new Prisma.Decimal(nextAvail.toFixed(2)),
+            totalEarnings: new Prisma.Decimal(nextTotal.toFixed(2)),
+            version: { increment: 1 },
+          },
+        });
+        await tx.deliveryLedgerEntry.create({
+          data: {
+            walletId: wallet.id,
+            direction: LedgerDirection.CREDIT,
+            amount: new Prisma.Decimal(totalSalary.toFixed(2)),
+            balanceAfter: new Prisma.Decimal(nextAvail.toFixed(2)),
+            entryType: 'BONUS',
+            referenceId: cycle.id,
+            idempotencyKey: idempKey,
+            reason: `${body.cycleType} fixed/hybrid salary payroll (${rule.name})`,
+          },
+        });
+        return tx.deliveryPayout.create({
+          data: {
+            payoutCycleId: cycle.id,
+            partnerId: target.partnerId,
+            payoutRef: `SAL-${randomUUID().slice(0, 8).toUpperCase()}`,
+            payoutType: 'SALARY',
+            amount: new Prisma.Decimal(totalSalary.toFixed(2)),
+            salaryAmount: new Prisma.Decimal(salaryNum.toFixed(2)),
+            incentiveAmount: new Prisma.Decimal(attendanceBonus.toFixed(2)),
+            netPaid: new Prisma.Decimal(totalSalary.toFixed(2)),
+            status: 'PAID',
+            paidAt: new Date(),
+            notes: `Payroll run by ${admin.userId}`,
+          },
+        });
+      });
+
+      payoutsCreated.push(payout);
+      await this.rabbitmq
+        .publish(
+          DomainEventName.DELIVERY_PAYOUT_COMPLETED,
+          { partnerId: target.partnerId, payoutRef: payout.payoutRef, amount: payout.netPaid.toString() },
+          { producer: 'finance-service' },
+        )
+        .catch(() => undefined);
+    }
+
+    await this.prisma.payoutCycle.update({
+      where: { id: cycle.id },
+      data: { status: 'COMPLETED' },
+    });
+
+    return { cycle, payoutsCreatedCount: payoutsCreated.length, payoutsCreated };
   }
 
   async requestDeliveryWithdrawal(partnerId: string, amount: number, idempotencyKey?: string) {
     const key = idempotencyKey || randomUUID();
-    return this.prisma.runInTransaction(async (tx) => {
+    const created = await this.prisma.runInTransaction(async (tx) => {
       const existing = await tx.deliveryWithdrawal.findUnique({ where: { idempotencyKey: key } });
       if (existing) return existing;
 
@@ -354,14 +886,26 @@ export class CompensationAdsService {
         },
       });
     });
+
+    await this.rabbitmq
+      .publish(
+        DomainEventName.DELIVERY_WITHDRAWAL_REQUESTED,
+        { partnerId, withdrawalId: created.id, amount: created.amount.toString() },
+        { producer: 'finance-service' },
+      )
+      .catch(() => undefined);
+    return created;
   }
 
   async approveDeliveryWithdrawalPayout(admin: RequestUserContext, withdrawalId: string) {
-    return this.prisma.runInTransaction(async (tx) => {
+    const payout = await this.prisma.runInTransaction(async (tx) => {
       const w = await tx.deliveryWithdrawal.findUnique({ where: { id: withdrawalId } });
       if (!w) throw new NotFoundException('Delivery withdrawal not found');
       if (w.status === WithdrawalStatusType.PAID) {
         throw new ConflictException('Withdrawal already paid');
+      }
+      if (w.status === WithdrawalStatusType.REJECTED) {
+        throw new ConflictException('Withdrawal was already rejected');
       }
       const wallet = await tx.deliveryWallet.findUniqueOrThrow({ where: { id: w.walletId } });
       const amt = new Decimal(w.amount.toString());
@@ -383,6 +927,7 @@ export class CompensationAdsService {
           withdrawalId: w.id,
           partnerId: w.partnerId,
           payoutRef: `DP-PAY-${randomUUID().slice(0, 8).toUpperCase()}`,
+          payoutType: 'EARNINGS',
           amount: w.amount,
           netPaid: w.amount,
           status: 'PAID',
@@ -390,6 +935,124 @@ export class CompensationAdsService {
         },
       });
     });
+
+    await this.rabbitmq
+      .publish(
+        DomainEventName.DELIVERY_PAYOUT_COMPLETED,
+        { partnerId: payout.partnerId, payoutRef: payout.payoutRef, amount: payout.netPaid.toString() },
+        { producer: 'finance-service' },
+      )
+      .catch(() => undefined);
+    return payout;
+  }
+
+  async rejectDeliveryWithdrawalPayout(
+    admin: RequestUserContext,
+    withdrawalId: string,
+    reason: string,
+  ) {
+    const updated = await this.prisma.runInTransaction(async (tx) => {
+      const w = await tx.deliveryWithdrawal.findUnique({ where: { id: withdrawalId } });
+      if (!w) throw new NotFoundException('Delivery withdrawal not found');
+      if (w.status === WithdrawalStatusType.PAID || w.status === WithdrawalStatusType.REJECTED) {
+        throw new ConflictException(`Withdrawal already closed with status ${w.status}`);
+      }
+      const wallet = await tx.deliveryWallet.findUniqueOrThrow({ where: { id: w.walletId } });
+      const amt = new Decimal(w.amount.toString());
+      const nextAvail = new Decimal(wallet.availableBalance.toString()).plus(amt);
+      await tx.deliveryWallet.update({
+        where: { id: wallet.id },
+        data: {
+          availableBalance: new Prisma.Decimal(nextAvail.toFixed(2)),
+          version: { increment: 1 },
+        },
+      });
+      await tx.deliveryLedgerEntry.create({
+        data: {
+          walletId: wallet.id,
+          direction: LedgerDirection.CREDIT,
+          amount: w.amount,
+          balanceAfter: new Prisma.Decimal(nextAvail.toFixed(2)),
+          entryType: 'ADJUSTMENT',
+          referenceId: w.id,
+          idempotencyKey: `dp-wd-rej:${w.id}`,
+          reason: `Withdrawal rejected and balance refunded: ${reason.trim()}`,
+        },
+      });
+      return tx.deliveryWithdrawal.update({
+        where: { id: w.id },
+        data: {
+          status: WithdrawalStatusType.REJECTED,
+          reviewedBy: admin.userId,
+          rejectionReason: reason.trim(),
+        },
+      });
+    });
+
+    await this.rabbitmq
+      .publish(
+        DomainEventName.DELIVERY_WITHDRAWAL_REJECTED,
+        {
+          partnerId: updated.partnerId,
+          withdrawalId: updated.id,
+          amount: updated.amount.toString(),
+          reason: reason.trim(),
+        },
+        { producer: 'finance-service' },
+      )
+      .catch(() => undefined);
+    return updated;
+  }
+
+  async listAdminDeliveryWithdrawals(status?: string, page = 1, limit = 30) {
+    const safePage = Math.max(1, page);
+    const safeLimit = Math.min(100, Math.max(1, limit));
+    const where: Prisma.DeliveryWithdrawalWhereInput =
+      status && status !== 'ALL' ? { status: status as WithdrawalStatusType } : {};
+    const [items, total] = await Promise.all([
+      this.prisma.deliveryWithdrawal.findMany({
+        where,
+        include: { payout: true },
+        orderBy: { createdAt: 'desc' },
+        skip: (safePage - 1) * safeLimit,
+        take: safeLimit,
+      }),
+      this.prisma.deliveryWithdrawal.count({ where }),
+    ]);
+    return {
+      items,
+      meta: {
+        page: safePage,
+        limit: safeLimit,
+        total,
+        totalPages: Math.max(1, Math.ceil(total / safeLimit)),
+      },
+    };
+  }
+
+  async listAdminCodReconciliations(status?: string, page = 1, limit = 30) {
+    const safePage = Math.max(1, page);
+    const safeLimit = Math.min(100, Math.max(1, limit));
+    const where: Prisma.CodReconciliationWhereInput =
+      status && status !== 'ALL' ? { status } : {};
+    const [items, total] = await Promise.all([
+      this.prisma.codReconciliation.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip: (safePage - 1) * safeLimit,
+        take: safeLimit,
+      }),
+      this.prisma.codReconciliation.count({ where }),
+    ]);
+    return {
+      items,
+      meta: {
+        page: safePage,
+        limit: safeLimit,
+        total,
+        totalPages: Math.max(1, Math.ceil(total / safeLimit)),
+      },
+    };
   }
 
   // ==========================================================================

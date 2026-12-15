@@ -142,15 +142,90 @@ export class RabbitmqService implements OnModuleInit, OnModuleDestroy {
         const retryCount = Number(msg.properties.headers?.['x-retry-count'] ?? 0);
         if (retryCount < 3) {
           this.channel.ack(msg);
-          this.channel.sendToQueue(queueName, msg.content, {
-            persistent: true,
-            headers: { ...msg.properties.headers, 'x-retry-count': retryCount + 1 },
-          });
+          const backoffMs = Math.min(30_000, 1000 * Math.pow(3, retryCount));
+          const ch = this.channel;
+          const payload = msg.content;
+          const headers = { ...msg.properties.headers, 'x-retry-count': retryCount + 1 };
+          const timer = setTimeout(() => {
+            try {
+              ch.sendToQueue(queueName, payload, { persistent: true, headers });
+            } catch {
+              // ignore if channel closed during shutdown
+            }
+          }, backoffMs);
+          timer.unref?.();
         } else {
           this.channel.nack(msg, false, false); // routes to DLQ
         }
       }
     });
+  }
+
+  /**
+   * Durable work-queue helper (used for large notification broadcast batching).
+   */
+  async assertWorkQueue(queueName: string): Promise<boolean> {
+    if (!this.channel) return false;
+    const dlqName = `${queueName}.dlq`;
+    await this.channel.assertQueue(dlqName, { durable: true });
+    await this.channel.bindQueue(dlqName, `${this.exchange}.dlx`, queueName);
+    await this.channel.assertQueue(queueName, {
+      durable: true,
+      arguments: {
+        'x-dead-letter-exchange': `${this.exchange}.dlx`,
+        'x-dead-letter-routing-key': queueName,
+      },
+    });
+    return true;
+  }
+
+  async enqueueWork<T>(queueName: string, data: T): Promise<boolean> {
+    if (!this.channel) return false;
+    await this.assertWorkQueue(queueName);
+    return this.channel.sendToQueue(queueName, Buffer.from(JSON.stringify(data)), {
+      persistent: true,
+      contentType: 'application/json',
+    });
+  }
+
+  async consumeWork<T>(
+    queueName: string,
+    handler: (data: T) => Promise<void>,
+    options?: { maxRetries?: number; prefetch?: number },
+  ): Promise<boolean> {
+    if (!this.channel) return false;
+    await this.assertWorkQueue(queueName);
+    const maxRetries = options?.maxRetries ?? 4;
+    await this.channel.prefetch(options?.prefetch ?? 5);
+    await this.channel.consume(queueName, async (msg) => {
+      if (!msg || !this.channel) return;
+      try {
+        const parsed = JSON.parse(msg.content.toString('utf8')) as T;
+        await handler(parsed);
+        this.channel.ack(msg);
+      } catch (err) {
+        this.logger.error(`Work queue error on ${queueName}: ${(err as Error).message}`);
+        const retryCount = Number(msg.properties.headers?.['x-retry-count'] ?? 0);
+        if (retryCount < maxRetries) {
+          this.channel.ack(msg);
+          const backoffMs = Math.min(60_000, 1500 * Math.pow(2, retryCount));
+          const ch = this.channel;
+          const payload = msg.content;
+          const headers = { ...msg.properties.headers, 'x-retry-count': retryCount + 1 };
+          const timer = setTimeout(() => {
+            try {
+              ch.sendToQueue(queueName, payload, { persistent: true, headers });
+            } catch {
+              // shutdown safe
+            }
+          }, backoffMs);
+          timer.unref?.();
+        } else {
+          this.channel.nack(msg, false, false); // routes to DLQ
+        }
+      }
+    });
+    return true;
   }
 }
 

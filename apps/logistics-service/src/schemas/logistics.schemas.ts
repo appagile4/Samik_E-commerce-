@@ -1,6 +1,11 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { HydratedDocument } from 'mongoose';
-import { DeliveryPartnerStatus, DeliveryStatus } from '@app/common';
+import {
+  ALL_DELIVERY_VEHICLE_CATEGORIES,
+  DeliveryDutyStatus,
+  DeliveryPartnerStatus,
+  DeliveryStatus,
+} from '@app/common';
 
 export type DeliveryPartnerDocument = HydratedDocument<DeliveryPartner>;
 
@@ -27,8 +32,23 @@ export class DeliveryPartner {
   @Prop({ required: true })
   municipality!: string;
 
-  @Prop({ required: true, enum: ['BICYCLE', 'MOTORCYCLE', 'SCOOTER', 'VAN'] })
+  @Prop({ required: true, enum: ALL_DELIVERY_VEHICLE_CATEGORIES })
   vehicleType!: string;
+
+  @Prop({ type: String, default: null })
+  vehicleBrand!: string | null;
+
+  @Prop({ type: String, default: null })
+  vehicleModel!: string | null;
+
+  @Prop({ type: String, default: null })
+  fuelType!: string | null;
+
+  @Prop({ default: 20 })
+  vehicleCapacityKg!: number;
+
+  @Prop({ type: String, default: null })
+  vehiclePhotoUrl!: string | null;
 
   @Prop({ type: String, default: null })
   vehicleRegistrationNumber!: string | null;
@@ -118,6 +138,65 @@ export class DeliveryPartner {
 
   @Prop({ type: String, default: null })
   encryptedBankRef!: string | null;
+
+  @Prop({ type: String, default: null, index: true })
+  partnerCode!: string | null;
+
+  @Prop({
+    type: String,
+    enum: Object.values(DeliveryDutyStatus),
+    default: DeliveryDutyStatus.OFFLINE,
+    index: true,
+  })
+  dutyStatus!: DeliveryDutyStatus;
+
+  @Prop({ type: Date, default: null })
+  lastHeartbeatAt!: Date | null;
+
+  @Prop({ type: String, default: null, index: true })
+  assignedZoneId!: string | null;
+
+  @Prop({ type: String, default: null })
+  assignedZoneName!: string | null;
+
+  @Prop({ default: 'PENDING' })
+  securityDepositStatus!: string;
+
+  @Prop({ default: 'PENDING' })
+  bankVerificationStatus!: string;
+
+  @Prop({ default: 5.0 })
+  customerRating!: number;
+
+  @Prop({ default: 0 })
+  totalRatingsCount!: number;
+
+  @Prop({ default: 0 })
+  completedDeliveriesCount!: number;
+
+  @Prop({ default: 0 })
+  failedDeliveriesCount!: number;
+
+  @Prop({ default: 0 })
+  onTimeDeliveriesCount!: number;
+
+  @Prop({ default: 0 })
+  cancelledDeliveriesCount!: number;
+
+  @Prop({ default: 0 })
+  avgDeliveryMinutes!: number;
+
+  @Prop({ type: String, default: null })
+  internalAdminRemarks!: string | null;
+
+  @Prop({ type: [Object], default: [] })
+  kycAuditTrail!: Array<{
+    actorId: string;
+    action: string;
+    status: string;
+    notes?: string;
+    at: string;
+  }>;
 }
 export const DeliveryPartnerSchema = SchemaFactory.createForClass(DeliveryPartner);
 
@@ -284,9 +363,107 @@ export class DeliveryJob {
 
   @Prop({ type: Date, default: null })
   completedAt!: Date | null;
+
+  @Prop({
+    type: String,
+    default: 'FORWARD',
+    enum: [
+      'FORWARD',
+      'RETURN_PICKUP',
+      'REPLACEMENT_COLLECT_AND_DELIVER',
+      'REPLACEMENT_DELIVERY',
+    ],
+    index: true,
+  })
+  taskKind!:
+    | 'FORWARD'
+    | 'RETURN_PICKUP'
+    | 'REPLACEMENT_COLLECT_AND_DELIVER'
+    | 'REPLACEMENT_DELIVERY';
+
+  @Prop({ type: String, default: null, index: true })
+  replacementRequestId!: string | null;
+
+  @Prop({ type: String, default: null, index: true })
+  batchId!: string | null;
+
+  @Prop({ default: 1 })
+  routeStopOrder!: number;
+
+  @Prop({ type: String, default: null })
+  pickupAddress!: string | null;
+
+  @Prop({ type: String, default: null })
+  dropAddress!: string | null;
+
+  @Prop({ type: String, default: null })
+  customerName!: string | null;
+
+  @Prop({ type: String, default: null })
+  customerPhone!: string | null;
+
+  @Prop({ type: String, default: null })
+  sellerName!: string | null;
+
+  @Prop({ type: String, default: null })
+  sellerPhone!: string | null;
+
+  @Prop({ type: String, default: null, index: true })
+  zoneId!: string | null;
+
+  @Prop({ type: String, default: null })
+  zoneName!: string | null;
+
+  @Prop({ default: 1 })
+  packageWeightKg!: number;
+
+  @Prop({ default: false })
+  isHeavyOrBulk!: boolean;
+
+  @Prop({ default: false })
+  isPriority!: boolean;
+
+  @Prop({ default: 18 })
+  estimatedDurationMin!: number;
+
+  @Prop({ type: String, default: null })
+  routePolyline!: string | null;
+
+  @Prop({ type: String, default: null })
+  routeProvider!: string | null;
+
+  @Prop({ default: 0 })
+  pickupWaitMinutes!: number;
+
+  @Prop({ type: Date, default: null })
+  arrivedAtPickupAt!: Date | null;
+
+  @Prop({ type: Date, default: null })
+  pickedUpAt!: Date | null;
+
+  @Prop({ type: Date, default: null })
+  arrivedAtCustomerAt!: Date | null;
+
+  @Prop({ default: false })
+  oldItemCollected!: boolean;
+
+  @Prop({ type: String, default: null })
+  oldItemProofUrl!: string | null;
+
+  @Prop({ default: '0.00' })
+  codCollectedAmount!: string;
+
+  @Prop({ type: String, default: null })
+  codCollectionMethod!: string | null;
+
+  @Prop({ default: false })
+  isNightDelivery!: boolean;
+
+  @Prop({ type: String, default: null })
+  dispatchUniqueKey!: string | null;
 }
 export const DeliveryJobSchema = SchemaFactory.createForClass(DeliveryJob);
-DeliveryJobSchema.index({ suborderId: 1, jobType: 1 }, { unique: true });
+DeliveryJobSchema.index({ dispatchUniqueKey: 1 }, { unique: true, sparse: true });
 
 export type WarehouseDocument = HydratedDocument<Warehouse>;
 
@@ -331,7 +508,147 @@ export class Warehouse {
   @Prop({ required: true })
   warehouseType!: string;
 
+  @Prop({ type: Number, default: null })
+  lat!: number | null;
+
+  @Prop({ type: Number, default: null })
+  lng!: number | null;
+
   @Prop({ default: true })
   isPrimary!: boolean;
 }
 export const WarehouseSchema = SchemaFactory.createForClass(Warehouse);
+
+export type DeliveryZoneDocument = HydratedDocument<DeliveryZone>;
+
+@Schema({ timestamps: true, collection: 'logistics_zones' })
+export class DeliveryZone {
+  @Prop({ required: true, trim: true })
+  name!: string;
+
+  @Prop({ required: true, unique: true, uppercase: true, trim: true, index: true })
+  code!: string;
+
+  @Prop({ required: true })
+  city!: string;
+
+  @Prop({ required: true })
+  province!: string;
+
+  @Prop({ required: true })
+  centerLat!: number;
+
+  @Prop({ required: true })
+  centerLng!: number;
+
+  @Prop({ default: 10 })
+  radiusKm!: number;
+
+  @Prop({ type: [Object], default: [] })
+  polygonCoords!: Array<{ lat: number; lng: number }>;
+
+  @Prop({ default: true, index: true })
+  isActive!: boolean;
+
+  @Prop({ default: 1.0 })
+  surgeMultiplier!: number;
+
+  @Prop({ type: [String], default: [] })
+  allowedVehicleTypes!: string[];
+
+  @Prop({ type: String, default: null })
+  createdBy!: string | null;
+}
+export const DeliveryZoneSchema = SchemaFactory.createForClass(DeliveryZone);
+
+export type DeliveryBatchDocument = HydratedDocument<DeliveryBatch>;
+
+@Schema({ timestamps: true, collection: 'logistics_delivery_batches' })
+export class DeliveryBatch {
+  @Prop({ required: true, unique: true, index: true })
+  batchCode!: string;
+
+  @Prop({ type: String, default: null, index: true })
+  partnerId!: string | null;
+
+  @Prop({ type: [String], default: [] })
+  deliveryIds!: string[];
+
+  @Prop({ type: String, default: null })
+  zoneId!: string | null;
+
+  @Prop({ type: String, default: null })
+  vehicleType!: string | null;
+
+  @Prop({ type: [Object], default: [] })
+  stopsJson!: Array<{
+    stopOrder: number;
+    stopType: 'PICKUP' | 'DROP' | 'RETURN_PICKUP' | 'RETURN_DROP';
+    deliveryId: string;
+    orderId: string;
+    label: string;
+    address?: string | null;
+    lat: number;
+    lng: number;
+    status: string;
+  }>;
+
+  @Prop({ default: 0 })
+  totalDistanceKm!: number;
+
+  @Prop({ default: 0 })
+  estimatedDurationMin!: number;
+
+  @Prop({ type: String, default: null })
+  routePolyline!: string | null;
+
+  @Prop({
+    default: 'OPEN',
+    enum: ['OPEN', 'ASSIGNED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED'],
+    index: true,
+  })
+  status!: string;
+
+  @Prop({ type: String, default: null })
+  createdBy!: string | null;
+}
+export const DeliveryBatchSchema = SchemaFactory.createForClass(DeliveryBatch);
+
+export type DeliveryAttendanceLogDocument = HydratedDocument<DeliveryAttendanceLog>;
+
+@Schema({ timestamps: true, collection: 'logistics_attendance_logs' })
+export class DeliveryAttendanceLog {
+  @Prop({ required: true, index: true })
+  partnerId!: string;
+
+  @Prop({ required: true, index: true })
+  userId!: string;
+
+  @Prop({ required: true })
+  dutyStatus!: string;
+
+  @Prop({ required: true })
+  shiftStartedAt!: Date;
+
+  @Prop({ type: Date, default: null })
+  shiftEndedAt!: Date | null;
+
+  @Prop({ type: Date, default: null })
+  breakStartedAt!: Date | null;
+
+  @Prop({ default: 0 })
+  breakMinutesTotal!: number;
+
+  @Prop({ default: 0 })
+  totalOnlineMinutes!: number;
+
+  @Prop({ default: 0 })
+  deliveriesCompletedDuringShift!: number;
+
+  @Prop({ type: String, default: null })
+  disconnectReason!: string | null;
+
+  @Prop({ default: true, index: true })
+  isActive!: boolean;
+}
+export const DeliveryAttendanceLogSchema = SchemaFactory.createForClass(DeliveryAttendanceLog);

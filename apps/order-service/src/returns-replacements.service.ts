@@ -385,7 +385,21 @@ export class ReturnsReplacementsService {
       evtName,
       {
         returnRequestId: updated.id,
+        orderId: existing.suborder.orderId,
         suborderId: updated.suborderId,
+        vendorId: existing.suborder.vendorId,
+        storeId: existing.suborder.storeId,
+        pickupLat: Number(
+          (existing.pickupAddressJson as Record<string, unknown> | null)?.latitude ??
+            existing.suborder.order.addressSnapshot?.latitude ??
+            27.7172,
+        ),
+        pickupLng: Number(
+          (existing.pickupAddressJson as Record<string, unknown> | null)?.longitude ??
+            existing.suborder.order.addressSnapshot?.longitude ??
+            85.324,
+        ),
+        distanceKm: Number(existing.suborder.distanceKm || 3),
         customerId: updated.customerId,
         decision: dto.decision,
         reverseDeliveryId,
@@ -630,7 +644,7 @@ export class ReturnsReplacementsService {
     if (rec.status === 'REJECTED' || rec.status === 'COMPLETED') {
       throw new ConflictException(`Request already ${rec.status}`);
     }
-    return this.prisma.replacementExchangeRequest.update({
+    const updated = await this.prisma.replacementExchangeRequest.update({
       where: { id: replacementId },
       data: {
         status: dto.decision,
@@ -638,6 +652,40 @@ export class ReturnsReplacementsService {
         reviewNote: dto.reviewNote.trim(),
       },
     });
+
+    if (dto.decision === 'APPROVED' || dto.decision === 'DISPATCHED') {
+      const suborder = await this.prisma.vendorSuborder.findUnique({
+        where: { id: rec.originalSuborderId },
+        include: { order: { include: { addressSnapshot: true } } },
+      });
+      if (suborder) {
+        const snap = suborder.order.addressSnapshot;
+        await this.rabbitmq
+          .publish(
+            DomainEventName.REPLACEMENT_DISPATCH_REQUESTED,
+            {
+              replacementRequestId: updated.id,
+              orderId: suborder.orderId,
+              suborderId: suborder.id,
+              vendorId: suborder.vendorId,
+              storeId: suborder.storeId,
+              pickupLat: 27.7172,
+              pickupLng: 85.324,
+              dropLat: Number(snap?.latitude ?? 27.705),
+              dropLng: Number(snap?.longitude ?? 85.318),
+              distanceKm: Number(suborder.distanceKm || 3),
+              collectOldItemFirst: true,
+              dropAddress: snap ? `${snap.street}, ${snap.municipality}, ${snap.district}` : null,
+              customerName: snap?.fullName || null,
+              customerPhone: snap?.phone || null,
+            },
+            { producer: 'order-service' },
+          )
+          .catch(() => undefined);
+      }
+    }
+
+    return updated;
   }
 
   async adminReturnsAndInspectionsQueue() {

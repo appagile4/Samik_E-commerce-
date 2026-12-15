@@ -15,6 +15,7 @@ import {
   ExchangeMobileGoogleCodeDto,
   GoogleIdTokenDto,
   InternalProvisionManagedUserDto,
+  InternalSetManagedPasswordDto,
   InternalUpdateManagedUserSecurityDto,
   PartnerOrVendorSignupDto,
   PasswordLoginDto,
@@ -188,6 +189,31 @@ export class AuthController {
     @Body() dto: InternalUpdateManagedUserSecurityDto,
   ) {
     return this.authService.updateManagedUserSecurityInternal(userId, dto);
+  }
+
+  @ApiBearerAuth()
+  @InternalOnly()
+  @Roles(UserRole.SUPER_ADMIN)
+  @Get('internal/users/:userId/managed-password')
+  @ApiOperation({
+    summary: 'Internal: Super Admin decrypts current support staff password from encrypted vault',
+  })
+  getManagedUserPassword(@Param('userId') userId: string) {
+    return this.authService.getManagedUserPasswordInternal(userId);
+  }
+
+  @ApiBearerAuth()
+  @InternalOnly()
+  @Roles(UserRole.SUPER_ADMIN)
+  @Patch('internal/users/:userId/managed-password')
+  @ApiOperation({
+    summary: 'Internal: Super Admin updates support staff password and revokes active sessions',
+  })
+  setManagedUserPassword(
+    @Param('userId') userId: string,
+    @Body() dto: InternalSetManagedPasswordDto,
+  ) {
+    return this.authService.setManagedUserPasswordInternal(userId, dto);
   }
 
   @Public()

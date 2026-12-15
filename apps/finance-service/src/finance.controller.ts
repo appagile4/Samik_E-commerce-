@@ -23,9 +23,19 @@ import {
   UpsertMarketplaceChargeDto,
   VerifyPaymentDto,
 } from './dto/finance.dto';
+import {
+  AdminRecordDepositDeductionDto,
+  InitiateDepositPaymentDto,
+  RaiseDepositDisputeDto,
+  RequestDepositRefundDto,
+  ReviewDepositRefundDto,
+  UpsertSecurityDepositConfigDto,
+  VerifyDepositPaymentDto,
+} from './dto/security-deposit.dto';
 import { FinanceService } from './finance.service';
 import { LedgerSettlementService } from './ledger-settlement.service';
 import { PolicyGovernanceService } from './policy-governance.service';
+import { SecurityDepositService } from './security-deposit.service';
 
 @ApiTags(
   'Payments, Refunds, Double-Entry Ledger, Settlements, Delivery Compensation, Ads & Policies',
@@ -37,6 +47,7 @@ export class FinanceController {
     private readonly ledgerSettlement: LedgerSettlementService,
     private readonly compensationAds: CompensationAdsService,
     private readonly policyGovernance: PolicyGovernanceService,
+    private readonly securityDeposit: SecurityDepositService,
   ) {}
 
   // ============================================================================
@@ -301,6 +312,24 @@ export class FinanceController {
   }
 
   @ApiBearerAuth()
+  @Get('fare-rules')
+  @ApiOperation({ summary: 'List configured Nepal distance slab fare rules' })
+  listFareRules() {
+    return this.financeService.listFareRules();
+  }
+
+  @ApiBearerAuth()
+  @Roles(UserRole.DELIVERY_PARTNER)
+  @Get('delivery/compensation-rules')
+  @ApiOperation({ summary: 'Get active transparent compensation rules for authenticated partner' })
+  getMyCompensationRules(
+    @Query('zone') zone?: string,
+    @Query('vehicleType') vehicleType?: string,
+  ) {
+    return this.compensationAds.listActiveCompensationRulesForPartner(zone, vehicleType);
+  }
+
+  @ApiBearerAuth()
   @Permissions(Permission.SALARY_MANAGE)
   @Get('admin/finance/compensation-rules')
   listCompensationRules() {
@@ -381,6 +410,333 @@ export class FinanceController {
     @Param('withdrawalId') withdrawalId: string,
   ) {
     return this.compensationAds.approveDeliveryWithdrawalPayout(admin, withdrawalId);
+  }
+
+  @ApiBearerAuth()
+  @Permissions(Permission.PAYOUTS_APPROVE)
+  @Post('payouts/delivery/:withdrawalId/reject')
+  rejectDeliveryWithdrawal(
+    @CurrentUser() admin: RequestUserContext,
+    @Param('withdrawalId') withdrawalId: string,
+    @Body() body: { reason: string },
+  ) {
+    return this.compensationAds.rejectDeliveryWithdrawalPayout(
+      admin,
+      withdrawalId,
+      body.reason || 'Rejected by finance team',
+    );
+  }
+
+  @ApiBearerAuth()
+  @Permissions(Permission.PAYOUTS_APPROVE)
+  @Get('admin/finance/delivery-withdrawals')
+  listAdminDeliveryWithdrawals(
+    @Query('status') status?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.compensationAds.listAdminDeliveryWithdrawals(
+      status,
+      Number(page || 1),
+      Number(limit || 30),
+    );
+  }
+
+  @ApiBearerAuth()
+  @Permissions(Permission.SALARY_MANAGE)
+  @Post('admin/finance/delivery/payroll/run')
+  @ApiOperation({ summary: 'Run fixed daily/weekly/monthly salary & attendance payroll cycle' })
+  runDeliverySalaryPayroll(
+    @CurrentUser() admin: RequestUserContext,
+    @Body()
+    body: {
+      cycleType: 'DAILY' | 'WEEKLY' | 'MONTHLY';
+      periodStart: string;
+      periodEnd: string;
+      partnerTargets: Array<{ partnerId: string; vehicleType?: string; zone?: string }>;
+    },
+  ) {
+    return this.compensationAds.runDeliverySalaryPayroll(admin, body);
+  }
+
+  // Delivery Partner Unified /delivery/* Financial & Security Deposit APIs
+  @ApiBearerAuth()
+  @Roles(UserRole.DELIVERY_PARTNER)
+  @Get('delivery/wallet')
+  getDeliveryWalletUnified(@CurrentUser() user: RequestUserContext) {
+    return this.financeService.getDeliveryWallet(user.deliveryPartnerId || user.userId);
+  }
+
+  @ApiBearerAuth()
+  @Roles(UserRole.DELIVERY_PARTNER)
+  @Get('delivery/wallet/transactions')
+  getDeliveryWalletTransactions(
+    @CurrentUser() user: RequestUserContext,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+    @Query('entryType') entryType?: string,
+  ) {
+    return this.compensationAds.listPartnerWalletTransactions(
+      user.deliveryPartnerId || user.userId,
+      Number(page || 1),
+      Number(limit || 25),
+      entryType,
+    );
+  }
+
+  @ApiBearerAuth()
+  @Roles(UserRole.DELIVERY_PARTNER)
+  @Post('delivery/wallet/withdraw')
+  requestDeliveryWalletWithdraw(
+    @CurrentUser() user: RequestUserContext,
+    @Body() dto: RequestWithdrawalDto,
+  ) {
+    return this.compensationAds.requestDeliveryWithdrawal(
+      user.deliveryPartnerId || user.userId,
+      dto.amount,
+      dto.idempotencyKey,
+    );
+  }
+
+  @ApiBearerAuth()
+  @Roles(UserRole.DELIVERY_PARTNER)
+  @Get('delivery/earnings/summary')
+  getDeliveryEarningsSummary(@CurrentUser() user: RequestUserContext) {
+    return this.compensationAds.getPartnerEarningsSummary(user.deliveryPartnerId || user.userId);
+  }
+
+  @ApiBearerAuth()
+  @Roles(UserRole.DELIVERY_PARTNER)
+  @Get('delivery/earnings/history')
+  getDeliveryEarningsHistory(
+    @CurrentUser() user: RequestUserContext,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+    @Query('period') period?: 'TODAY' | 'WEEK' | 'MONTH' | 'ALL',
+  ) {
+    return this.compensationAds.listPartnerEarningsHistory(
+      user.deliveryPartnerId || user.userId,
+      Number(page || 1),
+      Number(limit || 20),
+      period,
+    );
+  }
+
+  @ApiBearerAuth()
+  @Roles(UserRole.DELIVERY_PARTNER)
+  @Get('delivery/incentives')
+  getDeliveryIncentivesUnified(@CurrentUser() user: RequestUserContext) {
+    return this.compensationAds.getDeliveryPartnerProgress(user.deliveryPartnerId || user.userId);
+  }
+
+  @ApiBearerAuth()
+  @Roles(UserRole.DELIVERY_PARTNER)
+  @Get('delivery/payouts')
+  getDeliveryPayoutsUnified(
+    @CurrentUser() user: RequestUserContext,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.compensationAds.listPartnerPayouts(
+      user.deliveryPartnerId || user.userId,
+      Number(page || 1),
+      Number(limit || 20),
+    );
+  }
+
+  @ApiBearerAuth()
+  @Roles(UserRole.DELIVERY_PARTNER)
+  @Get('delivery/cod/summary')
+  getDeliveryCodSummary(
+    @CurrentUser() user: RequestUserContext,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+    @Query('status') status?: string,
+  ) {
+    return this.compensationAds.listPartnerCodSummary(
+      user.deliveryPartnerId || user.userId,
+      Number(page || 1),
+      Number(limit || 20),
+      status,
+    );
+  }
+
+  @ApiBearerAuth()
+  @Roles(UserRole.DELIVERY_PARTNER)
+  @Post('delivery/cod/settlement')
+  recordDeliveryCodSettlement(
+    @CurrentUser() user: RequestUserContext,
+    @Body() dto: RecordCodCollectionDto,
+  ) {
+    return this.ledgerSettlement.recordCodCollection(user, dto);
+  }
+
+  @ApiBearerAuth()
+  @Permissions(Permission.PAYOUTS_APPROVE)
+  @Get('admin/finance/cod')
+  listAdminCodReconciliations(
+    @Query('status') status?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.compensationAds.listAdminCodReconciliations(
+      status,
+      Number(page || 1),
+      Number(limit || 30),
+    );
+  }
+
+  @ApiBearerAuth()
+  @Roles(UserRole.DELIVERY_PARTNER)
+  @Get('delivery/security-deposit')
+  getMySecurityDeposit(
+    @CurrentUser() user: RequestUserContext,
+    @Query('vehicleType') vehicleType?: string,
+  ) {
+    return this.securityDeposit.getPartnerDepositSummary(
+      user.deliveryPartnerId || user.userId,
+      vehicleType,
+    );
+  }
+
+  @ApiBearerAuth()
+  @Roles(UserRole.DELIVERY_PARTNER)
+  @Get('delivery/security-deposit/ledger')
+  getMySecurityDepositLedger(
+    @CurrentUser() user: RequestUserContext,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.securityDeposit.getPartnerDepositLedger(
+      user.deliveryPartnerId || user.userId,
+      Number(page || 1),
+      Number(limit || 20),
+    );
+  }
+
+  @ApiBearerAuth()
+  @Roles(UserRole.DELIVERY_PARTNER)
+  @Post('delivery/security-deposit/initiate')
+  initiateSecurityDeposit(
+    @CurrentUser() user: RequestUserContext,
+    @Body() dto: InitiateDepositPaymentDto,
+  ) {
+    return this.securityDeposit.initiateDepositPayment(user, dto);
+  }
+
+  @ApiBearerAuth()
+  @Roles(UserRole.DELIVERY_PARTNER)
+  @Post('delivery/security-deposit/verify')
+  verifySecurityDeposit(
+    @CurrentUser() user: RequestUserContext,
+    @Body() dto: VerifyDepositPaymentDto,
+  ) {
+    return this.securityDeposit.verifyDepositPayment(user, dto);
+  }
+
+  @Public()
+  @Post('delivery/security-deposit/webhook/:provider')
+  handleSecurityDepositWebhook(
+    @Param('provider') provider: PaymentMethod,
+    @Body() payload: Record<string, unknown>,
+    @Headers('x-razorpay-signature') razorpaySig?: string,
+    @Headers('x-webhook-signature') genericSig?: string,
+  ) {
+    return this.securityDeposit.handleDepositWebhook(provider, payload, razorpaySig || genericSig);
+  }
+
+  @ApiBearerAuth()
+  @Roles(UserRole.DELIVERY_PARTNER)
+  @Post('delivery/security-deposit/refund-request')
+  requestSecurityDepositRefund(
+    @CurrentUser() user: RequestUserContext,
+    @Body() dto: RequestDepositRefundDto,
+  ) {
+    return this.securityDeposit.requestRefund(user, dto);
+  }
+
+  @ApiBearerAuth()
+  @Roles(UserRole.DELIVERY_PARTNER)
+  @Post('delivery/security-deposit/dispute')
+  raiseSecurityDepositDispute(
+    @CurrentUser() user: RequestUserContext,
+    @Body() dto: RaiseDepositDisputeDto,
+  ) {
+    return this.securityDeposit.raiseDispute(user, dto);
+  }
+
+  @ApiBearerAuth()
+  @Permissions(Permission.SALARY_MANAGE)
+  @Get('admin/finance/security-deposits/configs')
+  listSecurityDepositConfigs() {
+    return this.securityDeposit.listConfigs();
+  }
+
+  @ApiBearerAuth()
+  @Permissions(Permission.SALARY_MANAGE)
+  @Put('admin/finance/security-deposits/configs')
+  upsertSecurityDepositConfig(
+    @CurrentUser() admin: RequestUserContext,
+    @Body() dto: UpsertSecurityDepositConfigDto,
+  ) {
+    return this.securityDeposit.upsertConfig(admin, dto);
+  }
+
+  @ApiBearerAuth()
+  @Permissions(Permission.PAYOUTS_APPROVE)
+  @Get('admin/finance/security-deposits/accounts')
+  listSecurityDepositAccounts(
+    @Query('status') status?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.securityDeposit.listAdminAccounts(status, Number(page || 1), Number(limit || 30));
+  }
+
+  @ApiBearerAuth()
+  @Permissions(Permission.PAYOUTS_APPROVE)
+  @Get('admin/finance/security-deposits/refund-requests')
+  listSecurityDepositRefunds(
+    @Query('status') status?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.securityDeposit.listAdminRefundRequests(
+      status,
+      Number(page || 1),
+      Number(limit || 30),
+    );
+  }
+
+  @ApiBearerAuth()
+  @Permissions(Permission.PAYOUTS_APPROVE)
+  @Post('admin/finance/security-deposits/refund-requests/:requestId/review')
+  reviewSecurityDepositRefund(
+    @CurrentUser() admin: RequestUserContext,
+    @Param('requestId') requestId: string,
+    @Body() dto: ReviewDepositRefundDto,
+  ) {
+    return this.securityDeposit.reviewRefundRequest(admin, requestId, dto);
+  }
+
+  @ApiBearerAuth()
+  @Permissions(Permission.PAYOUTS_APPROVE)
+  @Post('admin/finance/security-deposits/:partnerId/deduct')
+  recordSecurityDepositDeduction(
+    @CurrentUser() admin: RequestUserContext,
+    @Param('partnerId') partnerId: string,
+    @Body() dto: AdminRecordDepositDeductionDto,
+  ) {
+    return this.securityDeposit.recordAdminDeduction(admin, partnerId, dto);
+  }
+
+  @ApiBearerAuth()
+  @InternalOnly()
+  @Post('finance/internal/delivery-deposit/sync')
+  internalSyncPartnerDeposit(
+    @Body() body: { partnerId: string; vehicleType: string; notifyIfDue?: boolean },
+  ) {
+    return this.securityDeposit.syncPartnerDepositAccount(body);
   }
 
   @ApiBearerAuth()
@@ -515,6 +871,13 @@ export class FinanceController {
   @Get('policies/published')
   @ApiOperation({ summary: 'List active published policies and legal terms by type' })
   listPublishedPolicies(@Query('policyType') policyType?: string) {
+    return this.policyGovernance.listPublishedPolicies(policyType);
+  }
+
+  @Public()
+  @Get('delivery/policies')
+  @ApiOperation({ summary: 'List published delivery partner & legal policies for onboarding' })
+  listDeliveryPublishedPolicies(@Query('policyType') policyType?: string) {
     return this.policyGovernance.listPublishedPolicies(policyType);
   }
 
