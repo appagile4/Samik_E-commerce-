@@ -10,12 +10,13 @@ import {
   IsNumber,
   IsOptional,
   IsString,
+  Matches,
   Max,
   Min,
   ValidateNested,
 } from 'class-validator';
 import { NEPAL_DEFAULTS, PaymentMethod, SuborderStatus } from '@app/common';
-import { IsNepalPhone } from '@app/validation';
+import { IsInternationalPhone } from '@app/validation';
 
 export class CheckoutAddressDto {
   @ApiProperty({ example: 'Aarav Shrestha' })
@@ -24,30 +25,43 @@ export class CheckoutAddressDto {
   fullName!: string;
 
   @ApiProperty({ example: '+9779801234567' })
-  @IsNepalPhone()
+  @IsInternationalPhone()
   phone!: string;
 
-  @ApiProperty({ enum: NEPAL_DEFAULTS.PROVINCES })
+  @ApiPropertyOptional({ enum: NEPAL_DEFAULTS.PROVINCES })
+  @IsOptional()
   @IsEnum(NEPAL_DEFAULTS.PROVINCES)
-  province!: string;
+  province?: string;
 
-  @ApiProperty()
+  @ApiPropertyOptional()
+  @IsOptional()
   @IsString()
-  district!: string;
+  district?: string;
 
-  @ApiProperty()
+  @ApiPropertyOptional()
+  @IsOptional()
   @IsString()
-  municipality!: string;
+  municipality?: string;
 
-  @ApiProperty()
+  @ApiPropertyOptional()
+  @IsOptional()
   @IsInt()
   @Min(1)
   @Max(35)
-  wardNumber!: number;
+  wardNumber?: number;
 
   @ApiProperty()
   @IsString()
+  @IsNotEmpty()
   street!: string;
+
+  @ApiPropertyOptional({ example: '44600' })
+  @IsOptional()
+  @IsString()
+  @Matches(/^[A-Za-z0-9\s-]{4,10}$/, {
+    message: 'pinCode must be 4 to 10 characters (e.g. 44600 or 110001)',
+  })
+  pinCode?: string;
 
   @ApiPropertyOptional()
   @IsOptional()
@@ -59,13 +73,25 @@ export class CheckoutAddressDto {
   @IsString()
   landmark?: string;
 
-  @ApiProperty({ example: 27.705 })
+  @ApiPropertyOptional({ example: 27.705 })
+  @IsOptional()
   @IsLatitude()
-  latitude!: number;
+  latitude?: number;
 
-  @ApiProperty({ example: 85.324 })
+  @ApiPropertyOptional({ example: 85.324 })
+  @IsOptional()
   @IsLongitude()
-  longitude!: number;
+  longitude?: number;
+
+  @ApiPropertyOptional({ enum: ['HOME', 'WORK', 'OFFICE', 'OTHER'] })
+  @IsOptional()
+  @IsEnum(['HOME', 'WORK', 'OFFICE', 'OTHER'])
+  addressType?: 'HOME' | 'WORK' | 'OFFICE' | 'OTHER';
+
+  @ApiPropertyOptional({ enum: ['HOME', 'WORK', 'OFFICE', 'OTHER'] })
+  @IsOptional()
+  @IsEnum(['HOME', 'WORK', 'OFFICE', 'OTHER'])
+  label?: 'HOME' | 'WORK' | 'OFFICE' | 'OTHER';
 
   @ApiPropertyOptional()
   @IsOptional()

@@ -2,8 +2,6 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
-  HttpException,
-  HttpStatus,
   Injectable,
   Logger,
   NotFoundException,
@@ -19,6 +17,7 @@ import { CryptoSecurityUtil } from '@app/authentication';
 import {
   AuthPortal,
   buildPortalAccessDeniedMessage,
+  Permission,
   RequestUserContext,
   ROLE_DEFAULT_PERMISSIONS,
   UserRole,
@@ -51,15 +50,10 @@ import {
 const OTP_TTL_MS = 5 * 60 * 1000;
 const OTP_RESEND_COOLDOWN_MS = 60 * 1000;
 const OTP_MAX_ATTEMPTS = 5;
-const OTP_RATE_LIMIT_MAX = 6;
-const OTP_RATE_LIMIT_WINDOW_SEC = 15 * 60;
-const MAX_FAILED_LOGIN_ATTEMPTS = 5;
-const LOCKOUT_DURATION_MS = 15 * 60 * 1000;
 
 @Injectable()
 export class DeliveryAuthService {
   private readonly logger = new Logger(DeliveryAuthService.name);
-  private readonly fallbackRateCounter = new Map<string, { count: number; expiresAt: number }>();
 
   constructor(
     @InjectModel(User.name) private readonly userModel: Model<UserDocument>,
@@ -303,25 +297,11 @@ export class DeliveryAuthService {
       });
     }
 
-    if (user.lockedUntil && user.lockedUntil > new Date()) {
-      const minutesLeft = Math.max(
-        1,
-        Math.ceil((user.lockedUntil.getTime() - Date.now()) / 60_000),
-      );
-      throw new ForbiddenException({
-        message: `Too many failed sign-in attempts. Try again in ${minutesLeft} minute(s).`,
-        errorCode: 'ACCOUNT_LOCKED',
-      });
-    }
-
     const validPassword = await CryptoSecurityUtil.verifyPassword(dto.password, user.passwordHash);
     if (!validPassword) {
-      const nextAttempts = (user.failedLoginAttempts || 0) + 1;
-      const lockedUntil =
-        nextAttempts >= MAX_FAILED_LOGIN_ATTEMPTS ? new Date(Date.now() + LOCKOUT_DURATION_MS) : null;
       await this.userModel.updateOne(
         { _id: user._id },
-        { $set: { failedLoginAttempts: nextAttempts, lockedUntil } },
+        { $inc: { failedLoginAttempts: 1 }, $set: { lockedUntil: null } },
       );
       throw new UnauthorizedException({
         message: 'Invalid delivery partner credentials',
@@ -479,7 +459,42 @@ export class DeliveryAuthService {
           .catch(() => undefined);
       }
     }
+    const payload = { userId, sessionId: sessionId || null, allSessions: false };
+    const published = await this.rabbitmq
+      .publish(DomainEventName.USER_LOGGED_OUT, payload, { producer: 'identity-service' })
+      .catch(() => false);
+    if (!published) {
+      await this.dispatchLogoutViaEngagementHttp(payload).catch(() => undefined);
+    }
     return { loggedOut: true };
+  }
+
+  private async dispatchLogoutViaEngagementHttp(payload: Record<string, unknown>): Promise<void> {
+    const engagementUrl = this.configService.get<string>(
+      'ENGAGEMENT_SERVICE_URL',
+      'http://localhost:3010',
+    );
+    const internalSecret = this.configService.get<string>('INTERNAL_SERVICE_SECRET', '');
+    if (!internalSecret) return;
+
+    const systemContext: RequestUserContext = {
+      userId: 'system-identity-service',
+      email: 'system@shopixo.internal',
+      role: UserRole.SUPER_ADMIN,
+      permissions: Object.values(Permission),
+    };
+    const encoded = Buffer.from(JSON.stringify(systemContext), 'utf8').toString('base64');
+    const signature = CryptoSecurityUtil.hmacHash(encoded, internalSecret);
+    await fetch(`${engagementUrl}/notifications/internal/dispatch`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-internal-user-context': encoded,
+        'x-internal-signature': signature,
+        'x-internal-service-caller': 'identity-service',
+      },
+      body: JSON.stringify({ eventName: DomainEventName.USER_LOGGED_OUT, payload }),
+    }).catch(() => undefined);
   }
 
   async getProfile(ctx: RequestUserContext) {
@@ -531,10 +546,8 @@ export class DeliveryAuthService {
     target: string,
     purpose: DeliveryOtpPurpose,
     emailForAudit: string,
-    ipAddress: string,
+    _ipAddress: string,
   ) {
-    await this.enforceOtpRateLimit(channel, target, ipAddress);
-
     const now = new Date();
     const active = await this.otpModel.findOne({
       target,
@@ -679,54 +692,6 @@ export class DeliveryAuthService {
     }
 
     await this.otpModel.updateOne({ _id: record._id }, { $set: { consumed: true } });
-  }
-
-  private async enforceOtpRateLimit(
-    channel: DeliveryOtpChannel,
-    target: string,
-    ipAddress: string,
-  ): Promise<void> {
-    const keys = [
-      `ratelimit:delivery-otp:${channel}:${target}`,
-      `ratelimit:delivery-otp:ip:${ipAddress || 'unknown'}`,
-    ];
-
-    for (const key of keys) {
-      let count = 0;
-      try {
-        if (this.redis) {
-          count = await this.redis.client.incr(key);
-          if (count === 1) {
-            await this.redis.client.expire(key, OTP_RATE_LIMIT_WINDOW_SEC);
-          }
-        } else {
-          throw new Error('Redis disabled');
-        }
-      } catch {
-        const now = Date.now();
-        const existing = this.fallbackRateCounter.get(key);
-        if (!existing || existing.expiresAt <= now) {
-          this.fallbackRateCounter.set(key, {
-            count: 1,
-            expiresAt: now + OTP_RATE_LIMIT_WINDOW_SEC * 1000,
-          });
-          count = 1;
-        } else {
-          existing.count += 1;
-          count = existing.count;
-        }
-      }
-
-      if (count > OTP_RATE_LIMIT_MAX) {
-        throw new HttpException(
-          {
-            message: 'Too many OTP requests; please try again after 15 minutes',
-            errorCode: 'OTP_RATE_LIMITED',
-          },
-          HttpStatus.TOO_MANY_REQUESTS,
-        );
-      }
-    }
   }
 
   private async getEffectivePermissions(user: UserDocument): Promise<string[]> {

@@ -135,6 +135,11 @@ export enum DomainEventName {
   DELIVERY_WITHDRAWAL_REQUESTED = 'delivery.withdrawal_requested',
   DELIVERY_WITHDRAWAL_REJECTED = 'delivery.withdrawal_rejected',
   REPLACEMENT_DISPATCH_REQUESTED = 'replacement.dispatch_requested',
+  ORDER_PACKING_ESTIMATE_UPDATED = 'order.packing_estimate_updated',
+  DELIVERY_PICKUP_READY = 'delivery.pickup_ready',
+  DELIVERY_HANDOVER_CONFIRMED = 'delivery.handover_confirmed',
+  DELIVERY_HANDOVER_ISSUE_REPORTED = 'delivery.handover_issue_reported',
+  ORDER_NO_PARTNER_CANCELLED = 'order.no_partner_cancelled',
 }
 
 export interface DomainEventEnvelope<TPayload = Record<string, unknown>> {

@@ -79,8 +79,14 @@ export class DeliveryPartner {
   @Prop({ default: 0 })
   activeDeliveriesCount!: number;
 
-  @Prop({ default: 3 })
+  @Prop({ default: 1 })
   maxConcurrentDeliveries!: number;
+
+  @Prop({ type: String, default: null, index: true })
+  currentOfferedDeliveryId?: string | null;
+
+  @Prop({ type: String, default: null, index: true })
+  activeForwardDeliveryId?: string | null;
 
   @Prop({ default: 100 })
   acceptanceRatePct!: number;
@@ -284,6 +290,9 @@ export class DeliveryJob {
   @Prop({ required: true })
   storeId!: string;
 
+  @Prop({ type: String, default: null, index: true })
+  customerId?: string | null;
+
   @Prop({ required: true })
   pickupLat!: number;
 
@@ -324,6 +333,18 @@ export class DeliveryJob {
 
   @Prop({ required: true })
   deliveryOtpHash!: string;
+
+  @Prop({ type: String, default: null })
+  pickupOtpHash?: string | null;
+
+  @Prop({ type: String, default: null })
+  pickupOtpCode?: string | null;
+
+  @Prop({ type: Boolean, default: false })
+  pickupOtpVerifiedBySeller?: boolean;
+
+  @Prop({ type: Date, default: null })
+  pickupOtpVerifiedAt?: Date | null;
 
   @Prop({ type: [Object], default: [] })
   statusHistory!: Array<{
@@ -458,6 +479,54 @@ export class DeliveryJob {
 
   @Prop({ default: false })
   isNightDelivery!: boolean;
+
+  @Prop({ default: 15 })
+  packingDurationMin?: number;
+
+  @Prop({ type: Date, default: null, index: true })
+  packingReadyAt?: Date | null;
+
+  @Prop({ type: String, default: 'READY_FOR_PICKUP' })
+  preparationStatus?: string;
+
+  @Prop({ type: String, default: null })
+  packingDelayReason?: string | null;
+
+  @Prop({ type: Date, default: null })
+  partnerEstimatedArrivalAt?: Date | null;
+
+  @Prop({ type: Number, default: null })
+  partnerTravelMinutes?: number | null;
+
+  @Prop({ type: Date, default: null })
+  waitingAtSellerStartedAt?: Date | null;
+
+  @Prop({ default: 0 })
+  waitingAtSellerMinutes?: number;
+
+  @Prop({ type: Date, default: null, index: true })
+  assignmentDeadlineAt?: Date | null;
+
+  @Prop({ type: Date, default: null })
+  assignedAt?: Date | null;
+
+  @Prop({ type: String, default: null, index: true })
+  handoverStatus?: string | null;
+
+  @Prop({ type: Date, default: null })
+  customerConfirmedAt?: Date | null;
+
+  @Prop({ type: String, default: null })
+  customerConfirmationMethod?: string | null;
+
+  @Prop({ type: Date, default: null })
+  handoverWindowExpiresAt?: Date | null;
+
+  @Prop({ type: Number, default: null })
+  selectionScore?: number | null;
+
+  @Prop({ type: Object, default: null })
+  selectionBreakdown?: Record<string, number> | null;
 
   @Prop({ type: String, default: null })
   dispatchUniqueKey!: string | null;
@@ -652,3 +721,301 @@ export class DeliveryAttendanceLog {
   isActive!: boolean;
 }
 export const DeliveryAttendanceLogSchema = SchemaFactory.createForClass(DeliveryAttendanceLog);
+
+export type DispatchOpsConfigDocument = HydratedDocument<DispatchOpsConfig>;
+
+@Schema({ timestamps: true, collection: 'logistics_ops_configs' })
+export class DispatchOpsConfig {
+  @Prop({ required: true, unique: true, default: 'GLOBAL' })
+  key!: string;
+
+  @Prop({ default: 15 })
+  defaultPackingMinutes!: number;
+
+  @Prop({
+    type: Object,
+    default: () => ({
+      clothing: 10,
+      fashion: 10,
+      electronics: 15,
+      grocery: 8,
+      furniture: 45,
+      pharmacy: 10,
+      books: 10,
+    }),
+  })
+  categoryPackingMinutes!: Record<string, number>;
+
+  @Prop({ default: 45 })
+  offerCountdownSeconds!: number;
+
+  @Prop({ default: 15 })
+  maxAssignmentMinutes!: number;
+
+  @Prop({ default: 5 })
+  arrivalMatchToleranceMinutes!: number;
+
+  @Prop({ default: 180 })
+  gpsFreshnessMaxSeconds!: number;
+
+  @Prop({ default: 8 })
+  assignmentRadiusKm!: number;
+
+  @Prop({ default: 1 })
+  maxConcurrentDeliveriesPerPartner!: number;
+
+  @Prop({ default: 1 })
+  maxActiveOffersPerPartner!: number;
+
+  @Prop({ default: 5 })
+  pickupWaitGraceMinutes!: number;
+
+  @Prop({ default: 30 })
+  customerHandoverWindowMinutes!: number;
+
+  @Prop({ default: 12 })
+  locationUpdateIntervalSeconds!: number;
+
+  @Prop({ default: true })
+  recalculateOnPackingDelay!: boolean;
+
+  @Prop({
+    type: Object,
+    default: () => ({
+      arrivalMatchWeight: 0.45,
+      travelTimeWeight: 0.2,
+      freshnessWeight: 0.15,
+      reliabilityWeight: 0.1,
+      workloadWeight: 0.1,
+    }),
+  })
+  scoringWeights!: {
+    arrivalMatchWeight: number;
+    travelTimeWeight: number;
+    freshnessWeight: number;
+    reliabilityWeight: number;
+    workloadWeight: number;
+  };
+}
+export const DispatchOpsConfigSchema = SchemaFactory.createForClass(DispatchOpsConfig);
+
+export type SellerPackingProfileDocument = HydratedDocument<SellerPackingProfile>;
+
+@Schema({ timestamps: true, collection: 'logistics_seller_packing_profiles' })
+export class SellerPackingProfile {
+  @Prop({ required: true, unique: true, index: true })
+  vendorId!: string;
+
+  @Prop({ type: String, default: null, index: true })
+  ownerUserId!: string | null;
+
+  @Prop({ default: 15 })
+  defaultPackingMinutes!: number;
+
+  @Prop({ default: false })
+  busyDayMode!: boolean;
+
+  @Prop({ default: 10 })
+  busyDayExtraMinutes!: number;
+
+  @Prop({ type: Object, default: {} })
+  categoryPackingMinutes!: Record<string, number>;
+
+  @Prop({ type: Object, default: {} })
+  productPackingMinutes!: Record<string, number>;
+}
+export const SellerPackingProfileSchema = SchemaFactory.createForClass(SellerPackingProfile);
+
+export type DeliveryAssignmentOfferDocument = HydratedDocument<DeliveryAssignmentOffer>;
+
+@Schema({ timestamps: true, collection: 'logistics_delivery_offers' })
+export class DeliveryAssignmentOffer {
+  @Prop({ required: true, index: true })
+  deliveryId!: string;
+
+  @Prop({ required: true, index: true })
+  suborderId!: string;
+
+  @Prop({ required: true, index: true })
+  orderId!: string;
+
+  @Prop({ required: true })
+  vendorId!: string;
+
+  @Prop({ required: true, index: true })
+  partnerId!: string;
+
+  @Prop({
+    required: true,
+    default: 'SENT',
+    enum: ['SENT', 'ACCEPTED', 'REJECTED', 'EXPIRED', 'CANCELLED'],
+    index: true,
+  })
+  offerStatus!: string;
+
+  @Prop({ required: true })
+  sentAt!: Date;
+
+  @Prop({ required: true, index: true })
+  expiresAt!: Date;
+
+  @Prop({ type: Date, default: null })
+  respondedAt!: Date | null;
+
+  @Prop({ required: true })
+  estimatedTravelMinutes!: number;
+
+  @Prop({ type: Date, default: null })
+  estimatedArrivalAt!: Date | null;
+
+  @Prop({ type: Date, default: null })
+  packingReadyAt!: Date | null;
+
+  @Prop({ default: 0 })
+  score!: number;
+
+  @Prop({ type: Object, default: {} })
+  scoreBreakdown!: Record<string, number>;
+}
+export const DeliveryAssignmentOfferSchema =
+  SchemaFactory.createForClass(DeliveryAssignmentOffer);
+DeliveryAssignmentOfferSchema.index({ partnerId: 1, offerStatus: 1 });
+DeliveryAssignmentOfferSchema.index({ deliveryId: 1, partnerId: 1, sentAt: -1 });
+
+export type DeliveryEventDocument = HydratedDocument<DeliveryEvent>;
+
+@Schema({ timestamps: true, collection: 'logistics_delivery_events' })
+export class DeliveryEvent {
+  @Prop({ required: true, index: true })
+  deliveryId!: string;
+
+  @Prop({ required: true, index: true })
+  orderId!: string;
+
+  @Prop({ required: true, index: true })
+  suborderId!: string;
+
+  @Prop({ type: String, default: null, index: true })
+  partnerId!: string | null;
+
+  @Prop({ required: true, index: true })
+  eventType!: string;
+
+  @Prop({ type: String, default: null })
+  fromStatus!: string | null;
+
+  @Prop({ type: String, default: null })
+  toStatus!: string | null;
+
+  @Prop({ type: String, default: null })
+  actorId!: string | null;
+
+  @Prop({ type: String, default: null })
+  actorRole!: string | null;
+
+  @Prop({ type: String, default: null })
+  note!: string | null;
+
+  @Prop({ type: Object, default: {} })
+  metadata!: Record<string, unknown>;
+
+  @Prop({ required: true, default: () => new Date() })
+  occurredAt!: Date;
+}
+export const DeliveryEventSchema = SchemaFactory.createForClass(DeliveryEvent);
+DeliveryEventSchema.index({ deliveryId: 1, occurredAt: -1 });
+
+export type DeliveryHandoverConfirmationDocument =
+  HydratedDocument<DeliveryHandoverConfirmation>;
+
+@Schema({ timestamps: true, collection: 'logistics_handover_confirmations' })
+export class DeliveryHandoverConfirmation {
+  @Prop({ required: true, unique: true, index: true })
+  deliveryId!: string;
+
+  @Prop({ required: true, index: true })
+  orderId!: string;
+
+  @Prop({ required: true, unique: true, index: true })
+  suborderId!: string;
+
+  @Prop({ required: true, index: true })
+  customerId!: string;
+
+  @Prop({ type: String, default: null, index: true })
+  partnerId!: string | null;
+
+  @Prop({ required: true })
+  vendorId!: string;
+
+  @Prop({
+    required: true,
+    default: 'AWAITING_CUSTOMER_CONFIRMATION',
+    enum: [
+      'AWAITING_CUSTOMER_CONFIRMATION',
+      'CUSTOMER_CONFIRMED_RECEIVED',
+      'ISSUE_REPORTED',
+      'ADMIN_FALLBACK_VERIFIED',
+    ],
+    index: true,
+  })
+  confirmationStatus!: string;
+
+  @Prop({ type: Date, default: null })
+  confirmedAt!: Date | null;
+
+  @Prop({ type: String, default: null })
+  confirmationMethod!: string | null;
+
+  @Prop({ type: String, default: null })
+  issueReason!: string | null;
+
+  @Prop({ type: String, default: null })
+  issueDescription!: string | null;
+
+  @Prop({ type: String, default: null })
+  supportTicketId!: string | null;
+
+  @Prop({ type: String, default: null })
+  fallbackReason!: string | null;
+
+  @Prop({ type: String, default: null })
+  fallbackActorId!: string | null;
+
+  @Prop({ type: Date, default: null })
+  expiresAt!: Date | null;
+}
+export const DeliveryHandoverConfirmationSchema = SchemaFactory.createForClass(
+  DeliveryHandoverConfirmation,
+);
+
+export type DeliveryPartnerLocationHistoryDocument =
+  HydratedDocument<DeliveryPartnerLocationHistory>;
+
+@Schema({ timestamps: false, collection: 'logistics_partner_location_history' })
+export class DeliveryPartnerLocationHistory {
+  @Prop({ required: true, index: true })
+  partnerId!: string;
+
+  @Prop({ type: String, default: null, index: true })
+  deliveryId!: string | null;
+
+  @Prop({ required: true })
+  lat!: number;
+
+  @Prop({ required: true })
+  lng!: number;
+
+  @Prop({ type: Number, default: null })
+  heading!: number | null;
+
+  @Prop({ type: Number, default: null })
+  speedKmh!: number | null;
+
+  @Prop({ required: true, default: () => new Date(), index: true })
+  recordedAt!: Date;
+}
+export const DeliveryPartnerLocationHistorySchema = SchemaFactory.createForClass(
+  DeliveryPartnerLocationHistory,
+);
+DeliveryPartnerLocationHistorySchema.index({ recordedAt: 1 }, { expireAfterSeconds: 604800 });

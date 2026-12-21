@@ -1,8 +1,9 @@
-import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { forwardRef, Inject, Injectable, Logger, OnModuleInit, Optional } from '@nestjs/common';
 import { ReturnStatusType, SuborderStatusType } from '@prisma/client';
 import { DomainEventName } from '@app/event-contracts';
 import { PrismaService } from '@app/postgresql';
 import { RabbitmqService } from '@app/rabbitmq';
+import { OrderService } from './order.service';
 
 @Injectable()
 export class OrderEventsConsumer implements OnModuleInit {
@@ -11,6 +12,9 @@ export class OrderEventsConsumer implements OnModuleInit {
   constructor(
     private readonly prisma: PrismaService,
     private readonly rabbitmq: RabbitmqService,
+    @Optional()
+    @Inject(forwardRef(() => OrderService))
+    private readonly orderService?: OrderService,
   ) {}
 
   async onModuleInit() {
@@ -22,6 +26,7 @@ export class OrderEventsConsumer implements OnModuleInit {
           DomainEventName.DELIVERY_COMPLETED,
           DomainEventName.DELIVERY_PICKED_UP,
           DomainEventName.DELIVERY_PARTNER_ASSIGNED,
+          DomainEventName.ORDER_NO_PARTNER_CANCELLED,
         ],
         async (event) => {
           await this.handleEvent(event.eventName, event.payload);
@@ -35,7 +40,9 @@ export class OrderEventsConsumer implements OnModuleInit {
   async handleEvent(eventName: DomainEventName, payload: Record<string, unknown>) {
     const jobType = String(payload.jobType || 'FORWARD');
     const suborderId = String(payload.suborderId || '');
+    const orderId = String(payload.orderId || '');
     const returnRequestId = String(payload.returnRequestId || '');
+    const deliveryPartnerId = String(payload.deliveryPartnerId || payload.partnerId || '');
 
     try {
       if (jobType === 'REVERSE' && returnRequestId) {
@@ -58,21 +65,52 @@ export class OrderEventsConsumer implements OnModuleInit {
         return;
       }
 
+      if (eventName === DomainEventName.ORDER_NO_PARTNER_CANCELLED && orderId) {
+        await this.orderService?.cancelForNoDeliveryPartner({
+          orderId,
+          suborderId: suborderId || undefined,
+          reason:
+            typeof payload.reason === 'string'
+              ? payload.reason
+              : 'Automatic cancellation: no delivery partner accepted within 15 minutes',
+        });
+        return;
+      }
+
       if (jobType === 'FORWARD' && suborderId) {
-        if (eventName === DomainEventName.DELIVERY_PICKED_UP) {
+        if (eventName === DomainEventName.DELIVERY_PARTNER_ASSIGNED && deliveryPartnerId) {
+          await this.prisma.vendorSuborder.updateMany({
+            where: { id: suborderId },
+            data: { deliveryPartnerId },
+          });
+        } else if (eventName === DomainEventName.DELIVERY_PICKED_UP) {
           await this.prisma.vendorSuborder.updateMany({
             where: {
               id: suborderId,
-              status: { in: [SuborderStatusType.READY_FOR_PICKUP, SuborderStatusType.PROCESSING] },
+              status: {
+                in: [
+                  SuborderStatusType.READY_FOR_PICKUP,
+                  SuborderStatusType.PROCESSING,
+                  SuborderStatusType.ACCEPTED,
+                ],
+              },
             },
-            data: { status: SuborderStatusType.DISPATCHED, dispatchedAt: new Date() },
+            data: {
+              status: SuborderStatusType.DISPATCHED,
+              dispatchedAt: new Date(),
+              ...(deliveryPartnerId ? { deliveryPartnerId } : {}),
+            },
           });
         } else if (eventName === DomainEventName.DELIVERY_COMPLETED) {
           await this.prisma.vendorSuborder.updateMany({
             where: {
               id: suborderId,
               status: {
-                in: [SuborderStatusType.DISPATCHED, SuborderStatusType.READY_FOR_PICKUP],
+                in: [
+                  SuborderStatusType.DISPATCHED,
+                  SuborderStatusType.READY_FOR_PICKUP,
+                  SuborderStatusType.PROCESSING,
+                ],
               },
             },
             data: { status: SuborderStatusType.DELIVERED, deliveredAt: new Date() },

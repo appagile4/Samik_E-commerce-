@@ -8,6 +8,7 @@ export const NOTIFICATION_CATEGORIES = [
   'ORDER_UPDATE',
   'PAYMENT_UPDATE',
   'REFUND_UPDATE',
+  'RETURN_UPDATE',
   'DELIVERY_UPDATE',
   'SELLER_UPDATE',
   'ACCOUNT_UPDATE',
@@ -221,6 +222,15 @@ export class NotificationDeliveryRecord {
 
   @Prop({ type: String, default: null })
   providerMessageId!: string | null;
+
+  @Prop({ type: String, default: null, index: true })
+  expoTicketId!: string | null;
+
+  @Prop({ type: String, default: null })
+  receiptStatus!: string | null;
+
+  @Prop({ type: Date, default: null })
+  receiptCheckedAt!: Date | null;
 
   @Prop({
     default: 'QUEUED',

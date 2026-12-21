@@ -32,7 +32,6 @@ import {
   CreateSupportTicketDto,
   RegisterDevicePushTokenDto,
   ReplyReviewDto,
-  SendTestNotificationDto,
   SignedMediaRequestDto,
   TicketReplyDto,
   UnregisterDevicePushTokenDto,
@@ -40,14 +39,23 @@ import {
 import { PushDispatcherService } from './push-dispatcher.service';
 import { RealtimeGateway } from './realtime.gateway';
 import {
+  NotificationAuditLog,
+  NotificationAuditLogDocument,
+  NotificationDeliveryRecord,
+  NotificationDeliveryRecordDocument,
   NotificationPreference,
   NotificationPreferenceDocument,
 } from './notifications/notification.schemas';
 import {
+  buildNotificationRoleFilter,
+  CUSTOMER_ONLY_EVENTS,
+  DELIVERY_PARTNER_ONLY_EVENTS,
+  getAllowedRolesForDomainEvent,
   MANDATORY_SECURITY_CATEGORIES,
   mapEventCategoryFromName,
   preferenceGroupForCategory,
   validateActionUrl,
+  VENDOR_ONLY_EVENTS,
 } from './notifications/notification-helpers';
 import {
   DevicePushToken,
@@ -334,8 +342,28 @@ const EVENT_FRIENDLY_MESSAGES: Record<string, { title: string; body: string }> =
     body: 'Your package has been picked up and is on the way to your address.',
   },
   [DomainEventName.DELIVERY_COMPLETED]: {
-    title: 'Order Delivered Successfully',
-    body: 'Your package has been delivered. Thank you for shopping with Samik Shopping!',
+    title: 'Confirm Product Received',
+    body: 'Your delivery partner has handed over your order. Please confirm that you have safely received your package.',
+  },
+  [DomainEventName.DELIVERY_PICKUP_READY]: {
+    title: 'Order Ready for Pickup',
+    body: 'Seller has packed and marked the order Ready for Pickup. Proceed to pickup location.',
+  },
+  [DomainEventName.ORDER_PACKING_ESTIMATE_UPDATED]: {
+    title: 'Preparation Time Updated',
+    body: 'The seller updated estimated preparation time for your order.',
+  },
+  [DomainEventName.DELIVERY_HANDOVER_CONFIRMED]: {
+    title: 'Customer Confirmed — Package Safely Received.',
+    body: 'The customer confirmed safe receipt of their delivered order.',
+  },
+  [DomainEventName.DELIVERY_HANDOVER_ISSUE_REPORTED]: {
+    title: 'Handover Issue Reported',
+    body: 'A delivery handover issue was reported and queued for customer support resolution.',
+  },
+  [DomainEventName.ORDER_NO_PARTNER_CANCELLED]: {
+    title: 'Order Cancelled — No Delivery Partner Available',
+    body: 'No delivery partner accepted within 15 minutes. Stock has been released and prepaid refunds initiated automatically.',
   },
   [DomainEventName.DELIVERY_FAILED]: {
     title: 'Delivery Attempt Update',
@@ -475,6 +503,12 @@ export class EngagementService implements OnModuleInit {
     @Optional()
     @InjectModel(NotificationPreference.name)
     private readonly preferenceModel?: Model<NotificationPreferenceDocument>,
+    @Optional()
+    @InjectModel(NotificationDeliveryRecord.name)
+    private readonly deliveryRecordModel?: Model<NotificationDeliveryRecordDocument>,
+    @Optional()
+    @InjectModel(NotificationAuditLog.name)
+    private readonly auditLogModel?: Model<NotificationAuditLogDocument>,
   ) {
     const smtpHost = this.configService.get<string>('SMTP_HOST', '').trim();
     if (smtpHost && smtpHost !== 'smtp.example.com') {
@@ -591,6 +625,11 @@ export class EngagementService implements OnModuleInit {
           DomainEventName.DELIVERY_PAYOUT_INITIATED,
           DomainEventName.DELIVERY_PAYOUT_COMPLETED,
           DomainEventName.DELIVERY_PENALTY_UPDATED,
+          DomainEventName.ORDER_PACKING_ESTIMATE_UPDATED,
+          DomainEventName.DELIVERY_PICKUP_READY,
+          DomainEventName.DELIVERY_HANDOVER_CONFIRMED,
+          DomainEventName.DELIVERY_HANDOVER_ISSUE_REPORTED,
+          DomainEventName.ORDER_NO_PARTNER_CANCELLED,
           DomainEventName.AD_CAMPAIGN_SUBMITTED,
           DomainEventName.AD_CAMPAIGN_APPROVED,
           DomainEventName.AD_CAMPAIGN_REJECTED,
@@ -663,144 +702,291 @@ export class EngagementService implements OnModuleInit {
     }
   }
 
-  private async resolveRecipientUserIds(
+  private async resolveScopedRecipients(
     eventName: DomainEventName,
     payload: Record<string, unknown>,
-  ): Promise<string[]> {
+  ): Promise<Array<{ userId: string; role: string | null }>> {
     const recipients = new Set<string>();
-
     const addIfPresent = (val: unknown) => {
       if (typeof val === 'string' && val.trim()) recipients.add(val.trim());
     };
 
-    addIfPresent(payload.userId);
-    addIfPresent(payload.recipientUserId);
-    addIfPresent(payload.customerId);
-    addIfPresent(payload.ownerUserId);
-    addIfPresent(payload.assigneeId);
-    addIfPresent(payload.authorId);
-    addIfPresent(payload.editorId);
+    const isPartnerOnly = DELIVERY_PARTNER_ONLY_EVENTS.has(eventName);
+    const isCustomerOnly = CUSTOMER_ONLY_EVENTS.has(eventName);
+    const isVendorOnly = VENDOR_ONLY_EVENTS.has(eventName);
+    const allowedRoles = getAllowedRolesForDomainEvent(eventName);
 
-    if (
-      payload.notifyStaffAdmins === true ||
-      [
-        DomainEventName.SELLER_ONBOARDING_SUBMITTED,
-        DomainEventName.VENDOR_APPLICATION_SUBMITTED,
-        DomainEventName.SUPPORT_TICKET_ESCALATED,
-      ].includes(eventName)
-    ) {
-      try {
-        const staffAdmins = await this.notificationModel.db
-          .collection('identity_users')
-          .find(
-            {
-              role: {
-                $in: [
-                  UserRole.STAFF_ADMIN,
-                  UserRole.OPERATIONS_ADMIN,
-                  UserRole.VENDOR_VERIFICATION_ADMIN,
-                  UserRole.SUPPORT_MANAGER,
-                ],
-              },
-              isActive: { $ne: false },
-              isSuspended: { $ne: true },
-            },
-            { projection: { _id: 1 } },
-          )
-          .limit(20)
-          .toArray();
-        for (const sa of staffAdmins) {
-          if (sa?._id) recipients.add(String(sa._id));
-        }
-      } catch {
-        // optional staff admin routing
+    if (isPartnerOnly) {
+      addIfPresent(payload.userId);
+      addIfPresent(payload.recipientUserId);
+      const partnerRaw =
+        typeof payload.offeredPartnerId === 'string'
+          ? payload.offeredPartnerId.trim()
+          : typeof payload.deliveryPartnerId === 'string'
+            ? payload.deliveryPartnerId.trim()
+            : typeof payload.partnerId === 'string'
+              ? payload.partnerId.trim()
+              : '';
+      if (partnerRaw) {
+        const partnerUserId = await this.resolvePartnerUserId(partnerRaw);
+        if (partnerUserId) recipients.add(partnerUserId);
       }
-    }
+    } else if (isCustomerOnly) {
+      addIfPresent(payload.customerId);
+      addIfPresent(payload.recipientUserId);
 
-    if (payload.notifySuperAdmin === true) {
-      try {
-        const superAdmins = await this.notificationModel.db
-          .collection('identity_users')
-          .find({ role: UserRole.SUPER_ADMIN, isActive: { $ne: false } }, { projection: { _id: 1 } })
-          .limit(10)
-          .toArray();
-        for (const sa of superAdmins) {
-          if (sa?._id) recipients.add(String(sa._id));
+      const orderId = typeof payload.orderId === 'string' ? payload.orderId.trim() : '';
+      const suborderId = typeof payload.suborderId === 'string' ? payload.suborderId.trim() : '';
+      const returnRequestId =
+        typeof payload.returnRequestId === 'string' ? payload.returnRequestId.trim() : '';
+
+      const isRealPrisma =
+        typeof (this.prisma as unknown as { $connect?: unknown })?.$connect === 'function';
+      const isUuid = (v: string) =>
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
+      const canLookupId = (v: string) => !isRealPrisma || isUuid(v);
+
+      if (orderId) {
+        if (canLookupId(orderId)) {
+          const order = await this.prisma.order
+            .findUnique({ where: { id: orderId }, select: { customerId: true } })
+            .catch(() => null);
+          if (order?.customerId) recipients.add(order.customerId);
         }
-      } catch {
-        // optional superadmin lookup
+      } else if (returnRequestId) {
+        if (canLookupId(returnRequestId)) {
+          const ret = await this.prisma.returnRequest
+            .findUnique({ where: { id: returnRequestId }, select: { customerId: true } })
+            .catch(() => null);
+          if (ret?.customerId) recipients.add(ret.customerId);
+        }
+      } else if (suborderId) {
+        if (canLookupId(suborderId)) {
+          const sub = await this.prisma.vendorSuborder
+            .findUnique({ where: { id: suborderId }, select: { order: { select: { customerId: true } } } })
+            .catch(() => null);
+          if (sub?.order?.customerId) recipients.add(sub.order.customerId);
+        }
+      } else {
+        addIfPresent(payload.userId);
       }
-    }
-
-    const vendorIds = new Set<string>();
-    if (typeof payload.vendorId === 'string' && payload.vendorId.trim()) {
-      vendorIds.add(payload.vendorId.trim());
-    }
-
-    const orderId = typeof payload.orderId === 'string' ? payload.orderId.trim() : '';
-    const suborderId = typeof payload.suborderId === 'string' ? payload.suborderId.trim() : '';
-    const returnRequestId =
-      typeof payload.returnRequestId === 'string' ? payload.returnRequestId.trim() : '';
-
-    if (orderId) {
-      const order = await this.prisma.order
-        .findUnique({
-          where: { id: orderId },
-          include: { suborders: { select: { vendorId: true } } },
-        })
-        .catch(() => null);
-      if (order?.customerId) recipients.add(order.customerId);
-      if (
-        order?.suborders &&
-        [
-          DomainEventName.ORDER_CREATED,
-          DomainEventName.ORDER_PAID,
-          DomainEventName.ORDER_CANCELLED,
-        ].includes(eventName)
-      ) {
-        for (const s of order.suborders) {
+    } else if (isVendorOnly) {
+      addIfPresent(payload.ownerUserId);
+      addIfPresent(payload.recipientUserId);
+      addIfPresent(payload.userId);
+      const vendorIds = new Set<string>();
+      if (typeof payload.vendorId === 'string' && payload.vendorId.trim()) {
+        vendorIds.add(payload.vendorId.trim());
+      }
+      const orderId = typeof payload.orderId === 'string' ? payload.orderId.trim() : '';
+      const suborderId = typeof payload.suborderId === 'string' ? payload.suborderId.trim() : '';
+      if (orderId) {
+        const order = await this.prisma.order
+          .findUnique({
+            where: { id: orderId },
+            include: { suborders: { select: { vendorId: true } } },
+          })
+          .catch(() => null);
+        for (const s of order?.suborders || []) {
           if (s.vendorId) vendorIds.add(s.vendorId);
         }
+      } else if (suborderId) {
+        const sub = await this.prisma.vendorSuborder
+          .findUnique({ where: { id: suborderId }, select: { vendorId: true } })
+          .catch(() => null);
+        if (sub?.vendorId) vendorIds.add(sub.vendorId);
       }
-    } else if (returnRequestId) {
-      const ret = await this.prisma.returnRequest
-        .findUnique({
-          where: { id: returnRequestId },
-          select: { customerId: true, suborder: { select: { vendorId: true } } },
-        })
-        .catch(() => null);
-      if (ret?.customerId) recipients.add(ret.customerId);
-      if (ret?.suborder?.vendorId) vendorIds.add(ret.suborder.vendorId);
-    } else if (suborderId) {
-      const sub = await this.prisma.vendorSuborder
-        .findUnique({
-          where: { id: suborderId },
-          select: { vendorId: true, order: { select: { customerId: true } } },
-        })
-        .catch(() => null);
-      if (sub?.order?.customerId) recipients.add(sub.order.customerId);
-      if (sub?.vendorId) vendorIds.add(sub.vendorId);
-    }
+      for (const vId of vendorIds) {
+        const ownerId = await this.resolveVendorOwnerUserId(vId);
+        if (ownerId) recipients.add(ownerId);
+      }
 
-    for (const vId of vendorIds) {
-      const ownerId = await this.resolveVendorOwnerUserId(vId);
-      if (ownerId) recipients.add(ownerId);
-    }
-
-    const partnerRaw =
-      typeof payload.offeredPartnerId === 'string'
-        ? payload.offeredPartnerId.trim()
-        : typeof payload.deliveryPartnerId === 'string'
+      const partnerRaw =
+        typeof payload.deliveryPartnerId === 'string'
           ? payload.deliveryPartnerId.trim()
           : typeof payload.partnerId === 'string'
             ? payload.partnerId.trim()
             : '';
-    if (partnerRaw) {
-      const partnerUserId = await this.resolvePartnerUserId(partnerRaw);
-      if (partnerUserId) recipients.add(partnerUserId);
+      if (partnerRaw && allowedRoles && allowedRoles.includes(UserRole.DELIVERY_PARTNER)) {
+        const partnerUserId = await this.resolvePartnerUserId(partnerRaw);
+        if (partnerUserId) recipients.add(partnerUserId);
+      }
+    } else {
+      addIfPresent(payload.userId);
+      addIfPresent(payload.recipientUserId);
+      addIfPresent(payload.customerId);
+      addIfPresent(payload.ownerUserId);
+      addIfPresent(payload.assigneeId);
+      addIfPresent(payload.authorId);
+      addIfPresent(payload.editorId);
+
+      if (
+        payload.notifyStaffAdmins === true ||
+        [
+          DomainEventName.SELLER_ONBOARDING_SUBMITTED,
+          DomainEventName.VENDOR_APPLICATION_SUBMITTED,
+          DomainEventName.SUPPORT_TICKET_ESCALATED,
+          DomainEventName.ORDER_NO_PARTNER_CANCELLED,
+          DomainEventName.DELIVERY_HANDOVER_ISSUE_REPORTED,
+        ].includes(eventName)
+      ) {
+        try {
+          const staffAdmins = await this.notificationModel.db
+            .collection('identity_users')
+            .find(
+              {
+                role: {
+                  $in: [
+                    UserRole.STAFF_ADMIN,
+                    UserRole.OPERATIONS_ADMIN,
+                    UserRole.VENDOR_VERIFICATION_ADMIN,
+                    UserRole.SUPPORT_MANAGER,
+                  ],
+                },
+                isActive: { $ne: false },
+                isSuspended: { $ne: true },
+              },
+              { projection: { _id: 1 } },
+            )
+            .limit(20)
+            .toArray();
+          for (const sa of staffAdmins) {
+            if (sa?._id) recipients.add(String(sa._id));
+          }
+        } catch {
+          // optional staff admin routing
+        }
+      }
+
+      if (payload.notifySuperAdmin === true) {
+        try {
+          const superAdmins = await this.notificationModel.db
+            .collection('identity_users')
+            .find({ role: UserRole.SUPER_ADMIN, isActive: { $ne: false } }, { projection: { _id: 1 } })
+            .limit(10)
+            .toArray();
+          for (const sa of superAdmins) {
+            if (sa?._id) recipients.add(String(sa._id));
+          }
+        } catch {
+          // optional superadmin lookup
+        }
+      }
+
+      const vendorIds = new Set<string>();
+      if (typeof payload.vendorId === 'string' && payload.vendorId.trim()) {
+        vendorIds.add(payload.vendorId.trim());
+      }
+
+      const orderId = typeof payload.orderId === 'string' ? payload.orderId.trim() : '';
+      const suborderId = typeof payload.suborderId === 'string' ? payload.suborderId.trim() : '';
+      const returnRequestId =
+        typeof payload.returnRequestId === 'string' ? payload.returnRequestId.trim() : '';
+
+      if (orderId) {
+        const order = await this.prisma.order
+          .findUnique({
+            where: { id: orderId },
+            include: { suborders: { select: { vendorId: true } } },
+          })
+          .catch(() => null);
+        if (order?.customerId) recipients.add(order.customerId);
+        if (
+          order?.suborders &&
+          [
+            DomainEventName.ORDER_CREATED,
+            DomainEventName.ORDER_PAID,
+            DomainEventName.ORDER_CANCELLED,
+          ].includes(eventName)
+        ) {
+          for (const s of order.suborders) {
+            if (s.vendorId) vendorIds.add(s.vendorId);
+          }
+        }
+      } else if (returnRequestId) {
+        const ret = await this.prisma.returnRequest
+          .findUnique({
+            where: { id: returnRequestId },
+            select: { customerId: true, suborder: { select: { vendorId: true } } },
+          })
+          .catch(() => null);
+        if (ret?.customerId) recipients.add(ret.customerId);
+        if (ret?.suborder?.vendorId) vendorIds.add(ret.suborder.vendorId);
+      } else if (suborderId) {
+        const sub = await this.prisma.vendorSuborder
+          .findUnique({
+            where: { id: suborderId },
+            select: { vendorId: true, order: { select: { customerId: true } } },
+          })
+          .catch(() => null);
+        if (sub?.order?.customerId) recipients.add(sub.order.customerId);
+        if (sub?.vendorId) vendorIds.add(sub.vendorId);
+      }
+
+      for (const vId of vendorIds) {
+        const ownerId = await this.resolveVendorOwnerUserId(vId);
+        if (ownerId) recipients.add(ownerId);
+      }
+
+      const partnerRaw =
+        typeof payload.deliveryPartnerId === 'string'
+          ? payload.deliveryPartnerId.trim()
+          : typeof payload.partnerId === 'string'
+            ? payload.partnerId.trim()
+            : '';
+      if (partnerRaw && allowedRoles && allowedRoles.includes(UserRole.DELIVERY_PARTNER)) {
+        const partnerUserId = await this.resolvePartnerUserId(partnerRaw);
+        if (partnerUserId) recipients.add(partnerUserId);
+      }
     }
 
-    return Array.from(recipients);
+    const candidateIds = Array.from(recipients);
+    if (candidateIds.length === 0) return [];
+
+    const roleMap = new Map<string, string>();
+    const hasIdentityDb = Boolean(this.notificationModel?.db?.collection);
+    if (hasIdentityDb) {
+      try {
+        const validObjIds = candidateIds
+          .filter((id) => Types.ObjectId.isValid(id))
+          .map((id) => new Types.ObjectId(id));
+        if (validObjIds.length > 0) {
+          const users = await this.notificationModel.db
+            .collection('identity_users')
+            .find({ _id: { $in: validObjIds } }, { projection: { _id: 1, role: 1 } })
+            .toArray();
+          for (const u of users) {
+            if (u?._id && typeof u.role === 'string') {
+              roleMap.set(String(u._id), u.role.toUpperCase());
+            }
+          }
+        }
+      } catch {
+        // Fallback when identity_users lookup is unavailable in unit tests
+      }
+    }
+
+    const resolved: Array<{ userId: string; role: string | null }> = [];
+    for (const userId of candidateIds) {
+      const actualRole = roleMap.get(userId) ?? null;
+      if (allowedRoles) {
+        if (actualRole && !allowedRoles.includes(actualRole as UserRole)) {
+          continue;
+        }
+        resolved.push({ userId, role: actualRole || allowedRoles[0] });
+      } else {
+        resolved.push({ userId, role: actualRole });
+      }
+    }
+    return resolved;
+  }
+
+  private async resolveRecipientUserIds(
+    eventName: DomainEventName,
+    payload: Record<string, unknown>,
+  ): Promise<string[]> {
+    const resolved = await this.resolveScopedRecipients(eventName, payload);
+    return resolved.map((r) => r.userId);
   }
 
   private async sendOtpEmail(
@@ -887,7 +1073,77 @@ export class EngagementService implements OnModuleInit {
 
     if (eventName === DomainEventName.DELIVERY_LOCATION_UPDATED) {
       this.realtime.emitToDeliveryOpsAdmins('admin:delivery:partner:location', payload);
+      if (typeof payload.customerId === 'string' && payload.customerId) {
+        this.realtime.emitToUser(payload.customerId, 'delivery.partner.location', payload);
+      }
+      if (typeof payload.vendorId === 'string' && payload.vendorId) {
+        this.realtime.emitToVendor(payload.vendorId, 'delivery.partner.location', payload);
+      }
       return;
+    }
+
+    if (eventName === DomainEventName.DELIVERY_PARTNER_ASSIGNED) {
+      const targetPartnerId = String(payload.deliveryPartnerId || payload.partnerId || '');
+      if (targetPartnerId) {
+        this.realtime.emitToPartner(targetPartnerId, 'delivery.assignment.confirmed', payload);
+      }
+      if (typeof payload.vendorId === 'string' && payload.vendorId) {
+        this.realtime.emitToVendor(payload.vendorId, 'delivery.assignment.confirmed', payload);
+      }
+      this.realtime.emitToDeliveryOpsAdmins('admin:delivery:job:assigned', payload);
+    }
+
+    if (eventName === DomainEventName.DELIVERY_PICKUP_READY) {
+      const targetPartnerId = String(payload.deliveryPartnerId || payload.partnerId || '');
+      if (targetPartnerId) {
+        this.realtime.emitToPartner(targetPartnerId, 'delivery.pickup.ready', payload);
+      }
+    }
+
+    if (eventName === DomainEventName.ORDER_PACKING_ESTIMATE_UPDATED) {
+      const targetPartnerId = String(payload.deliveryPartnerId || payload.partnerId || '');
+      if (targetPartnerId) {
+        this.realtime.emitToPartner(targetPartnerId, 'delivery.packing.updated', payload);
+      }
+      if (typeof payload.vendorId === 'string' && payload.vendorId) {
+        this.realtime.emitToVendor(payload.vendorId, 'delivery.packing.updated', payload);
+      }
+      if (typeof payload.customerId === 'string' && payload.customerId) {
+        this.realtime.emitToUser(payload.customerId, 'delivery.packing.updated', payload);
+      }
+    }
+
+    if (eventName === DomainEventName.DELIVERY_HANDOVER_CONFIRMED) {
+      const targetPartnerId = String(payload.deliveryPartnerId || payload.partnerId || '');
+      if (targetPartnerId) {
+        this.realtime.emitToPartner(targetPartnerId, 'delivery.handover.confirmed', payload);
+      }
+      if (typeof payload.vendorId === 'string' && payload.vendorId) {
+        this.realtime.emitToVendor(payload.vendorId, 'delivery.handover.confirmed', payload);
+      }
+      this.realtime.emitToDeliveryOpsAdmins('admin:delivery:handover:confirmed', payload);
+    }
+
+    if (eventName === DomainEventName.DELIVERY_HANDOVER_ISSUE_REPORTED) {
+      const targetPartnerId = String(payload.deliveryPartnerId || payload.partnerId || '');
+      if (targetPartnerId) {
+        this.realtime.emitToPartner(targetPartnerId, 'delivery.handover.issue', payload);
+      }
+      if (typeof payload.vendorId === 'string' && payload.vendorId) {
+        this.realtime.emitToVendor(payload.vendorId, 'delivery.handover.issue', payload);
+      }
+      this.realtime.emitToDeliveryOpsAdmins('admin:delivery:handover:issue', payload);
+    }
+
+    if (eventName === DomainEventName.ORDER_NO_PARTNER_CANCELLED) {
+      const offeredPartnerId = String(payload.offeredPartnerId || '');
+      if (offeredPartnerId) {
+        this.realtime.emitToPartner(offeredPartnerId, 'delivery.assignment.cancelled', payload);
+      }
+      if (typeof payload.vendorId === 'string' && payload.vendorId) {
+        this.realtime.emitToVendor(payload.vendorId, 'delivery.assignment.cancelled', payload);
+      }
+      this.realtime.emitToDeliveryOpsAdmins('admin:delivery:assignment:timeout', payload);
     }
 
     if (eventName === DomainEventName.DELIVERY_DUTY_CHANGED) {
@@ -922,27 +1178,73 @@ export class EngagementService implements OnModuleInit {
       this.realtime.emitToDeliveryOpsAdmins('admin:delivery:batch:assigned', payload);
     }
 
+    if (
+      eventName === DomainEventName.ORDER_OUT_FOR_DELIVERY ||
+      eventName === DomainEventName.DELIVERY_PICKED_UP
+    ) {
+      const targetPartnerId = String(payload.deliveryPartnerId || payload.partnerId || '');
+      if (targetPartnerId) {
+        this.realtime.emitToPartner(targetPartnerId, 'delivery:pickup:verified', payload);
+      }
+      this.realtime.emitToDeliveryOpsAdmins('admin:delivery:job:picked_up', payload);
+    }
+
     if (eventName === DomainEventName.USER_LOGGED_OUT) {
       const targetUserId = typeof payload.userId === 'string' ? payload.userId.trim() : '';
-      if (targetUserId && payload.allSessions === true && this.pushTokenModel) {
-        await this.pushTokenModel
-          .updateMany(
-            { userId: targetUserId, isActive: true },
-            {
+      const sessionId = typeof payload.sessionId === 'string' ? payload.sessionId.trim() : '';
+      const deviceId = typeof payload.deviceId === 'string' ? payload.deviceId.trim() : '';
+      if (targetUserId) {
+        if (payload.allSessions === true) {
+          await this.realtime.disconnectUserSockets?.(targetUserId, 'LOGOUT_ALL_SESSIONS');
+        } else {
+          await this.realtime.disconnectSessionSockets?.(targetUserId, sessionId || null, 'LOGOUT');
+        }
+        if (this.pushTokenModel && (payload.allSessions === true || deviceId)) {
+          const tokenFilter: Record<string, unknown> = { userId: targetUserId, isActive: true };
+          if (deviceId && payload.allSessions !== true) {
+            tokenFilter.deviceId = deviceId;
+          }
+          await this.pushTokenModel
+            .updateMany(tokenFilter, {
               $set: {
                 isActive: false,
                 tokenStatus: 'LOGGED_OUT',
+                deviceStatus: 'LOGGED_OUT',
                 deactivatedAt: new Date(),
-                deactivationReason: 'LOGOUT_ALL_SESSIONS',
+                deactivationReason:
+                  payload.allSessions === true ? 'LOGOUT_ALL_SESSIONS' : 'USER_LOGOUT',
               },
-            },
-          )
-          .catch(() => undefined);
+            })
+            .catch(() => undefined);
+        }
       }
       return;
     }
 
-    const recipients = await this.resolveRecipientUserIds(eventName, payload);
+    if (eventName === DomainEventName.STAFF_ACCOUNT_SUSPENDED) {
+      const targetUserId = typeof payload.userId === 'string' ? payload.userId.trim() : '';
+      if (targetUserId) {
+        await this.realtime.disconnectUserSockets?.(targetUserId, 'ACCOUNT_SUSPENDED');
+        if (this.pushTokenModel) {
+          await this.pushTokenModel
+            .updateMany(
+              { userId: targetUserId, isActive: true },
+              {
+                $set: {
+                  isActive: false,
+                  tokenStatus: 'INVALID',
+                  deviceStatus: 'SUSPENDED',
+                  deactivatedAt: new Date(),
+                  deactivationReason: 'ACCOUNT_SUSPENDED',
+                },
+              },
+            )
+            .catch(() => undefined);
+        }
+      }
+    }
+
+    const recipients = await this.resolveScopedRecipients(eventName, payload);
 
     if (eventName === DomainEventName.ACCOUNT_INVITATION) {
       await this.sendAccountInvitationEmail(payload);
@@ -968,25 +1270,93 @@ export class EngagementService implements OnModuleInit {
       eventName,
       typeof payload.category === 'string' ? payload.category : null,
     );
-    const rawActionUrl =
-      typeof payload.actionUrl === 'string'
-        ? payload.actionUrl
-        : payload.ticketId
-          ? '/support'
-          : payload.orderId
-            ? '/account?tab=orders'
-            : payload.slug
-              ? `/blog/${String(payload.slug)}`
-              : null;
-    let actionUrl: string | null = null;
-    try {
-      actionUrl = validateActionUrl(rawActionUrl);
-    } catch {
-      actionUrl = null;
-    }
-    const enrichedMetadata = { ...payload, eventName, category, actionUrl };
 
-    for (const userId of recipients) {
+    const resolveRelatedEntity = (): { type: string | null; id: string | null } => {
+      if (typeof payload.deliveryId === 'string' && payload.deliveryId) {
+        return { type: 'DELIVERY', id: payload.deliveryId };
+      }
+      if (typeof payload.returnRequestId === 'string' && payload.returnRequestId) {
+        return { type: 'RETURN', id: payload.returnRequestId };
+      }
+      if (typeof payload.suborderId === 'string' && payload.suborderId) {
+        return { type: 'SUBORDER', id: payload.suborderId };
+      }
+      if (typeof payload.orderId === 'string' && payload.orderId) {
+        return { type: 'ORDER', id: payload.orderId };
+      }
+      if (typeof payload.ticketId === 'string' && payload.ticketId) {
+        return { type: 'SUPPORT_TICKET', id: payload.ticketId };
+      }
+      if (typeof payload.articleId === 'string' && payload.articleId) {
+        return { type: 'BLOG_ARTICLE', id: payload.articleId };
+      }
+      return { type: 'SYSTEM', id: eventId };
+    };
+    const relatedEntity = resolveRelatedEntity();
+
+    const computeRoleSafeDeepLink = (recipientRole: string | null): { actionUrl: string | null; targetApp: string } => {
+      const upperRole = String(recipientRole || '').toUpperCase();
+      let candidateUrl: string | null =
+        typeof payload.actionUrl === 'string' && payload.actionUrl.trim()
+          ? payload.actionUrl.trim()
+          : null;
+
+      if (!candidateUrl) {
+        if (upperRole === UserRole.DELIVERY_PARTNER) {
+          if (typeof payload.deliveryId === 'string' && payload.deliveryId) {
+            candidateUrl = `/orders/${payload.deliveryId}`;
+          } else if (typeof payload.ticketId === 'string' && payload.ticketId) {
+            candidateUrl = `/support/${payload.ticketId}`;
+          } else if (eventName.includes('payout') || eventName.includes('earning') || eventName.includes('deposit')) {
+            candidateUrl = '/wallet';
+          } else {
+            candidateUrl = '/notifications';
+          }
+        } else if (upperRole === UserRole.VENDOR) {
+          if (typeof payload.suborderId === 'string' && payload.suborderId) {
+            candidateUrl = `/seller/orders/${payload.suborderId}`;
+          } else if (typeof payload.orderId === 'string' && payload.orderId) {
+            candidateUrl = '/seller/orders';
+          } else {
+            candidateUrl = '/seller/notifications';
+          }
+        } else if (payload.ticketId) {
+          candidateUrl = `/support/${String(payload.ticketId)}`;
+        } else if (payload.returnRequestId) {
+          candidateUrl = `/returns/${String(payload.returnRequestId)}`;
+        } else if (payload.orderId) {
+          candidateUrl = `/orders/${String(payload.orderId)}`;
+        } else if (payload.slug) {
+          candidateUrl = `/blog/${String(payload.slug)}`;
+        }
+      }
+
+      let safeUrl: string | null = null;
+      try {
+        safeUrl = validateActionUrl(candidateUrl);
+      } catch {
+        safeUrl = null;
+      }
+
+      const targetApp =
+        upperRole === UserRole.DELIVERY_PARTNER
+          ? 'SAMIK_RIDER'
+          : upperRole === UserRole.CUSTOMER
+            ? 'SAMIK_CUSTOMER'
+            : upperRole === UserRole.VENDOR
+              ? 'SELLER_PANEL'
+              : upperRole === UserRole.BLOGGER
+                ? 'BLOGGER_PANEL'
+                : 'ADMIN_PANEL';
+
+      return { actionUrl: safeUrl, targetApp };
+    };
+
+    for (const recipient of recipients) {
+      const { userId, role } = recipient;
+      const { actionUrl, targetApp } = computeRoleSafeDeepLink(role);
+      const baseMetadata = { ...payload, eventName, category, actionUrl, deepLink: actionUrl, targetApp };
+      const enrichedMetadata = role ? { ...baseMetadata, targetRole: role } : baseMetadata;
       let allowedPushScopes: Array<'PUSH' | 'WEB_PUSH'> = ['PUSH', 'WEB_PUSH'];
       if (this.preferenceModel && !MANDATORY_SECURITY_CATEGORIES.has(category)) {
         const pref = await this.preferenceModel.findOne({ userId }).lean().catch(() => null);
@@ -1009,6 +1379,12 @@ export class EngagementService implements OnModuleInit {
         {
           $setOnInsert: {
             userId,
+            recipientRole: role,
+            notificationType: eventName,
+            relatedEntityType: relatedEntity.type,
+            relatedEntityId: relatedEntity.id,
+            targetApp,
+            deepLink: actionUrl,
             eventId,
             title,
             body,
@@ -1023,26 +1399,109 @@ export class EngagementService implements OnModuleInit {
       );
 
       if (this.redis?.client.status === 'ready') {
-        await this.redis.client.del(`notifications:unread:${userId}`).catch(() => undefined);
+        await this.redis.client
+          .del(
+            `notifications:unread:${userId}`,
+            `notifications:unread:v2:ANY:${userId}`,
+            `notifications:unread:v2:${role || 'ANY'}:${userId}`,
+          )
+          .catch(() => undefined);
       }
 
       this.realtime.emitToUser(userId, 'notification', notif);
-      if (allowedPushScopes.length > 0) {
-        await this.pushDispatcher
-          ?.sendToUser(
+
+      const now = new Date();
+      if (this.deliveryRecordModel) {
+        await this.deliveryRecordModel
+          .updateOne(
+            { idempotencyKey: `event:${eventId}:${userId}:IN_APP` },
+            {
+              $setOnInsert: {
+                campaignId: `event:${eventId}`,
+                recipientUserId: userId,
+                recipientRole: role || UserRole.CUSTOMER,
+                channel: 'IN_APP',
+                provider: 'IN_APP_SOCKET',
+                providerMessageId: String(notif._id),
+                status: 'DELIVERED',
+                attemptCount: 1,
+                lastAttemptAt: now,
+                deliveredAt: now,
+                notificationId: String(notif._id),
+                idempotencyKey: `event:${eventId}:${userId}:IN_APP`,
+                metadata: { eventName, targetApp },
+              },
+            },
+            { upsert: true },
+          )
+          .catch(() => undefined);
+      }
+
+      if (this.auditLogModel) {
+        await this.auditLogModel
+          .create({
+            actorId: typeof payload.actorId === 'string' ? payload.actorId : 'SYSTEM',
+            actorRole: 'SYSTEM',
+            action: 'SYSTEM_EVENT_NOTIFICATION_DISPATCHED',
+            campaignId: `event:${eventId}`,
+            targetId: userId,
+            metadata: {
+              eventName,
+              recipientRole: role,
+              targetApp,
+              category,
+              notificationId: String(notif._id),
+            },
+          })
+          .catch(() => undefined);
+      }
+
+      if (allowedPushScopes.length > 0 && this.pushDispatcher) {
+        const pushRes = await this.pushDispatcher
+          .sendToUser(
             userId,
             {
               notificationId: String(notif._id),
               eventId,
               title,
               body,
+              recipientRole: role,
               data: enrichedMetadata,
             },
             allowedPushScopes,
           )
-          .catch((err) =>
-            this.logger.warn(`Push dispatch error for ${userId}: ${(err as Error).message}`),
-          );
+          .catch((err) => {
+            this.logger.warn(`Push dispatch error for ${userId}: ${(err as Error).message}`);
+            return null;
+          });
+
+        if (this.deliveryRecordModel && pushRes && pushRes.attempted > 0) {
+          const pushStatus = pushRes.delivered > 0 ? 'PROVIDER_ACCEPTED' : 'FAILED';
+          await this.deliveryRecordModel
+            .updateOne(
+              { idempotencyKey: `event:${eventId}:${userId}:PUSH` },
+              {
+                $setOnInsert: {
+                  campaignId: `event:${eventId}`,
+                  recipientUserId: userId,
+                  recipientRole: role || UserRole.CUSTOMER,
+                  channel: pushRes.channels.some((c) => c.includes('WEB')) ? 'WEB_PUSH' : 'PUSH',
+                  provider: pushRes.channels.join('+') || 'EXPO',
+                  providerMessageId: pushRes.expoTicketId,
+                  expoTicketId: pushRes.expoTicketId,
+                  status: pushStatus,
+                  attemptCount: 1,
+                  lastAttemptAt: now,
+                  nextRetryAt: pushStatus === 'FAILED' ? new Date(now.getTime() + 60_000) : null,
+                  notificationId: String(notif._id),
+                  idempotencyKey: `event:${eventId}:${userId}:PUSH`,
+                  metadata: { eventName, targetApp },
+                },
+              },
+              { upsert: true },
+            )
+            .catch(() => undefined);
+        }
       }
     }
   }
@@ -1174,7 +1633,7 @@ export class EngagementService implements OnModuleInit {
     );
   }
 
-  private async enforcePushEndpointRateLimit(userId: string, bucket: 'register' | 'test', max = 25) {
+  private async enforcePushEndpointRateLimit(userId: string, bucket: 'register', max = 25) {
     if (!userId || this.redis?.client.status !== 'ready') return;
     const key = `ratelimit:push-${bucket}:${userId}`;
     try {
@@ -1209,7 +1668,11 @@ export class EngagementService implements OnModuleInit {
     return 'FCM';
   }
 
-  async registerDevicePushToken(userId: string, dto: RegisterDevicePushTokenDto) {
+  async registerDevicePushToken(
+    userId: string,
+    dto: RegisterDevicePushTokenDto,
+    verifiedRole?: string | null,
+  ) {
     if (!this.pushTokenModel) {
       throw new BadRequestException('Push token repository unavailable');
     }
@@ -1217,8 +1680,36 @@ export class EngagementService implements OnModuleInit {
     const token = dto.token.trim();
     const tokenType = this.inferPushTokenType(dto);
     const now = new Date();
+    const normalizedRole = verifiedRole ? verifiedRole.trim().toUpperCase() : null;
+    const normalizedAppName =
+      dto.appName?.trim() ||
+      (normalizedRole === UserRole.DELIVERY_PARTNER
+        ? 'Samik_Rider'
+        : dto.platform === 'web'
+          ? 'Shopixo_Web'
+          : 'Samik_App');
 
     if (dto.deviceId?.trim()) {
+      // Prevent account-switch cross-user leaks: deactivate previous users on the same physical device/app
+      await this.pushTokenModel.updateMany(
+        {
+          userId: { $ne: userId },
+          deviceId: dto.deviceId.trim(),
+          platform: dto.platform,
+          appName: { $in: [normalizedAppName, null] },
+          isActive: true,
+        },
+        {
+          $set: {
+            isActive: false,
+            tokenStatus: 'LOGGED_OUT',
+            deviceStatus: 'REVOKED',
+            deactivatedAt: now,
+            deactivationReason: 'ACCOUNT_SWITCHED_ON_DEVICE',
+          },
+        },
+      );
+
       await this.pushTokenModel.updateMany(
         {
           userId,
@@ -1230,6 +1721,7 @@ export class EngagementService implements OnModuleInit {
           $set: {
             isActive: false,
             tokenStatus: 'EXPIRED',
+            deviceStatus: 'REVOKED',
             deactivatedAt: now,
             deactivationReason: 'REPLACED_BY_NEW_DEVICE_TOKEN',
           },
@@ -1242,10 +1734,13 @@ export class EngagementService implements OnModuleInit {
       {
         $set: {
           userId,
+          role: normalizedRole,
+          appName: normalizedAppName,
           token,
           tokenType,
           platform: dto.platform,
           deviceId: dto.deviceId?.trim() || null,
+          deviceStatus: 'ACTIVE',
           appVersion: dto.appVersion?.trim() || null,
           browserName: dto.browserName?.trim() || null,
           osName: dto.osName?.trim() || null,
@@ -1266,6 +1761,8 @@ export class EngagementService implements OnModuleInit {
     return {
       registered: true,
       id: String(doc._id),
+      role: doc.role ?? null,
+      appName: doc.appName ?? null,
       tokenType: doc.tokenType,
       platform: doc.platform,
       browserName: doc.browserName ?? null,
@@ -1277,7 +1774,9 @@ export class EngagementService implements OnModuleInit {
   async unregisterDevicePushToken(userId: string, dto: UnregisterDevicePushTokenDto) {
     if (!this.pushTokenModel) return { unregistered: 0 };
     const filter: Record<string, unknown> = { userId };
-    if (dto.token?.trim()) {
+    if (dto.token?.trim() && dto.deviceId?.trim()) {
+      filter.$or = [{ token: dto.token.trim() }, { deviceId: dto.deviceId.trim() }];
+    } else if (dto.token?.trim()) {
       filter.token = dto.token.trim();
     } else if (dto.deviceId?.trim()) {
       filter.deviceId = dto.deviceId.trim();
@@ -1286,6 +1785,7 @@ export class EngagementService implements OnModuleInit {
       $set: {
         isActive: false,
         tokenStatus: 'LOGGED_OUT',
+        deviceStatus: 'LOGGED_OUT',
         deactivatedAt: new Date(),
         deactivationReason: 'USER_LOGOUT',
       },
@@ -1293,52 +1793,10 @@ export class EngagementService implements OnModuleInit {
     return { unregistered: res.modifiedCount };
   }
 
-  async sendTestNotification(user: RequestUserContext, dto: SendTestNotificationDto) {
-    await this.enforcePushEndpointRateLimit(user.userId, 'test', 15);
-    const targetUserId =
-      dto.userId?.trim() && user.role === UserRole.SUPER_ADMIN
-        ? dto.userId.trim()
-        : user.userId;
-
-    const eventId = `test-${randomUUID()}`;
-    const title = dto.title?.trim() || 'Samik Shopping Notification Active';
-    const body =
-      dto.body?.trim() ||
-      'Push and live real-time notifications are working cleanly on this device.';
-    const metadata = { screen: 'notifications', actionUrl: '/notifications', test: true };
-
-    const notif = await this.notificationModel.create({
-      userId: targetUserId,
-      eventId,
-      title,
-      body,
-      actionUrl: '/notifications',
-      channel: 'PUSH',
-      metadata,
-    });
-
-    if (this.redis?.client.status === 'ready') {
-      await this.redis.client.del(`notifications:unread:${targetUserId}`).catch(() => undefined);
-    }
-
-    this.realtime.emitToUser(targetUserId, 'notification', notif);
-    const pushResult = (await this.pushDispatcher?.sendToUser(targetUserId, {
-      notificationId: String(notif._id),
-      eventId,
-      title,
-      body,
-      data: metadata,
-    })) ?? { attempted: 0, delivered: 0, deactivated: 0, channels: [] };
-
-    return {
-      notificationId: String(notif._id),
-      targetUserId,
-      pushResult,
-    };
-  }
-
-  async listMyNotifications(userId: string) {
-    return this.notificationModel.find({ userId }).sort({ createdAt: -1 }).limit(50).lean();
+  async listMyNotifications(userId: string, userRole?: string) {
+    const roleFilter = buildNotificationRoleFilter(userRole);
+    const query = Object.keys(roleFilter).length > 0 ? { userId, ...roleFilter } : { userId };
+    return this.notificationModel.find(query).sort({ createdAt: -1 }).limit(50).lean();
   }
 
   async markNotificationRead(userId: string, notificationId: string) {

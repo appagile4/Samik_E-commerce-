@@ -3,18 +3,21 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
   Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
-import type { Model } from 'mongoose';
+import axios from 'axios';
+import { Types, type Model } from 'mongoose';
 import { CryptoSecurityUtil } from '@app/authentication';
 import {
   DeliveryDutyStatus,
   DeliveryPartnerStatus,
   DeliveryStatus,
   getVehicleCapabilities,
+  Permission,
   RequestUserContext,
   UserRole,
 } from '@app/common';
@@ -26,8 +29,11 @@ import {
   RequestDispatchDto,
   ReviewPartnerDto,
   SubmitPartnerOnboardingDto,
+  UpdateOrderPackingEstimateDto,
   UpdatePartnerLocationDto,
+  VerifySellerPickupOtpDto,
 } from './dto/logistics.dto';
+import { PredictiveDispatchService } from './predictive-dispatch.service';
 import { RouteOptimizerService } from './route-optimizer.service';
 import {
   DeliveryJob,
@@ -59,11 +65,13 @@ const DELIVERY_TRANSITIONS: Partial<Record<DeliveryStatus, DeliveryStatus[]>> = 
   ],
   [DeliveryStatus.ACCEPTED]: [
     DeliveryStatus.ARRIVING_AT_PICKUP,
+    DeliveryStatus.REACHED_PICKUP,
     DeliveryStatus.PICKED_UP,
     DeliveryStatus.CANCELLED,
   ],
   [DeliveryStatus.ASSIGNED]: [
     DeliveryStatus.ARRIVING_AT_PICKUP,
+    DeliveryStatus.REACHED_PICKUP,
     DeliveryStatus.PICKED_UP,
     DeliveryStatus.CANCELLED,
   ],
@@ -120,6 +128,7 @@ const DELIVERY_TRANSITIONS: Partial<Record<DeliveryStatus, DeliveryStatus[]>> = 
 
 @Injectable()
 export class LogisticsService {
+  private readonly logger = new Logger(LogisticsService.name);
   private readonly GEO_KEY = 'dispatch:partners:geo';
 
   constructor(
@@ -135,7 +144,117 @@ export class LogisticsService {
     private readonly warehouseModel?: Model<WarehouseDocument>,
     @Optional()
     private readonly routeOptimizer?: RouteOptimizerService,
+    @Optional()
+    private readonly predictiveDispatch?: PredictiveDispatchService,
   ) {}
+
+  private getConfigString(key: string, fallback: string): string {
+    return typeof this.configService.get === 'function'
+      ? this.configService.get<string>(key, fallback)
+      : fallback;
+  }
+
+  private getConfigNumber(key: string, fallback: number): number {
+    return typeof this.configService.get === 'function'
+      ? Number(this.configService.get<number>(key, fallback))
+      : fallback;
+  }
+
+  private estimatePartnerEarning(distanceKm: number): number {
+    return Math.max(40, Math.round(30 + Math.max(0, Number(distanceKm || 2)) * 12));
+  }
+
+  private getOtpSecret(): string {
+    return this.configService.getOrThrow<string>('OTP_HMAC_SECRET');
+  }
+
+  async ensurePickupOtpOnJob(job: DeliveryJobDocument, persist = true): Promise<string | null> {
+    if (job.jobType === 'REVERSE' || job.pickupOtpVerifiedBySeller) {
+      return null;
+    }
+    if (job.pickupOtpCode && job.pickupOtpHash) {
+      return job.pickupOtpCode;
+    }
+    const pickupOtp = CryptoSecurityUtil.generateNumericOtp(6);
+    const pickupOtpHash = CryptoSecurityUtil.hmacHash(
+      `pickup:${job.suborderId}:${pickupOtp}`,
+      this.getOtpSecret(),
+    );
+    job.pickupOtpCode = pickupOtp;
+    job.pickupOtpHash = pickupOtpHash;
+    if (persist) {
+      await job.save();
+    }
+    return pickupOtp;
+  }
+
+  private buildInternalHeaders(): Record<string, string> {
+    const secret = this.configService.getOrThrow<string>('INTERNAL_SERVICE_SECRET');
+    const ctx: RequestUserContext = {
+      userId: 'logistics-service',
+      email: 'logistics@shopixo.internal',
+      role: UserRole.SUPER_ADMIN,
+      permissions: Object.values(Permission),
+    };
+    const encoded = Buffer.from(JSON.stringify(ctx), 'utf8').toString('base64');
+    return {
+      'x-internal-user-context': encoded,
+      'x-internal-signature': CryptoSecurityUtil.hmacHash(encoded, secret),
+      'x-internal-service-caller': 'logistics-service',
+    };
+  }
+
+  private async publishOrFallbackEvent(
+    eventName: DomainEventName,
+    payload: Record<string, unknown>,
+  ): Promise<void> {
+    const published = await this.rabbitmq
+      .publish(eventName, payload, { producer: 'logistics-service' })
+      .catch(() => false);
+    if (published) return;
+
+    const engagementEvents = new Set<DomainEventName>([
+      DomainEventName.DELIVERY_ASSIGNMENT_REQUESTED,
+      DomainEventName.DELIVERY_OFFER_EXPIRED,
+      DomainEventName.DELIVERY_PARTNER_ASSIGNED,
+      DomainEventName.DELIVERY_BATCH_ASSIGNED,
+      DomainEventName.DELIVERY_DUTY_CHANGED,
+      DomainEventName.ORDER_OUT_FOR_DELIVERY,
+      DomainEventName.ORDER_PACKING_ESTIMATE_UPDATED,
+      DomainEventName.DELIVERY_PICKUP_READY,
+      DomainEventName.DELIVERY_HANDOVER_CONFIRMED,
+      DomainEventName.DELIVERY_HANDOVER_ISSUE_REPORTED,
+      DomainEventName.ORDER_NO_PARTNER_CANCELLED,
+    ]);
+    const orderEvents = new Set<DomainEventName>([
+      DomainEventName.DELIVERY_PICKED_UP,
+      DomainEventName.DELIVERY_COMPLETED,
+      DomainEventName.DELIVERY_PARTNER_ASSIGNED,
+      DomainEventName.ORDER_NO_PARTNER_CANCELLED,
+    ]);
+
+    const headers = this.buildInternalHeaders();
+    if (engagementEvents.has(eventName)) {
+      const engagementUrl = this.getConfigString('ENGAGEMENT_SERVICE_URL', 'http://localhost:3010');
+      await axios
+        .post(`${engagementUrl}/notifications/internal/dispatch`, { eventName, payload }, { headers, timeout: 4000 })
+        .catch((err: unknown) => {
+          this.logger.debug(
+            `Engagement fallback skipped (${eventName}): ${err instanceof Error ? err.message : String(err)}`,
+          );
+        });
+    }
+    if (orderEvents.has(eventName)) {
+      const orderUrl = this.getConfigString('ORDER_SERVICE_URL', 'http://localhost:3006');
+      await axios
+        .post(`${orderUrl}/orders/internal/delivery-sync`, { eventName, payload }, { headers, timeout: 4000 })
+        .catch((err: unknown) => {
+          this.logger.debug(
+            `Order sync fallback skipped (${eventName}): ${err instanceof Error ? err.message : String(err)}`,
+          );
+        });
+    }
+  }
 
   async submitOnboarding(userId: string, dto: SubmitPartnerOnboardingDto) {
     return this.partnerModel.findOneAndUpdate(
@@ -168,9 +287,31 @@ export class LogisticsService {
       });
     }
     partner.isOnline = isOnline;
+    if (isOnline) {
+      partner.dutyStatus =
+        partner.activeDeliveriesCount > 0 ? DeliveryDutyStatus.DELIVERING : DeliveryDutyStatus.ONLINE;
+      partner.lastHeartbeatAt = new Date();
+    } else {
+      partner.dutyStatus =
+        partner.activeDeliveriesCount > 0 ? DeliveryDutyStatus.DELIVERING : DeliveryDutyStatus.OFFLINE;
+    }
     await partner.save();
     if (!isOnline) {
       await this.redis.client.zrem(this.GEO_KEY, partner.id).catch(() => undefined);
+      if (partner.currentOfferedDeliveryId) {
+        const offeredJob = await this.jobModel.findById(partner.currentOfferedDeliveryId);
+        await this.predictiveDispatch?.releasePartnerOfferSlot(partner.id, partner.currentOfferedDeliveryId);
+        if (offeredJob && offeredJob.offeredPartnerId === partner.id && offeredJob.status === DeliveryStatus.ASSIGNMENT_OFFERED) {
+          await this.predictiveDispatch?.markOfferStatus(offeredJob.id, partner.id, 'EXPIRED');
+          if (!offeredJob.rejectedPartnerIds.includes(partner.id)) {
+            offeredJob.rejectedPartnerIds.push(partner.id);
+          }
+          offeredJob.offeredPartnerId = null;
+          offeredJob.status = DeliveryStatus.SEARCHING_PARTNER;
+          await offeredJob.save();
+          await this.offerToNextPartner(offeredJob).catch(() => undefined);
+        }
+      }
     }
     return partner;
   }
@@ -178,21 +319,31 @@ export class LogisticsService {
   async updateLocation(userId: string, dto: UpdatePartnerLocationDto) {
     const partner = await this.partnerModel.findOne({ userId });
     if (!partner) throw new NotFoundException('Partner not found');
+    const hasActiveJob = (partner.activeDeliveriesCount || 0) > 0;
     if (
       (partner.status !== DeliveryPartnerStatus.APPROVED &&
         partner.status !== DeliveryPartnerStatus.ACTIVE) ||
-      !partner.isOnline
+      (!partner.isOnline && !hasActiveJob)
     ) {
       throw new ForbiddenException('Partner must be approved and online to stream location');
     }
     partner.lastLat = dto.lat;
     partner.lastLng = dto.lng;
     partner.lastLocationAt = new Date();
+    partner.lastHeartbeatAt = new Date();
     await partner.save();
 
     await this.redis
       .updateGeoLocation(this.GEO_KEY, partner.id, dto.lng, dto.lat)
       .catch(() => undefined);
+    await this.predictiveDispatch?.recordPartnerLocation({
+      partnerId: partner.id,
+      deliveryId: partner.activeForwardDeliveryId || null,
+      lat: dto.lat,
+      lng: dto.lng,
+      heading: dto.heading,
+      speedKmh: dto.speedKmh,
+    });
     return { updated: true, lat: dto.lat, lng: dto.lng };
   }
 
@@ -201,15 +352,52 @@ export class LogisticsService {
       suborderId: dto.suborderId,
       jobType: 'FORWARD',
     });
-    if (existing) return { job: existing };
+    if (existing) {
+      if (dto.preparationStatus === 'READY_FOR_PICKUP' && existing.preparationStatus !== 'READY_FOR_PICKUP') {
+        const now = new Date();
+        existing.preparationStatus = 'READY_FOR_PICKUP';
+        existing.packingReadyAt = now;
+        await existing.save();
+        await this.predictiveDispatch?.logDeliveryEvent({
+          deliveryId: existing.id,
+          orderId: existing.orderId,
+          suborderId: existing.suborderId,
+          partnerId: existing.assignedPartnerId,
+          eventType: 'SELLER_MARKED_READY_FOR_PICKUP',
+          actorId: existing.vendorId,
+          actorRole: UserRole.VENDOR,
+          note: 'Seller marked package READY_FOR_PICKUP',
+        });
+        if (existing.assignedPartnerId) {
+          const partner = await this.partnerModel.findById(existing.assignedPartnerId).lean().catch(() => null);
+          if (partner?.userId) {
+            await this.publishOrFallbackEvent(DomainEventName.DELIVERY_PICKUP_READY, {
+              deliveryId: existing.id,
+              orderId: existing.orderId,
+              suborderId: existing.suborderId,
+              vendorId: existing.vendorId,
+              sellerName: existing.sellerName,
+              pickupAddress: existing.pickupAddress,
+              partnerId: existing.assignedPartnerId,
+              userId: partner.userId,
+              readyAt: now.toISOString(),
+            });
+          }
+        }
+      }
+      return { job: existing };
+    }
 
     const deliveryOtp = CryptoSecurityUtil.generateNumericOtp(6);
-    const secret = this.configService.getOrThrow<string>('OTP_HMAC_SECRET');
+    const secret = this.getOtpSecret();
     const deliveryOtpHash = CryptoSecurityUtil.hmacHash(`${dto.suborderId}:${deliveryOtp}`, secret);
+    const pickupOtp = CryptoSecurityUtil.generateNumericOtp(6);
+    const pickupOtpHash = CryptoSecurityUtil.hmacHash(`pickup:${dto.suborderId}:${pickupOtp}`, secret);
 
     let pickupLat = dto.pickupLat;
     let pickupLng = dto.pickupLng;
     let pickupAddress = dto.pickupAddress || null;
+    let sellerName = dto.sellerName || null;
     if (this.warehouseModel && dto.vendorId) {
       const wh = await this.warehouseModel
         .findOne({ $or: [{ vendorId: dto.vendorId }, { sellerId: dto.vendorId }], isPrimary: true })
@@ -223,8 +411,36 @@ export class LogisticsService {
         if (!pickupAddress) {
           pickupAddress = `${wh.warehouseName}, ${wh.address}, ${wh.city}`;
         }
+        if (!sellerName) sellerName = wh.warehouseName;
       }
     }
+
+    if ((!pickupAddress || !sellerName || (pickupLat === 27.7172 && pickupLng === 85.324)) && this.jobModel.db) {
+      const storeQuery = Types.ObjectId.isValid(dto.storeId)
+        ? { $or: [{ _id: new Types.ObjectId(dto.storeId) }, { vendorId: dto.vendorId }] }
+        : { vendorId: dto.vendorId };
+      const store = await this.jobModel.db
+        .collection('vendor_stores')
+        .findOne(storeQuery)
+        .catch(() => null);
+      if (store) {
+        if (typeof store.latitude === 'number' && typeof store.longitude === 'number') {
+          pickupLat = store.latitude;
+          pickupLng = store.longitude;
+        }
+        if (!sellerName && typeof store.shopName === 'string') {
+          sellerName = store.shopName;
+        }
+        if (!pickupAddress) {
+          pickupAddress = [store.shopName, store.street, store.municipality, store.district]
+            .filter((part) => typeof part === 'string' && part.trim().length > 0)
+            .join(', ');
+        }
+      }
+    }
+
+    const resolvedPickupAddress = pickupAddress || sellerName || `Store ${dto.storeId.slice(-6)}`;
+    const resolvedDropAddress = dto.dropAddress || 'Customer Delivery Address';
 
     const route = this.routeOptimizer
       ? await this.routeOptimizer
@@ -235,14 +451,39 @@ export class LogisticsService {
           .catch(() => null)
       : null;
 
+    const now = new Date();
+    const opsCfg = this.predictiveDispatch ? await this.predictiveDispatch.getOpsConfig().catch(() => null) : null;
+    const maxAssignmentMinutes = Math.max(1, opsCfg?.maxAssignmentMinutes ?? 15);
+    const packingEst = this.predictiveDispatch
+      ? await this.predictiveDispatch.resolvePackingEstimate(dto.vendorId, {
+          customMinutes: dto.packingDurationMin,
+          categorySlug: dto.categorySlug,
+          productIds: dto.productIds,
+          now,
+        })
+      : {
+          packingDurationMin: typeof dto.packingDurationMin === 'number' ? dto.packingDurationMin : 15,
+          packingReadyAt: new Date(
+            now.getTime() + (typeof dto.packingDurationMin === 'number' ? dto.packingDurationMin : 15) * 60_000,
+          ),
+        };
+    const isAlreadyReady = dto.preparationStatus === 'READY_FOR_PICKUP';
+    const effectivePackingReadyAt = isAlreadyReady ? now : packingEst.packingReadyAt;
+    const resolvedCustomerId =
+      dto.customerId ||
+      (this.predictiveDispatch ? await this.predictiveDispatch.resolveOrderCustomerId(dto.orderId) : null);
+
     const packageWeightKg = dto.packageWeightKg ?? 1;
     const isHeavyOrBulk = Boolean(dto.isHeavyOrBulk || packageWeightKg > 25);
 
     const job = await this.jobModel.create({
       ...dto,
+      customerId: resolvedCustomerId,
       pickupLat,
       pickupLng,
-      pickupAddress,
+      pickupAddress: resolvedPickupAddress,
+      dropAddress: resolvedDropAddress,
+      sellerName: sellerName || 'Shopixo Seller Hub',
       distanceKm: route?.distanceKm ?? dto.distanceKm,
       estimatedDurationMin: route?.durationMin ?? Math.max(10, Math.round((dto.distanceKm || 2) * 4)),
       routePolyline: route?.polyline ?? null,
@@ -252,16 +493,39 @@ export class LogisticsService {
       taskKind: 'FORWARD',
       dispatchUniqueKey: `FORWARD:${dto.suborderId}`,
       codAmountToCollect: dto.codAmountToCollect ?? '0.00',
+      packingDurationMin: isAlreadyReady ? 0 : packingEst.packingDurationMin,
+      packingReadyAt: effectivePackingReadyAt,
+      preparationStatus: dto.preparationStatus || 'PACKING',
+      assignmentDeadlineAt: new Date(now.getTime() + maxAssignmentMinutes * 60_000),
+      handoverStatus: 'PENDING',
       status: DeliveryStatus.SEARCHING_PARTNER,
       deliveryOtpHash,
+      pickupOtpHash,
+      pickupOtpCode: pickupOtp,
+      pickupOtpVerifiedBySeller: false,
       statusHistory: [
         {
           from: null,
           to: DeliveryStatus.SEARCHING_PARTNER,
           actorId: 'SYSTEM',
-          at: new Date().toISOString(),
+          at: now.toISOString(),
         },
       ],
+    });
+
+    await this.predictiveDispatch?.logDeliveryEvent({
+      deliveryId: job.id,
+      orderId: job.orderId,
+      suborderId: job.suborderId,
+      eventType: 'DELIVERY_JOB_CREATED',
+      toStatus: DeliveryStatus.SEARCHING_PARTNER,
+      actorId: dto.vendorId,
+      actorRole: UserRole.VENDOR,
+      metadata: {
+        packingDurationMin: job.packingDurationMin,
+        packingReadyAt: job.packingReadyAt?.toISOString(),
+        assignmentDeadlineAt: job.assignmentDeadlineAt?.toISOString(),
+      },
     });
 
     await this.offerToNextPartner(job);
@@ -269,11 +533,88 @@ export class LogisticsService {
     return { job, deliveryOtpForCustomerNotification: deliveryOtp };
   }
 
+  async cancelJobForNoPartnerTimeout(job: DeliveryJobDocument): Promise<DeliveryJobDocument> {
+    if (
+      job.assignedPartnerId ||
+      job.status === DeliveryStatus.CANCELLED ||
+      job.status === DeliveryStatus.DELIVERED ||
+      job.status === DeliveryStatus.RETURN_DELIVERED
+    ) {
+      return job;
+    }
+
+    const now = new Date();
+    const prevStatus = job.status;
+    const prevOfferedPartner = job.offeredPartnerId;
+    if (prevOfferedPartner) {
+      await this.predictiveDispatch?.markOfferStatus(job.id, prevOfferedPartner, 'CANCELLED');
+      await this.predictiveDispatch?.releasePartnerOfferSlot(prevOfferedPartner, job.id);
+    }
+
+    job.offeredPartnerId = null;
+    job.offerExpiresAt = null;
+    job.status = DeliveryStatus.CANCELLED;
+    job.statusHistory.push({
+      from: prevStatus,
+      to: DeliveryStatus.CANCELLED,
+      actorId: 'DISPATCH_TIMEOUT_WATCHDOG',
+      note: 'NO_DELIVERY_PARTNER_AVAILABLE_15M_TIMEOUT',
+      at: now.toISOString(),
+    });
+    await job.save();
+
+    await this.predictiveDispatch?.logDeliveryEvent({
+      deliveryId: job.id,
+      orderId: job.orderId,
+      suborderId: job.suborderId,
+      partnerId: prevOfferedPartner,
+      eventType: 'ORDER_NO_PARTNER_CANCELLED',
+      fromStatus: prevStatus,
+      toStatus: DeliveryStatus.CANCELLED,
+      actorId: 'SYSTEM',
+      actorRole: 'SYSTEM',
+      note: 'Cancelled automatically: no delivery partner accepted within maximum assignment window',
+    });
+
+    const customerId =
+      job.customerId ||
+      (this.predictiveDispatch ? await this.predictiveDispatch.resolveOrderCustomerId(job.orderId) : null);
+
+    await this.publishOrFallbackEvent(DomainEventName.ORDER_NO_PARTNER_CANCELLED, {
+      deliveryId: job.id,
+      orderId: job.orderId,
+      suborderId: job.suborderId,
+      vendorId: job.vendorId,
+      customerId,
+      userId: customerId,
+      sellerName: job.sellerName,
+      reason: 'NO_DELIVERY_PARTNER_AVAILABLE',
+      cancelledAt: now.toISOString(),
+    });
+
+    return job;
+  }
+
   async offerToNextPartner(job: DeliveryJobDocument): Promise<DeliveryJobDocument> {
-    const searchRadiusKm = Number(this.configService.get<number>('DISPATCH_SEARCH_RADIUS_KM', 8));
-    const offerTimeoutSec = Number(
-      this.configService.get<number>('DISPATCH_OFFER_TIMEOUT_SEC', 45),
-    );
+    if (
+      job.assignedPartnerId ||
+      job.status === DeliveryStatus.CANCELLED ||
+      job.status === DeliveryStatus.DELIVERED ||
+      job.status === DeliveryStatus.RETURN_DELIVERED
+    ) {
+      return job;
+    }
+
+    if (job.assignmentDeadlineAt && new Date(job.assignmentDeadlineAt).getTime() <= Date.now()) {
+      return this.cancelJobForNoPartnerTimeout(job);
+    }
+
+    const opsCfg = this.predictiveDispatch ? await this.predictiveDispatch.getOpsConfig().catch(() => null) : null;
+    const searchRadiusKm = opsCfg?.assignmentRadiusKm ?? this.getConfigNumber('DISPATCH_SEARCH_RADIUS_KM', 8);
+    const offerTimeoutSec =
+      opsCfg?.offerCountdownSeconds ?? this.getConfigNumber('DISPATCH_OFFER_TIMEOUT_SEC', 45);
+    const maxConcurrent = Math.max(1, opsCfg?.maxConcurrentDeliveriesPerPartner ?? 1);
+
     let candidateIds: string[] = [];
     try {
       const nearby = await this.redis.findNearbyGeoMembers(
@@ -287,80 +628,188 @@ export class LogisticsService {
       candidateIds = [];
     }
 
-    const baseFilter: Record<string, unknown> = {
-      status: { $in: [DeliveryPartnerStatus.APPROVED, DeliveryPartnerStatus.ACTIVE] },
-      isOnline: true,
-      securityDepositStatus: { $nin: ['PENDING', 'PARTIALLY_PAID'] },
-      _id: { $nin: job.rejectedPartnerIds },
-      $expr: { $lt: ['$activeDeliveriesCount', '$maxConcurrentDeliveries'] },
+    const buildFilter = (geoIds: string[]) => {
+      const filter: Record<string, unknown> = {
+        status: { $in: [DeliveryPartnerStatus.APPROVED, DeliveryPartnerStatus.ACTIVE] },
+        isOnline: true,
+        dutyStatus: DeliveryDutyStatus.ONLINE,
+        securityDepositStatus: { $nin: ['PENDING', 'PARTIALLY_PAID'] },
+        currentOfferedDeliveryId: null,
+        activeForwardDeliveryId: null,
+        _id: { $nin: job.rejectedPartnerIds },
+        $expr: { $lt: ['$activeDeliveriesCount', maxConcurrent] },
+      };
+      if (job.isHeavyOrBulk || (job.packageWeightKg ?? 0) > 25) {
+        filter.vehicleType = { $in: ['THREE_WHEELER', 'FOUR_WHEELER', 'VAN'] };
+      }
+      if (job.zoneId) {
+        filter.$or = [{ assignedZoneId: job.zoneId }, { assignedZoneId: null }];
+      }
+      if (geoIds.length > 0) {
+        filter._id = { $in: geoIds, $nin: job.rejectedPartnerIds };
+      }
+      return filter;
     };
-    if (job.isHeavyOrBulk || (job.packageWeightKg ?? 0) > 25) {
-      baseFilter.vehicleType = { $in: ['THREE_WHEELER', 'FOUR_WHEELER', 'VAN'] };
-    }
-    if (job.zoneId) {
-      baseFilter.$or = [{ assignedZoneId: job.zoneId }, { assignedZoneId: null }];
-    }
-    if (candidateIds.length > 0) {
-      baseFilter._id = { $in: candidateIds, $nin: job.rejectedPartnerIds };
-    }
 
-    const candidates = await this.partnerModel
-      .find(baseFilter)
+    const pickFallbackCandidate = (list: DeliveryPartnerDocument[]) =>
+      list.find((p) => {
+        const caps = getVehicleCapabilities(p.vehicleType);
+        const maxKm = Math.max(p.maxDistanceKm || caps.defaultMaxDistanceKm, caps.defaultMaxDistanceKm);
+        const maxKg = Math.max(p.vehicleCapacityKg || caps.defaultMaxWeightKg, caps.defaultMaxWeightKg);
+        if ((job.distanceKm || 0) > maxKm) return false;
+        if ((job.packageWeightKg || 0) > maxKg) return false;
+        return true;
+      });
+
+    let candidates = await this.partnerModel
+      .find(buildFilter(candidateIds))
       .sort({ activeDeliveriesCount: 1, acceptanceRatePct: -1 })
-      .limit(15);
+      .limit(25);
 
-    const candidate = candidates.find((p) => {
-      const caps = getVehicleCapabilities(p.vehicleType);
-      const maxKm = Math.max(p.maxDistanceKm || caps.defaultMaxDistanceKm, caps.defaultMaxDistanceKm);
-      const maxKg = Math.max(p.vehicleCapacityKg || caps.defaultMaxWeightKg, caps.defaultMaxWeightKg);
-      if ((job.distanceKm || 0) > maxKm) return false;
-      if ((job.packageWeightKg || 0) > maxKg) return false;
-      return true;
-    });
+    if (candidates.length === 0 && candidateIds.length > 0) {
+      // Query online partners whose Mongo GPS is within radius (Redis geo might not be populated yet in dev)
+      candidates = await this.partnerModel
+        .find(buildFilter([]))
+        .sort({ activeDeliveriesCount: 1, acceptanceRatePct: -1 })
+        .limit(25);
+    }
 
-    if (!candidate) {
+    let chosenCandidate: DeliveryPartnerDocument | undefined;
+    let chosenTravelMinutes: number | null = null;
+    let chosenEstimatedArrivalAt: Date | null = null;
+    let chosenDistanceToSellerKm: number | null = null;
+    let chosenScore: number | null = null;
+    let chosenBreakdown: Record<string, number> | null = null;
+
+    if (this.predictiveDispatch) {
+      const scoredList = await this.predictiveDispatch.scoreCandidatesForJob(job, candidates);
+      for (const entry of scoredList) {
+        const claimed = await this.predictiveDispatch.claimPartnerOfferSlot(
+          String(entry.partner._id),
+          job.id,
+          maxConcurrent,
+        );
+        if (!claimed) continue;
+        chosenCandidate = entry.partner;
+        chosenTravelMinutes = entry.travelMinutes;
+        chosenEstimatedArrivalAt = entry.estimatedArrivalAt;
+        chosenDistanceToSellerKm = entry.distanceToSellerKm;
+        chosenScore = entry.score;
+        chosenBreakdown = {
+          ...entry.scoreBreakdown,
+          arrivalDiffMinutes: entry.arrivalDiffMinutes,
+          remainingPackingMinutes: entry.remainingPackingMinutes,
+        };
+        break;
+      }
+    } else {
+      chosenCandidate = pickFallbackCandidate(candidates);
+    }
+
+    if (!chosenCandidate) {
       job.status = DeliveryStatus.SEARCHING_PARTNER;
       job.offeredPartnerId = null;
       await job.save();
       return job;
     }
 
-    job.offeredPartnerId = candidate.id;
-    job.offerExpiresAt = new Date(Date.now() + offerTimeoutSec * 1000);
+    const offerExpiresAt = new Date(Date.now() + offerTimeoutSec * 1000);
+    job.offeredPartnerId = chosenCandidate.id;
+    job.offerExpiresAt = offerExpiresAt;
     job.status = DeliveryStatus.ASSIGNMENT_OFFERED;
+    if (chosenTravelMinutes !== null) job.partnerTravelMinutes = chosenTravelMinutes;
+    if (chosenEstimatedArrivalAt) job.partnerEstimatedArrivalAt = chosenEstimatedArrivalAt;
+    if (chosenScore !== null) job.selectionScore = chosenScore;
+    if (chosenBreakdown) job.selectionBreakdown = chosenBreakdown;
     job.statusHistory.push({
       from: DeliveryStatus.SEARCHING_PARTNER,
       to: DeliveryStatus.ASSIGNMENT_OFFERED,
       actorId: 'DISPATCH_ENGINE',
-      note: `Offered to partner ${candidate.id}`,
+      note: `Predictively offered to partner ${chosenCandidate.id}${chosenScore !== null ? ` (score ${chosenScore})` : ''}`,
       at: new Date().toISOString(),
     });
     await job.save();
 
-    await this.rabbitmq
-      .publish(
-        DomainEventName.DELIVERY_ASSIGNMENT_REQUESTED,
-        {
-          deliveryId: job.id,
-          orderId: job.orderId,
-          suborderId: job.suborderId,
-          taskKind: job.taskKind || job.jobType || 'FORWARD',
-          offeredPartnerId: candidate.id,
-          userId: candidate.userId,
-          distanceKm: job.distanceKm,
-          estimatedDurationMin: job.estimatedDurationMin,
-          codAmountToCollect: job.codAmountToCollect,
-          pickupLat: job.pickupLat,
-          pickupLng: job.pickupLng,
-          dropLat: job.dropLat,
-          dropLng: job.dropLng,
-          pickupAddress: job.pickupAddress,
-          dropAddress: job.dropAddress,
-          offerExpiresAt: job.offerExpiresAt.toISOString(),
+    if (this.predictiveDispatch && chosenEstimatedArrivalAt && chosenTravelMinutes !== null) {
+      await this.predictiveDispatch.recordOfferCreated({
+        job,
+        expiresAt: offerExpiresAt,
+        scored: {
+          partner: chosenCandidate,
+          travelMinutes: chosenTravelMinutes,
+          distanceToSellerKm: chosenDistanceToSellerKm ?? 0,
+          estimatedArrivalAt: chosenEstimatedArrivalAt,
+          remainingPackingMinutes: Number(chosenBreakdown?.remainingPackingMinutes ?? 0),
+          arrivalDiffMinutes: Number(chosenBreakdown?.arrivalDiffMinutes ?? 0),
+          score: chosenScore ?? 0,
+          scoreBreakdown: {
+            arrivalMatchScore: Number(chosenBreakdown?.arrivalMatchScore ?? 0),
+            travelTimeScore: Number(chosenBreakdown?.travelTimeScore ?? 0),
+            freshnessScore: Number(chosenBreakdown?.freshnessScore ?? 0),
+            reliabilityScore: Number(chosenBreakdown?.reliabilityScore ?? 0),
+            workloadScore: Number(chosenBreakdown?.workloadScore ?? 0),
+          },
         },
-        { producer: 'logistics-service' },
-      )
-      .catch(() => undefined);
+      });
+      await this.predictiveDispatch.logDeliveryEvent({
+        deliveryId: job.id,
+        orderId: job.orderId,
+        suborderId: job.suborderId,
+        partnerId: chosenCandidate.id,
+        eventType: 'DELIVERY_OFFER_SENT',
+        fromStatus: DeliveryStatus.SEARCHING_PARTNER,
+        toStatus: DeliveryStatus.ASSIGNMENT_OFFERED,
+        actorId: 'DISPATCH_ENGINE',
+        actorRole: 'SYSTEM',
+        metadata: {
+          score: chosenScore,
+          travelMinutes: chosenTravelMinutes,
+          estimatedArrivalAt: chosenEstimatedArrivalAt.toISOString(),
+          packingReadyAt: job.packingReadyAt?.toISOString() ?? null,
+        },
+      });
+    }
+
+    const estEarning = this.estimatePartnerEarning(job.distanceKm);
+    await this.publishOrFallbackEvent(DomainEventName.DELIVERY_ASSIGNMENT_REQUESTED, {
+      _id: job.id,
+      id: job.id,
+      deliveryId: job.id,
+      deliveryNumber: `DLV-${job.id.slice(-6).toUpperCase()}`,
+      orderId: job.orderId,
+      suborderId: job.suborderId,
+      jobType: job.jobType || 'FORWARD',
+      taskKind: job.taskKind || job.jobType || 'FORWARD',
+      status: job.status,
+      offeredPartnerId: chosenCandidate.id,
+      userId: chosenCandidate.userId,
+      distanceKm: job.distanceKm,
+      distanceToSellerKm: chosenDistanceToSellerKm,
+      estimatedDurationMin: job.estimatedDurationMin,
+      travelMinutesToSeller: chosenTravelMinutes,
+      partnerTravelMinutes: chosenTravelMinutes,
+      partnerEstimatedArrivalAt: chosenEstimatedArrivalAt?.toISOString() ?? null,
+      packingDurationMin: job.packingDurationMin ?? 15,
+      packingReadyAt: job.packingReadyAt ? new Date(job.packingReadyAt).toISOString() : null,
+      preparationStatus: job.preparationStatus || 'PACKING',
+      selectionScore: chosenScore,
+      offerTimeoutSec,
+      assignmentDeadlineAt: job.assignmentDeadlineAt
+        ? new Date(job.assignmentDeadlineAt).toISOString()
+        : null,
+      payoutAmount: estEarning,
+      estimatedEarning: estEarning,
+      codAmountToCollect: Number(job.codAmountToCollect || 0),
+      pickupLat: job.pickupLat,
+      pickupLng: job.pickupLng,
+      dropLat: job.dropLat,
+      dropLng: job.dropLng,
+      sellerName: job.sellerName || 'Shopixo Seller',
+      customerName: job.customerName || 'Customer',
+      pickupAddress: job.pickupAddress || 'Seller Pickup Point',
+      dropAddress: job.dropAddress || 'Customer Delivery Address',
+      offerExpiresAt: job.offerExpiresAt.toISOString(),
+    });
 
     return job;
   }
@@ -384,8 +833,32 @@ export class LogisticsService {
       });
     }
 
+    const opsCfg = this.predictiveDispatch ? await this.predictiveDispatch.getOpsConfig().catch(() => null) : null;
+    const maxConc = Math.max(1, opsCfg?.maxConcurrentDeliveriesPerPartner ?? 1);
+    if ((partner.activeDeliveriesCount || 0) >= maxConc || (partner.activeForwardDeliveryId && partner.activeForwardDeliveryId !== deliveryId)) {
+      throw new ConflictException({
+        message: 'You already have an active delivery in progress. Complete it before accepting another offer.',
+        errorCode: 'PARTNER_ALREADY_ON_DELIVERY',
+      });
+    }
+
     return this.redis.withDistributedLock(`dispatch:accept:${deliveryId}`, 5000, async () => {
       const existing = await this.jobModel.findById(deliveryId).lean();
+      if (!existing) {
+        throw new NotFoundException('Delivery job not found');
+      }
+      if (
+        existing.offeredPartnerId === partner.id &&
+        existing.offerExpiresAt &&
+        new Date(existing.offerExpiresAt).getTime() < Date.now()
+      ) {
+        await this.predictiveDispatch?.markOfferStatus(deliveryId, partner.id, 'EXPIRED');
+        await this.predictiveDispatch?.releasePartnerOfferSlot(partner.id, deliveryId);
+        throw new ConflictException({
+          message: 'This delivery offer has expired',
+          errorCode: 'OFFER_EXPIRED',
+        });
+      }
       const targetStatus =
         existing?.jobType === 'REVERSE'
           ? DeliveryStatus.RETURN_PICKUP_ASSIGNED
@@ -394,15 +867,28 @@ export class LogisticsService {
       const job = await this.jobModel.findOneAndUpdate(
         {
           _id: deliveryId,
-          status: DeliveryStatus.ASSIGNMENT_OFFERED,
-          offeredPartnerId: partner.id,
-          offerExpiresAt: { $gt: new Date() },
+          $or: [
+            {
+              offeredPartnerId: partner.id,
+              status: { $in: [DeliveryStatus.ASSIGNMENT_OFFERED, DeliveryStatus.OFFERED] },
+            },
+            {
+              assignedPartnerId: null,
+              status: { $in: [DeliveryStatus.SEARCHING_PARTNER, DeliveryStatus.CREATED] },
+              rejectedPartnerIds: { $ne: partner.id },
+            },
+          ],
         },
         {
-          $set: { status: targetStatus, assignedPartnerId: partner.id },
+          $set: {
+            status: targetStatus,
+            assignedPartnerId: partner.id,
+            offeredPartnerId: partner.id,
+            assignedAt: new Date(),
+          },
           $push: {
             statusHistory: {
-              from: DeliveryStatus.ASSIGNMENT_OFFERED,
+              from: existing?.status || DeliveryStatus.ASSIGNMENT_OFFERED,
               to: targetStatus,
               actorId: partner.id,
               at: new Date().toISOString(),
@@ -419,44 +905,84 @@ export class LogisticsService {
         });
       }
 
+      await this.ensurePickupOtpOnJob(job);
+
       if (this.routeOptimizer && partner.lastLat != null && partner.lastLng != null) {
-        const route = await this.routeOptimizer
-          .computeRoute(
-            { lat: partner.lastLat, lng: partner.lastLng },
-            { lat: job.dropLat, lng: job.dropLng },
-            [{ lat: job.pickupLat, lng: job.pickupLng }],
-          )
-          .catch(() => null);
-        if (route) {
-          job.routePolyline = route.polyline;
-          job.estimatedDurationMin = route.durationMin;
-          job.routeProvider = route.provider;
-          await job.save();
+        const [pickupLeg, fullRoute] = await Promise.all([
+          this.routeOptimizer
+            .computeRoute(
+              { lat: partner.lastLat, lng: partner.lastLng },
+              { lat: job.pickupLat, lng: job.pickupLng },
+            )
+            .catch(() => null),
+          this.routeOptimizer
+            .computeRoute(
+              { lat: partner.lastLat, lng: partner.lastLng },
+              { lat: job.dropLat, lng: job.dropLng },
+              [{ lat: job.pickupLat, lng: job.pickupLng }],
+            )
+            .catch(() => null),
+        ]);
+        if (pickupLeg) {
+          job.partnerTravelMinutes = pickupLeg.durationMin;
+          job.partnerEstimatedArrivalAt = new Date(Date.now() + pickupLeg.durationMin * 60_000);
         }
+        if (fullRoute) {
+          job.routePolyline = fullRoute.polyline;
+          job.estimatedDurationMin = fullRoute.durationMin;
+          job.routeProvider = fullRoute.provider;
+        }
+        await job.save();
       }
 
       await this.partnerModel.updateOne(
         { _id: partner.id },
         {
           $inc: { activeDeliveriesCount: 1 },
-          $set: { dutyStatus: DeliveryDutyStatus.ORDER_ASSIGNED },
+          $set: {
+            dutyStatus: DeliveryDutyStatus.ORDER_ASSIGNED,
+            currentOfferedDeliveryId: null,
+            ...(job.jobType !== 'REVERSE' ? { activeForwardDeliveryId: job.id } : {}),
+          },
         },
       );
 
-      await this.rabbitmq.publish(
-        DomainEventName.DELIVERY_PARTNER_ASSIGNED,
-        {
-          deliveryId: job.id,
-          jobType: job.jobType || 'FORWARD',
-          returnRequestId: job.returnRequestId ?? null,
-          orderId: job.orderId,
-          suborderId: job.suborderId,
-          deliveryPartnerId: partner.id,
-          partnerId: partner.id,
-          userId: partner.userId,
+      await this.predictiveDispatch?.markOfferStatus(job.id, partner.id, 'ACCEPTED');
+      await this.predictiveDispatch?.logDeliveryEvent({
+        deliveryId: job.id,
+        orderId: job.orderId,
+        suborderId: job.suborderId,
+        partnerId: partner.id,
+        eventType: 'DELIVERY_OFFER_ACCEPTED',
+        fromStatus: existing?.status || DeliveryStatus.ASSIGNMENT_OFFERED,
+        toStatus: targetStatus,
+        actorId: userId,
+        actorRole: UserRole.DELIVERY_PARTNER,
+        metadata: {
+          partnerTravelMinutes: job.partnerTravelMinutes ?? null,
+          partnerEstimatedArrivalAt: job.partnerEstimatedArrivalAt?.toISOString() ?? null,
         },
-        { producer: 'logistics-service' },
-      );
+      });
+
+      await this.publishOrFallbackEvent(DomainEventName.DELIVERY_PARTNER_ASSIGNED, {
+        deliveryId: job.id,
+        jobType: job.jobType || 'FORWARD',
+        returnRequestId: job.returnRequestId ?? null,
+        orderId: job.orderId,
+        suborderId: job.suborderId,
+        vendorId: job.vendorId,
+        deliveryPartnerId: partner.id,
+        partnerId: partner.id,
+        userId: partner.userId,
+        partnerName: partner.fullName,
+        partnerPhone: partner.phone,
+        vehicleType: partner.vehicleType,
+        partnerTravelMinutes: job.partnerTravelMinutes ?? null,
+        partnerEstimatedArrivalAt: job.partnerEstimatedArrivalAt
+          ? new Date(job.partnerEstimatedArrivalAt).toISOString()
+          : null,
+        packingReadyAt: job.packingReadyAt ? new Date(job.packingReadyAt).toISOString() : null,
+      });
 
       return job;
     });
@@ -471,8 +997,25 @@ export class LogisticsService {
       throw new NotFoundException('No active offer for this partner');
     }
 
-    job.rejectedPartnerIds.push(partner.id);
+    await this.predictiveDispatch?.markOfferStatus(deliveryId, partner.id, 'REJECTED');
+    await this.predictiveDispatch?.releasePartnerOfferSlot(partner.id, deliveryId);
+    await this.predictiveDispatch?.logDeliveryEvent({
+      deliveryId: job.id,
+      orderId: job.orderId,
+      suborderId: job.suborderId,
+      partnerId: partner.id,
+      eventType: 'DELIVERY_OFFER_REJECTED',
+      fromStatus: job.status,
+      toStatus: DeliveryStatus.SEARCHING_PARTNER,
+      actorId: userId,
+      actorRole: UserRole.DELIVERY_PARTNER,
+    });
+
+    if (!job.rejectedPartnerIds.includes(partner.id)) {
+      job.rejectedPartnerIds.push(partner.id);
+    }
     job.offeredPartnerId = null;
+    job.offerExpiresAt = null;
     job.status = DeliveryStatus.SEARCHING_PARTNER;
     await job.save();
     return this.offerToNextPartner(job);
@@ -498,6 +1041,18 @@ export class LogisticsService {
       if (!partner || job.assignedPartnerId !== partner.id) {
         throw new ForbiddenException('You are not assigned to this delivery');
       }
+      if (
+        job.jobType !== 'REVERSE' &&
+        (targetStatus === DeliveryStatus.PICKED_UP ||
+          targetStatus === DeliveryStatus.OUT_FOR_DELIVERY) &&
+        !job.pickupOtpVerifiedBySeller
+      ) {
+        throw new BadRequestException({
+          message:
+            'Show your 6-digit Pickup OTP to the Seller at handover. This order automatically becomes Out for Delivery once the Seller verifies your OTP.',
+          errorCode: 'PICKUP_OTP_REQUIRED',
+        });
+      }
     }
 
     const allowed = DELIVERY_TRANSITIONS[job.status] ?? [];
@@ -508,8 +1063,16 @@ export class LogisticsService {
     const prev = job.status;
     job.status = targetStatus;
     const now = new Date();
-    if (targetStatus === DeliveryStatus.REACHED_PICKUP) {
+    if (targetStatus === DeliveryStatus.ARRIVING_AT_PICKUP) {
+      await this.ensurePickupOtpOnJob(job, false);
+    } else if (targetStatus === DeliveryStatus.REACHED_PICKUP) {
       job.arrivedAtPickupAt = now;
+      if (!job.packingReadyAt || now.getTime() <= new Date(job.packingReadyAt).getTime()) {
+        job.waitingAtSellerStartedAt = now;
+      } else if (!job.waitingAtSellerStartedAt) {
+        job.waitingAtSellerStartedAt = now;
+      }
+      await this.ensurePickupOtpOnJob(job, false);
     } else if (
       targetStatus === DeliveryStatus.PICKED_UP ||
       targetStatus === DeliveryStatus.RETURN_PICKED_UP
@@ -521,41 +1084,36 @@ export class LogisticsService {
           Math.round((now.getTime() - job.arrivedAtPickupAt.getTime()) / 60_000),
         );
       }
+      if (job.waitingAtSellerStartedAt) {
+        job.waitingAtSellerMinutes = Math.max(
+          0,
+          Math.round((now.getTime() - new Date(job.waitingAtSellerStartedAt).getTime()) / 60_000),
+        );
+      }
       if (job.assignedPartnerId) {
         await this.partnerModel.updateOne(
           { _id: job.assignedPartnerId },
           { $set: { dutyStatus: DeliveryDutyStatus.DELIVERING } },
         );
       }
-      await this.rabbitmq
-        .publish(
-          DomainEventName.DELIVERY_PICKED_UP,
-          {
-            deliveryId: job.id,
-            jobType: job.jobType || 'FORWARD',
-            returnRequestId: job.returnRequestId ?? null,
-            orderId: job.orderId,
-            suborderId: job.suborderId,
-            deliveryPartnerId: job.assignedPartnerId,
-          },
-          { producer: 'logistics-service' },
-        )
-        .catch(() => undefined);
+      await this.publishOrFallbackEvent(DomainEventName.DELIVERY_PICKED_UP, {
+        deliveryId: job.id,
+        jobType: job.jobType || 'FORWARD',
+        returnRequestId: job.returnRequestId ?? null,
+        orderId: job.orderId,
+        suborderId: job.suborderId,
+        deliveryPartnerId: job.assignedPartnerId,
+      });
     } else if (targetStatus === DeliveryStatus.OUT_FOR_DELIVERY) {
-      await this.rabbitmq
-        .publish(
-          DomainEventName.ORDER_OUT_FOR_DELIVERY,
-          {
-            deliveryId: job.id,
-            orderId: job.orderId,
-            suborderId: job.suborderId,
-            deliveryPartnerId: job.assignedPartnerId,
-          },
-          { producer: 'logistics-service' },
-        )
-        .catch(() => undefined);
+      await this.publishOrFallbackEvent(DomainEventName.ORDER_OUT_FOR_DELIVERY, {
+        deliveryId: job.id,
+        orderId: job.orderId,
+        suborderId: job.suborderId,
+        deliveryPartnerId: job.assignedPartnerId,
+      });
     } else if (targetStatus === DeliveryStatus.REACHED_CUSTOMER) {
       job.arrivedAtCustomerAt = now;
+      job.handoverStatus = 'AWAITING_CUSTOMER_CONFIRMATION';
     }
 
     job.statusHistory.push({
@@ -565,6 +1123,20 @@ export class LogisticsService {
       at: now.toISOString(),
     });
     await job.save();
+    if (targetStatus === DeliveryStatus.REACHED_CUSTOMER) {
+      await this.predictiveDispatch?.ensureHandoverRecord(job, job.customerId);
+    }
+    await this.predictiveDispatch?.logDeliveryEvent({
+      deliveryId: job.id,
+      orderId: job.orderId,
+      suborderId: job.suborderId,
+      partnerId: job.assignedPartnerId,
+      eventType: `STATUS_${targetStatus}`,
+      fromStatus: prev,
+      toStatus: targetStatus,
+      actorId: user.userId,
+      actorRole: user.role,
+    });
     return job;
   }
 
@@ -615,8 +1187,19 @@ export class LogisticsService {
     const prev = job.status;
     const finalStatus =
       job.jobType === 'REVERSE' ? DeliveryStatus.RETURN_DELIVERED : DeliveryStatus.DELIVERED;
+    const now = new Date();
     job.status = finalStatus;
-    job.completedAt = new Date();
+    job.completedAt = now;
+    if (job.jobType !== 'REVERSE') {
+      const opsCfg = this.predictiveDispatch ? await this.predictiveDispatch.getOpsConfig().catch(() => null) : null;
+      const handoverMinutes = Math.max(5, opsCfg?.customerHandoverWindowMinutes ?? 60 * 24);
+      if (job.handoverStatus !== 'CUSTOMER_CONFIRMED_RECEIVED') {
+        job.handoverStatus = 'AWAITING_CUSTOMER_CONFIRMATION';
+      }
+      if (!job.handoverWindowExpiresAt) {
+        job.handoverWindowExpiresAt = new Date(now.getTime() + handoverMinutes * 60_000);
+      }
+    }
     if (dto.deliveryProofUrl) job.deliveryProofUrl = dto.deliveryProofUrl;
     if (dto.gpsLat !== undefined && dto.gpsLng !== undefined) {
       job.gpsAtDelivery = { lat: dto.gpsLat, lng: dto.gpsLng };
@@ -628,9 +1211,13 @@ export class LogisticsService {
       note: dto.adminExceptionOverride
         ? `EXCEPTION_OVERRIDE: ${dto.exceptionReason}`
         : 'OTP_VERIFIED',
-      at: new Date().toISOString(),
+      at: now.toISOString(),
     });
     await job.save();
+
+    if (job.jobType !== 'REVERSE') {
+      await this.predictiveDispatch?.ensureHandoverRecord(job, job.customerId);
+    }
 
     if (job.assignedPartnerId) {
       const nextActiveCount = Math.max(0, (completedPartner?.activeDeliveriesCount ?? 1) - 1);
@@ -646,38 +1233,203 @@ export class LogisticsService {
           ...(completedPartner && completedPartner.activeDeliveriesCount > 0
             ? { $inc: { activeDeliveriesCount: -1, completedDeliveriesCount: 1, onTimeDeliveriesCount: 1 } }
             : { $inc: { completedDeliveriesCount: 1, onTimeDeliveriesCount: 1 } }),
-          ...(nextDutyStatus ? { $set: { dutyStatus: nextDutyStatus } } : {}),
+          $set: {
+            ...(nextDutyStatus ? { dutyStatus: nextDutyStatus } : {}),
+            ...(completedPartner?.activeForwardDeliveryId === job.id || job.jobType !== 'REVERSE'
+              ? { activeForwardDeliveryId: null }
+              : {}),
+            ...(completedPartner?.currentOfferedDeliveryId === job.id
+              ? { currentOfferedDeliveryId: null }
+              : {}),
+          },
         },
       );
     }
 
-    await this.rabbitmq.publish(
-      DomainEventName.DELIVERY_COMPLETED,
-      {
-        deliveryId: job.id,
-        jobType: job.jobType || 'FORWARD',
-        taskKind: job.taskKind || job.jobType || 'FORWARD',
-        returnRequestId: job.returnRequestId ?? null,
-        replacementRequestId: job.replacementRequestId ?? null,
-        orderId: job.orderId,
-        suborderId: job.suborderId,
-        vendorId: job.vendorId,
-        deliveryPartnerId: job.assignedPartnerId,
-        userId: completedPartner?.userId ?? null,
-        vehicleType: completedPartner?.vehicleType ?? null,
-        zone: job.zoneName ?? job.zoneId ?? null,
-        packageWeightKg: job.packageWeightKg ?? 1,
-        isPriority: Boolean(job.isPriority),
-        waitingMinutes: job.pickupWaitMinutes ?? 0,
-        partnerRating: completedPartner?.customerRating ?? 5,
-        distanceKm: job.distanceKm,
-        completedAt: job.completedAt.toISOString(),
-        codCollectedAmount: job.codCollectedAmount || job.codAmountToCollect,
-      },
-      { producer: 'logistics-service' },
-    );
+    await this.predictiveDispatch?.logDeliveryEvent({
+      deliveryId: job.id,
+      orderId: job.orderId,
+      suborderId: job.suborderId,
+      partnerId: job.assignedPartnerId,
+      eventType: 'DELIVERY_COMPLETED',
+      fromStatus: prev,
+      toStatus: finalStatus,
+      actorId: user.userId,
+      actorRole: user.role,
+    });
+
+    await this.publishOrFallbackEvent(DomainEventName.DELIVERY_COMPLETED, {
+      deliveryId: job.id,
+      jobType: job.jobType || 'FORWARD',
+      taskKind: job.taskKind || job.jobType || 'FORWARD',
+      returnRequestId: job.returnRequestId ?? null,
+      replacementRequestId: job.replacementRequestId ?? null,
+      orderId: job.orderId,
+      suborderId: job.suborderId,
+      vendorId: job.vendorId,
+      deliveryPartnerId: job.assignedPartnerId,
+      userId: completedPartner?.userId ?? null,
+      vehicleType: completedPartner?.vehicleType ?? null,
+      zone: job.zoneName ?? job.zoneId ?? null,
+      packageWeightKg: job.packageWeightKg ?? 1,
+      isPriority: Boolean(job.isPriority),
+      waitingMinutes: job.pickupWaitMinutes ?? 0,
+      partnerRating: completedPartner?.customerRating ?? 5,
+      distanceKm: job.distanceKm,
+      completedAt: job.completedAt.toISOString(),
+      codCollectedAmount: job.codCollectedAmount || job.codAmountToCollect,
+    });
 
     return job;
+  }
+
+  async verifySellerPickupOtp(
+    user: RequestUserContext,
+    suborderIdOrDeliveryId: string,
+    dto: VerifySellerPickupOtpDto,
+  ) {
+    if (!user.vendorId) {
+      throw new ForbiddenException('Seller identity required to verify pickup handover OTP');
+    }
+
+    const normalizedRef = String(suborderIdOrDeliveryId || '').trim();
+    const lookupOr: Record<string, unknown>[] = [{ suborderId: normalizedRef }];
+    if (Types.ObjectId.isValid(normalizedRef)) {
+      lookupOr.push({ _id: new Types.ObjectId(normalizedRef) });
+    }
+
+    const job = await this.jobModel.findOne({
+      $or: lookupOr,
+      vendorId: user.vendorId,
+      jobType: { $ne: 'REVERSE' },
+    });
+    if (!job) {
+      throw new NotFoundException('Forward delivery shipment not found for this seller order');
+    }
+
+    if (
+      job.pickupOtpVerifiedBySeller ||
+      [
+        DeliveryStatus.OUT_FOR_DELIVERY,
+        DeliveryStatus.IN_TRANSIT,
+        DeliveryStatus.REACHED_CUSTOMER,
+        DeliveryStatus.DELIVERY_VERIFICATION_PENDING,
+        DeliveryStatus.DELIVERED,
+      ].includes(job.status)
+    ) {
+      throw new ConflictException('Pickup handover OTP has already been verified for this order');
+    }
+
+    if (!job.assignedPartnerId) {
+      throw new BadRequestException({
+        message: 'Waiting for a Delivery Partner to accept this order before pickup handover.',
+        errorCode: 'DELIVERY_PARTNER_NOT_ASSIGNED',
+      });
+    }
+
+    if (!job.pickupOtpHash) {
+      throw new BadRequestException({
+        message:
+          'Pickup OTP is not active yet. Ask the Delivery Partner to tap Reached Seller Pickup Location first.',
+        errorCode: 'PICKUP_OTP_NOT_READY',
+      });
+    }
+
+    const secret = this.getOtpSecret();
+    const submittedOtp = String(dto.otp || '').trim();
+    const validOtp = CryptoSecurityUtil.verifyHmacHash(
+      `pickup:${job.suborderId}:${submittedOtp}`,
+      secret,
+      job.pickupOtpHash,
+    );
+    if (!validOtp) {
+      throw new BadRequestException({
+        message:
+          'Incorrect 6-digit Pickup OTP. Please ask the Delivery Partner to read out the OTP from their app.',
+        errorCode: 'INVALID_PICKUP_OTP',
+      });
+    }
+
+    const now = new Date();
+    const prev = job.status;
+    if (!job.arrivedAtPickupAt) {
+      job.arrivedAtPickupAt = now;
+    }
+    job.pickedUpAt = now;
+    job.pickupOtpVerifiedBySeller = true;
+    job.pickupOtpVerifiedAt = now;
+    job.pickupOtpCode = null;
+    job.preparationStatus = 'HANDED_OVER';
+    job.status = DeliveryStatus.OUT_FOR_DELIVERY;
+    job.pickupWaitMinutes = Math.max(
+      0,
+      Math.round((now.getTime() - job.arrivedAtPickupAt.getTime()) / 60_000),
+    );
+    if (job.waitingAtSellerStartedAt) {
+      job.waitingAtSellerMinutes = Math.max(
+        0,
+        Math.round((now.getTime() - new Date(job.waitingAtSellerStartedAt).getTime()) / 60_000),
+      );
+    } else {
+      job.waitingAtSellerMinutes = job.pickupWaitMinutes;
+    }
+    job.statusHistory.push({
+      from: prev,
+      to: DeliveryStatus.OUT_FOR_DELIVERY,
+      actorId: user.userId,
+      note: dto.note?.trim()
+        ? `SELLER_PICKUP_OTP_VERIFIED: ${dto.note.trim()}`
+        : 'SELLER_PICKUP_OTP_VERIFIED',
+      at: now.toISOString(),
+    });
+    await job.save();
+    await this.predictiveDispatch?.logDeliveryEvent({
+      deliveryId: job.id,
+      orderId: job.orderId,
+      suborderId: job.suborderId,
+      partnerId: job.assignedPartnerId,
+      eventType: 'SELLER_PICKUP_OTP_VERIFIED',
+      fromStatus: prev,
+      toStatus: DeliveryStatus.OUT_FOR_DELIVERY,
+      actorId: user.userId,
+      actorRole: user.role,
+      metadata: {
+        pickupWaitMinutes: job.pickupWaitMinutes,
+        waitingAtSellerMinutes: job.waitingAtSellerMinutes,
+      },
+    });
+
+    const partner = await this.partnerModel.findByIdAndUpdate(
+      job.assignedPartnerId,
+      { $set: { dutyStatus: DeliveryDutyStatus.DELIVERING } },
+      { new: true },
+    );
+
+    const eventPayload = {
+      deliveryId: job.id,
+      deliveryNumber: `DLV-${job.id.slice(-6).toUpperCase()}`,
+      jobType: job.jobType || 'FORWARD',
+      orderId: job.orderId,
+      suborderId: job.suborderId,
+      vendorId: job.vendorId,
+      deliveryPartnerId: job.assignedPartnerId,
+      partnerId: job.assignedPartnerId,
+      userId: partner?.userId ?? null,
+      status: DeliveryStatus.OUT_FOR_DELIVERY,
+      pickedUpAt: now.toISOString(),
+    };
+
+    await this.publishOrFallbackEvent(DomainEventName.DELIVERY_PICKED_UP, eventPayload);
+    await this.publishOrFallbackEvent(DomainEventName.ORDER_OUT_FOR_DELIVERY, eventPayload);
+
+    return {
+      verified: true,
+      deliveryId: job.id,
+      suborderId: job.suborderId,
+      status: job.status,
+      pickedUpAt: job.pickedUpAt,
+      pickupOtpVerifiedBySeller: true,
+    };
   }
 
   async saveWarehouse(
@@ -738,6 +1490,7 @@ export class LogisticsService {
     const [items, total, buckets] = await Promise.all([
       this.jobModel
         .find(filter)
+        .select('-deliveryOtpHash -pickupOtpHash -pickupOtpCode')
         .sort({ createdAt: -1 })
         .skip((page - 1) * limit)
         .limit(limit)
@@ -789,7 +1542,7 @@ export class LogisticsService {
     }
     const jobs = await this.jobModel
       .find(filter)
-      .select('-deliveryOtpHash')
+      .select('-deliveryOtpHash -pickupOtpHash -pickupOtpCode')
       .sort({ createdAt: -1 })
       .limit(100)
       .lean();
@@ -851,6 +1604,31 @@ export class LogisticsService {
     }
     Object.assign(warehouse, body);
     return warehouse.save();
+  }
+
+  async updateSellerOrderPackingEstimate(
+    user: RequestUserContext,
+    suborderId: string,
+    dto: UpdateOrderPackingEstimateDto,
+  ) {
+    if (!this.predictiveDispatch) {
+      throw new NotFoundException('Predictive dispatch engine unavailable');
+    }
+    const result = await this.predictiveDispatch.updateOrderPackingEstimate(user, suborderId, dto);
+    if (result.shouldRecalculateOffer && result.job) {
+      const job = result.job;
+      if (job.status === DeliveryStatus.ASSIGNMENT_OFFERED && job.offeredPartnerId) {
+        await this.predictiveDispatch.markOfferStatus(job.id, job.offeredPartnerId, 'CANCELLED');
+        await this.predictiveDispatch.releasePartnerOfferSlot(job.offeredPartnerId, job.id);
+        job.offeredPartnerId = null;
+        job.offerExpiresAt = null;
+        job.status = DeliveryStatus.SEARCHING_PARTNER;
+        await job.save();
+      }
+      await this.offerToNextPartner(job);
+    }
+    const { job: _ignoredJob, ...rest } = result;
+    return rest;
   }
 
   async adminListWarehouses(query: { page?: number; limit?: number }) {

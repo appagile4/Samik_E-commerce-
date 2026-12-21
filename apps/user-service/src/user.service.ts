@@ -1,7 +1,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import type { Model } from 'mongoose';
-import { PaginationQueryDto } from '@app/common';
+import { PaginationQueryDto, resolveDeliveryAddressDefaults } from '@app/common';
 import { CreateAddressDto, UpsertProfileDto } from './dto/user.dto';
 import {
   CustomerAddress,
@@ -57,9 +57,21 @@ export class UserService {
       await this.addressModel.updateMany({ userId }, { $set: { isDefault: false } });
     }
     const existingCount = await this.addressModel.countDocuments({ userId });
+    const resolved = resolveDeliveryAddressDefaults(dto);
     return this.addressModel.create({
       userId,
       ...dto,
+      province: resolved.province,
+      district: resolved.district,
+      municipality: resolved.municipality,
+      wardNumber: resolved.wardNumber,
+      pinCode: resolved.pinCode,
+      houseNumber: resolved.houseNumber,
+      landmark: resolved.landmark,
+      latitude: resolved.latitude,
+      longitude: resolved.longitude,
+      label: resolved.label,
+      deliveryInstructions: resolved.deliveryInstructions,
       isDefault: dto.isDefault ?? existingCount === 0,
     });
   }
@@ -68,9 +80,19 @@ export class UserService {
     if (dto.isDefault) {
       await this.addressModel.updateMany({ userId }, { $set: { isDefault: false } });
     }
+    const patch: Record<string, unknown> = { ...dto };
+    if (dto.label || dto.addressType) {
+      patch.label = resolveDeliveryAddressDefaults({
+        label: dto.label,
+        addressType: dto.addressType,
+      }).label;
+    }
+    if (typeof dto.pinCode === 'string') {
+      patch.pinCode = dto.pinCode.trim() || null;
+    }
     const updated = await this.addressModel.findOneAndUpdate(
       { _id: addressId, userId },
-      { $set: dto },
+      { $set: patch },
       { new: true },
     );
     if (!updated) throw new NotFoundException('Address not found');

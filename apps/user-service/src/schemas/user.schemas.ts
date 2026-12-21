@@ -70,6 +70,9 @@ export class CustomerAddress {
   @Prop({ required: true, trim: true })
   street!: string;
 
+  @Prop({ type: String, default: null, trim: true })
+  pinCode!: string | null;
+
   @Prop({ type: String, default: null })
   houseNumber!: string | null;
 
@@ -85,7 +88,7 @@ export class CustomerAddress {
   @Prop({ type: String, default: null })
   deliveryInstructions!: string | null;
 
-  @Prop({ default: 'HOME', enum: ['HOME', 'OFFICE', 'OTHER'] })
+  @Prop({ default: 'HOME', enum: ['HOME', 'WORK', 'OFFICE', 'OTHER'] })
   label!: string;
 
   @Prop({ default: false })

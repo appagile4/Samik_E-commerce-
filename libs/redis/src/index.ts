@@ -20,7 +20,10 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
       password: password || undefined,
       db,
       lazyConnect: true,
-      maxRetriesPerRequest: 3,
+      connectTimeout: 2000,
+      commandTimeout: 2000,
+      enableOfflineQueue: false,
+      maxRetriesPerRequest: 1,
       retryStrategy: (times) => Math.min(times * 250, 3000),
     });
 
@@ -55,16 +58,23 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
   }
 
   async getJson<T>(key: string): Promise<T | null> {
-    const raw = await this.client.get(key);
-    if (!raw) return null;
-    return JSON.parse(raw) as T;
+    if (this.client.status !== 'ready') return null;
+    try {
+      const raw = await this.client.get(key);
+      if (!raw) return null;
+      return JSON.parse(raw) as T;
+    } catch {
+      return null;
+    }
   }
 
   async setJson(key: string, value: unknown, ttlSeconds: number): Promise<void> {
-    await this.client.set(key, JSON.stringify(value), 'EX', ttlSeconds);
+    if (this.client.status !== 'ready') return;
+    await this.client.set(key, JSON.stringify(value), 'EX', ttlSeconds).catch(() => undefined);
   }
 
   async invalidatePrefix(prefix: string): Promise<number> {
+    if (this.client.status !== 'ready') return 0;
     let cursor = '0';
     let deleted = 0;
     do {
@@ -84,6 +94,9 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
   }
 
   async withDistributedLock<T>(lockKey: string, ttlMs: number, task: () => Promise<T>): Promise<T> {
+    if (this.client.status !== 'ready') {
+      return task();
+    }
     const token = randomUUID();
     const acquired = await this.client.set(`lock:${lockKey}`, token, 'PX', ttlMs, 'NX');
     if (acquired !== 'OK') {
@@ -104,7 +117,8 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
   }
 
   async updateGeoLocation(groupKey: string, memberId: string, lng: number, lat: number) {
-    await this.client.geoadd(groupKey, lng, lat, memberId);
+    if (this.client.status !== 'ready') return;
+    await this.client.geoadd(groupKey, lng, lat, memberId).catch(() => undefined);
   }
 
   async findNearbyGeoMembers(
@@ -113,21 +127,26 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     lat: number,
     radiusKm: number,
   ): Promise<Array<{ memberId: string; distanceKm: number }>> {
-    const raw = (await this.client.geosearch(
-      groupKey,
-      'FROMLONLAT',
-      lng,
-      lat,
-      'BYRADIUS',
-      radiusKm,
-      'km',
-      'WITHDIST',
-      'ASC',
-    )) as Array<[string, string]>;
-    return raw.map(([memberId, dist]) => ({
-      memberId,
-      distanceKm: Number(dist),
-    }));
+    if (this.client.status !== 'ready') return [];
+    try {
+      const raw = (await this.client.geosearch(
+        groupKey,
+        'FROMLONLAT',
+        lng,
+        lat,
+        'BYRADIUS',
+        radiusKm,
+        'km',
+        'WITHDIST',
+        'ASC',
+      )) as Array<[string, string]>;
+      return raw.map(([memberId, dist]) => ({
+        memberId,
+        distanceKm: Number(dist),
+      }));
+    } catch {
+      return [];
+    }
   }
 }
 

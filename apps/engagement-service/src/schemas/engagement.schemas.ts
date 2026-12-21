@@ -11,6 +11,21 @@ export class Notification {
   @Prop({ type: String, default: null, index: true })
   recipientRole!: string | null;
 
+  @Prop({ type: String, default: null, index: true })
+  notificationType!: string | null;
+
+  @Prop({ type: String, default: null })
+  relatedEntityType!: string | null;
+
+  @Prop({ type: String, default: null, index: true })
+  relatedEntityId!: string | null;
+
+  @Prop({ type: String, default: null })
+  targetApp!: string | null;
+
+  @Prop({ type: String, default: null })
+  deepLink!: string | null;
+
   @Prop({ required: true, index: true })
   eventId!: string;
 
@@ -80,6 +95,12 @@ export class DevicePushToken {
   @Prop({ required: true, index: true })
   userId!: string;
 
+  @Prop({ type: String, default: null, index: true })
+  role!: string | null;
+
+  @Prop({ type: String, default: null, index: true })
+  appName!: string | null;
+
   @Prop({ required: true, unique: true })
   token!: string;
 
@@ -91,6 +112,13 @@ export class DevicePushToken {
 
   @Prop({ type: String, default: null })
   deviceId!: string | null;
+
+  @Prop({
+    default: 'ACTIVE',
+    enum: ['ACTIVE', 'REVOKED', 'LOGGED_OUT', 'SUSPENDED'],
+    index: true,
+  })
+  deviceStatus!: 'ACTIVE' | 'REVOKED' | 'LOGGED_OUT' | 'SUSPENDED';
 
   @Prop({ type: String, default: null })
   appVersion!: string | null;
@@ -137,8 +165,10 @@ export class DevicePushToken {
 }
 export const DevicePushTokenSchema = SchemaFactory.createForClass(DevicePushToken);
 DevicePushTokenSchema.index({ userId: 1, isActive: 1 });
+DevicePushTokenSchema.index({ userId: 1, role: 1, isActive: 1 });
 DevicePushTokenSchema.index({ userId: 1, platform: 1, isActive: 1 });
 DevicePushTokenSchema.index({ userId: 1, deviceId: 1 });
+DevicePushTokenSchema.index({ deviceId: 1, appName: 1, isActive: 1 });
 
 export type SupportTicketDocument = HydratedDocument<SupportTicket>;
 

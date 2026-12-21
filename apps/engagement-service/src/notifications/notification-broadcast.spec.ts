@@ -367,4 +367,90 @@ describe('Centralized Notification & Broadcast Management System', () => {
       expect.objectContaining({ action: 'CAMPAIGN_CANCELLED', actorId: superAdmin.userId }),
     );
   });
+
+  it('routes event:internal-* retry jobs without querying BroadcastCampaign as ObjectId', async () => {
+    const userId = String(new Types.ObjectId());
+    const notifId = String(new Types.ObjectId());
+    const jobUpdates: Array<Record<string, unknown>> = [];
+
+    const deliveryModel = {
+      find: jest.fn().mockReturnValue({
+        lean: jest.fn().mockResolvedValue([
+          {
+            _id: 'job-ev-1',
+            campaignId: 'event:internal-999',
+            recipientUserId: userId,
+            recipientRole: 'CUSTOMER',
+            channel: 'PUSH',
+            status: 'FAILED',
+            notificationId: notifId,
+            attemptCount: 1,
+          },
+        ]),
+      }),
+      updateOne: jest.fn().mockImplementation((_filter, update) => {
+        jobUpdates.push(update.$set);
+        return Promise.resolve({ modifiedCount: 1 });
+      }),
+    };
+
+    const campaignModel = {
+      findById: jest.fn(),
+    };
+
+    const notificationModel = {
+      db: {
+        collection: jest.fn().mockReturnValue({
+          find: jest.fn().mockReturnValue(
+            makeFindChain([{ _id: new Types.ObjectId(userId), fullName: 'Asha', role: 'CUSTOMER' }]),
+          ),
+        }),
+      },
+      find: jest.fn().mockReturnValue({
+        lean: jest.fn().mockResolvedValue([
+          {
+            _id: notifId,
+            eventId: 'internal-999',
+            title: 'Order Delivered',
+            body: 'Your order arrived safely',
+            category: 'ORDER_UPDATE',
+            metadata: { suborderId: 'sub-1' },
+          },
+        ]),
+      }),
+    };
+
+    const pushDispatcher = {
+      sendToUserChannelDetailed: jest.fn().mockResolvedValue({
+        status: 'PROVIDER_ACCEPTED',
+        provider: 'EXPO_PUSH',
+        providerMessageId: 'ticket-1',
+        expoTicketId: 'ticket-1',
+        failureReason: null,
+      }),
+    };
+
+    const deliverySvc = new NotificationDeliveryService(
+      notificationModel as never,
+      campaignModel as never,
+      deliveryModel as never,
+      { find: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue([]) }) } as never,
+      { findOne: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue({ maxRetryAttempts: 3, enableAutoRetries: true }) }) } as never,
+      {} as never,
+      { get: jest.fn(() => '') } as unknown as ConfigService,
+      {} as RabbitmqService,
+      { emitToUser: jest.fn() } as never,
+      pushDispatcher as never,
+    );
+
+    await deliverySvc.processDeliveryJobBatch('event:internal-999', ['job-ev-1']);
+
+    expect(campaignModel.findById).not.toHaveBeenCalled();
+    expect(pushDispatcher.sendToUserChannelDetailed).toHaveBeenCalledWith(
+      userId,
+      'PUSH',
+      expect.objectContaining({ notificationId: notifId, title: 'Order Delivered' }),
+    );
+    expect(jobUpdates.some((u) => u.status === 'PROVIDER_ACCEPTED')).toBe(true);
+  });
 });

@@ -65,3 +65,114 @@ export function getKathmanduTimeParts(date = new Date()): {
     isoDate: `${map.year}-${map.month}-${map.day}`,
   };
 }
+
+export interface SimplifiedAddressInput {
+  fullName?: string;
+  phone?: string;
+  province?: string;
+  district?: string;
+  municipality?: string;
+  wardNumber?: number;
+  street?: string;
+  pinCode?: string | null;
+  houseNumber?: string;
+  landmark?: string;
+  latitude?: number;
+  longitude?: number;
+  deliveryInstructions?: string;
+  label?: 'HOME' | 'WORK' | 'OFFICE' | 'OTHER';
+  addressType?: 'HOME' | 'WORK' | 'OFFICE' | 'OTHER';
+}
+
+const PIN_HUB_DEFAULTS: Record<
+  string,
+  { province: string; district: string; municipality: string; lat: number; lng: number }
+> = {
+  '44600': {
+    province: 'Bagmati',
+    district: 'Kathmandu',
+    municipality: 'Kathmandu Metropolitan City',
+    lat: 27.7172,
+    lng: 85.324,
+  },
+  '44700': {
+    province: 'Bagmati',
+    district: 'Lalitpur',
+    municipality: 'Lalitpur Metropolitan City',
+    lat: 27.6644,
+    lng: 85.3188,
+  },
+  '44800': {
+    province: 'Bagmati',
+    district: 'Bhaktapur',
+    municipality: 'Bhaktapur Municipality',
+    lat: 27.671,
+    lng: 85.4298,
+  },
+  '33700': {
+    province: 'Gandaki',
+    district: 'Kaski',
+    municipality: 'Pokhara Metropolitan City',
+    lat: 28.2096,
+    lng: 83.9856,
+  },
+  '56613': {
+    province: 'Koshi',
+    district: 'Morang',
+    municipality: 'Biratnagar Metropolitan City',
+    lat: 26.4525,
+    lng: 87.2718,
+  },
+  '44200': {
+    province: 'Bagmati',
+    district: 'Chitwan',
+    municipality: 'Bharatpur Metropolitan City',
+    lat: 27.6833,
+    lng: 84.4333,
+  },
+};
+
+export function normalizeAddressLabel(
+  value?: string | null,
+): 'HOME' | 'OFFICE' | 'OTHER' {
+  const upper = (value || 'HOME').trim().toUpperCase();
+  if (upper === 'WORK' || upper === 'OFFICE') return 'OFFICE';
+  if (upper === 'OTHER') return 'OTHER';
+  return 'HOME';
+}
+
+export function resolveDeliveryAddressDefaults(input: SimplifiedAddressInput) {
+  const pinCode = input.pinCode?.trim() || null;
+  const hub = (pinCode && PIN_HUB_DEFAULTS[pinCode]) || PIN_HUB_DEFAULTS['44600'];
+  const label = normalizeAddressLabel(input.label || input.addressType);
+  const rawInstructions = input.deliveryInstructions?.trim();
+  const typeTag = label === 'OFFICE' ? 'Work' : label === 'OTHER' ? 'Other' : 'Home';
+  const generatedInstructions = [typeTag, pinCode ? `Pincode: ${pinCode}` : null]
+    .filter(Boolean)
+    .join(' · ');
+
+  return {
+    province: input.province?.trim() || hub.province,
+    district: input.district?.trim() || hub.district,
+    municipality:
+      input.municipality?.trim() ||
+      (pinCode ? `PIN ${pinCode}` : hub.municipality),
+    wardNumber:
+      typeof input.wardNumber === 'number' && !Number.isNaN(input.wardNumber)
+        ? input.wardNumber
+        : 1,
+    pinCode,
+    houseNumber: input.houseNumber?.trim() || (pinCode ? `PIN ${pinCode}` : undefined),
+    landmark: input.landmark?.trim() || undefined,
+    latitude:
+      typeof input.latitude === 'number' && !Number.isNaN(input.latitude)
+        ? input.latitude
+        : hub.lat,
+    longitude:
+      typeof input.longitude === 'number' && !Number.isNaN(input.longitude)
+        ? input.longitude
+        : hub.lng,
+    label,
+    deliveryInstructions: rawInstructions || generatedInstructions || undefined,
+  };
+}

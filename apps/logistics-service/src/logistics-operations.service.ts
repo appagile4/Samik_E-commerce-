@@ -7,6 +7,7 @@ import {
   NotFoundException,
   OnModuleDestroy,
   OnModuleInit,
+  Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
@@ -36,6 +37,7 @@ import {
   UpsertDeliveryZoneDto,
 } from './dto/logistics.dto';
 import { LogisticsService } from './logistics.service';
+import { PredictiveDispatchService } from './predictive-dispatch.service';
 import { RouteOptimizerService } from './route-optimizer.service';
 import {
   DeliveryAttendanceLog,
@@ -77,6 +79,8 @@ export class LogisticsOperationsService implements OnModuleInit, OnModuleDestroy
     private readonly cloudinary: CloudinaryService,
     private readonly routeOptimizer: RouteOptimizerService,
     private readonly logisticsService: LogisticsService,
+    @Optional()
+    private readonly predictiveDispatch?: PredictiveDispatchService,
   ) {}
 
   onModuleInit() {
@@ -101,6 +105,25 @@ export class LogisticsOperationsService implements OnModuleInit, OnModuleDestroy
   private async runDispatchAndHeartbeatWatchdog() {
     try {
       const now = new Date();
+      // 0. Cancel jobs that exceeded the configured 15-minute maximum assignment deadline
+      const timedOutJobs = await this.jobModel
+        .find({
+          assignedPartnerId: null,
+          assignmentDeadlineAt: { $lte: now },
+          status: {
+            $in: [
+              DeliveryStatus.CREATED,
+              DeliveryStatus.SEARCHING_PARTNER,
+              DeliveryStatus.ASSIGNMENT_OFFERED,
+              DeliveryStatus.OFFERED,
+            ],
+          },
+        })
+        .limit(25);
+      for (const timedOut of timedOutJobs) {
+        await this.logisticsService.cancelJobForNoPartnerTimeout(timedOut).catch(() => undefined);
+      }
+
       // 1. Auto-reassign expired delivery offers
       const expiredOffers = await this.jobModel
         .find({
@@ -111,13 +134,15 @@ export class LogisticsOperationsService implements OnModuleInit, OnModuleDestroy
 
       for (const job of expiredOffers) {
         const prevPartner = job.offeredPartnerId;
-        if (prevPartner && !job.rejectedPartnerIds.includes(prevPartner)) {
-          job.rejectedPartnerIds.push(prevPartner);
-          await this.partnerModel
-            .updateOne({ _id: prevPartner }, { $inc: { acceptanceRatePct: -1 } })
-            .catch(() => undefined);
+        if (prevPartner) {
+          await this.predictiveDispatch?.markOfferStatus(job.id, prevPartner, 'EXPIRED');
+          await this.predictiveDispatch?.releasePartnerOfferSlot(prevPartner, job.id);
+          if (!job.rejectedPartnerIds.includes(prevPartner)) {
+            job.rejectedPartnerIds.push(prevPartner);
+          }
         }
         job.offeredPartnerId = null;
+        job.offerExpiresAt = null;
         job.status = DeliveryStatus.SEARCHING_PARTNER;
         job.statusHistory.push({
           from: DeliveryStatus.ASSIGNMENT_OFFERED,
@@ -137,8 +162,25 @@ export class LogisticsOperationsService implements OnModuleInit, OnModuleDestroy
         await this.logisticsService.offerToNextPartner(job);
       }
 
+      // 1b. Offer any unassigned waiting jobs to online partners
+      const waitingJobs = await this.jobModel
+        .find({
+          assignedPartnerId: null,
+          offeredPartnerId: null,
+          status: { $in: [DeliveryStatus.SEARCHING_PARTNER, DeliveryStatus.CREATED] },
+        })
+        .sort({ createdAt: 1 })
+        .limit(10);
+      for (const waitingJob of waitingJobs) {
+        await this.logisticsService.offerToNextPartner(waitingJob).catch(() => undefined);
+      }
+
       // 2. Reconcile stale delivery partner connections based on configurable timeout
-      const timeoutSec = Number(this.configService.get<number>('PARTNER_HEARTBEAT_TIMEOUT_SEC', 180));
+      const opsCfg = this.predictiveDispatch ? await this.predictiveDispatch.getOpsConfig().catch(() => null) : null;
+      const timeoutSec = Math.max(
+        Number(this.configService.get<number>('PARTNER_HEARTBEAT_TIMEOUT_SEC', 180)),
+        opsCfg?.gpsFreshnessMaxSeconds ?? 180,
+      );
       const cutoff = new Date(Date.now() - timeoutSec * 1000);
       const staleCandidates = await this.partnerModel
         .find({
@@ -153,13 +195,34 @@ export class LogisticsOperationsService implements OnModuleInit, OnModuleDestroy
           .catch(() => null);
         if (alive) continue;
 
+        const staleOfferedId = partner.currentOfferedDeliveryId;
         partner.isOnline = false;
+        partner.currentOfferedDeliveryId = null;
         partner.dutyStatus =
           partner.activeDeliveriesCount > 0
             ? DeliveryDutyStatus.DELIVERING
             : DeliveryDutyStatus.OFFLINE;
         await partner.save();
         await this.redis.client.zrem(this.GEO_KEY, partner.id).catch(() => undefined);
+
+        if (staleOfferedId) {
+          const offeredJob = await this.jobModel.findById(staleOfferedId);
+          if (
+            offeredJob &&
+            offeredJob.offeredPartnerId === partner.id &&
+            offeredJob.status === DeliveryStatus.ASSIGNMENT_OFFERED
+          ) {
+            await this.predictiveDispatch?.markOfferStatus(offeredJob.id, partner.id, 'EXPIRED');
+            if (!offeredJob.rejectedPartnerIds.includes(partner.id)) {
+              offeredJob.rejectedPartnerIds.push(partner.id);
+            }
+            offeredJob.offeredPartnerId = null;
+            offeredJob.offerExpiresAt = null;
+            offeredJob.status = DeliveryStatus.SEARCHING_PARTNER;
+            await offeredJob.save();
+            await this.logisticsService.offerToNextPartner(offeredJob).catch(() => undefined);
+          }
+        }
 
         await this.closeActiveAttendanceLog(partner.id, 'HEARTBEAT_TIMEOUT');
         await this.rabbitmq
@@ -332,6 +395,19 @@ export class LogisticsOperationsService implements OnModuleInit, OnModuleDestroy
 
       await this.refreshPartnerRedisPresence(partner);
       await this.openOrResumeAttendanceLog(partner);
+
+      const waitingJobs = await this.jobModel
+        .find({
+          assignedPartnerId: null,
+          offeredPartnerId: null,
+          status: { $in: [DeliveryStatus.SEARCHING_PARTNER, DeliveryStatus.CREATED] },
+          rejectedPartnerIds: { $ne: partner.id },
+        })
+        .sort({ createdAt: 1 })
+        .limit(5);
+      for (const waitingJob of waitingJobs) {
+        await this.logisticsService.offerToNextPartner(waitingJob).catch(() => undefined);
+      }
     } else if (dto.action === 'START_BREAK') {
       if (partner.activeDeliveriesCount > 0) {
         throw new ConflictException({
@@ -339,10 +415,24 @@ export class LogisticsOperationsService implements OnModuleInit, OnModuleDestroy
           errorCode: 'ACTIVE_DELIVERY_IN_PROGRESS',
         });
       }
+      const offeredToRelease = partner.currentOfferedDeliveryId;
       partner.isOnline = false;
+      partner.currentOfferedDeliveryId = null;
       partner.dutyStatus = DeliveryDutyStatus.ON_BREAK;
       await partner.save();
       await this.redis.client.zrem(this.GEO_KEY, partner.id).catch(() => undefined);
+      if (offeredToRelease) {
+        const offeredJob = await this.jobModel.findById(offeredToRelease);
+        if (offeredJob && offeredJob.offeredPartnerId === partner.id && offeredJob.status === DeliveryStatus.ASSIGNMENT_OFFERED) {
+          await this.predictiveDispatch?.markOfferStatus(offeredJob.id, partner.id, 'EXPIRED');
+          if (!offeredJob.rejectedPartnerIds.includes(partner.id)) offeredJob.rejectedPartnerIds.push(partner.id);
+          offeredJob.offeredPartnerId = null;
+          offeredJob.offerExpiresAt = null;
+          offeredJob.status = DeliveryStatus.SEARCHING_PARTNER;
+          await offeredJob.save();
+          await this.logisticsService.offerToNextPartner(offeredJob).catch(() => undefined);
+        }
+      }
       await this.attendanceModel.updateMany(
         { partnerId: partner.id, isActive: true },
         { $set: { dutyStatus: DeliveryDutyStatus.ON_BREAK, breakStartedAt: new Date() } },
@@ -355,12 +445,26 @@ export class LogisticsOperationsService implements OnModuleInit, OnModuleDestroy
           errorCode: 'ACTIVE_DELIVERY_IN_PROGRESS',
         });
       }
+      const offeredToRelease = partner.currentOfferedDeliveryId;
       partner.isOnline = false;
+      partner.currentOfferedDeliveryId = null;
       partner.dutyStatus = DeliveryDutyStatus.OFFLINE;
       await partner.save();
       await this.redis.client.zrem(this.GEO_KEY, partner.id).catch(() => undefined);
       await this.redis.client.del(`dispatch:partner:heartbeat:${partner.id}`).catch(() => undefined);
       await this.closeActiveAttendanceLog(partner.id, 'MANUAL_OFF_DUTY');
+      if (offeredToRelease) {
+        const offeredJob = await this.jobModel.findById(offeredToRelease);
+        if (offeredJob && offeredJob.offeredPartnerId === partner.id && offeredJob.status === DeliveryStatus.ASSIGNMENT_OFFERED) {
+          await this.predictiveDispatch?.markOfferStatus(offeredJob.id, partner.id, 'EXPIRED');
+          if (!offeredJob.rejectedPartnerIds.includes(partner.id)) offeredJob.rejectedPartnerIds.push(partner.id);
+          offeredJob.offeredPartnerId = null;
+          offeredJob.offerExpiresAt = null;
+          offeredJob.status = DeliveryStatus.SEARCHING_PARTNER;
+          await offeredJob.save();
+          await this.logisticsService.offerToNextPartner(offeredJob).catch(() => undefined);
+        }
+      }
     }
 
     await this.rabbitmq
@@ -409,6 +513,14 @@ export class LogisticsOperationsService implements OnModuleInit, OnModuleDestroy
     await partner.save();
 
     await this.refreshPartnerRedisPresence(partner, dto.heading, dto.speedKmh, dto.batteryPct);
+    await this.predictiveDispatch?.recordPartnerLocation({
+      partnerId: partner.id,
+      deliveryId: partner.activeForwardDeliveryId || null,
+      lat: dto.lat,
+      lng: dto.lng,
+      heading: dto.heading,
+      speedKmh: dto.speedKmh,
+    });
 
     // Throttled broadcast every 5 seconds to RabbitMQ -> Engagement -> Admin Live Fleet Map
     const throttleKey = `dispatch:partner:loc-emit:${partner.id}`;
@@ -618,13 +730,20 @@ export class LogisticsOperationsService implements OnModuleInit, OnModuleDestroy
     const prevPartnerId = job.assignedPartnerId;
     if (prevPartnerId && prevPartnerId !== partner.id) {
       await this.partnerModel
-        .updateOne({ _id: prevPartnerId, activeDeliveriesCount: { $gt: 0 } }, { $inc: { activeDeliveriesCount: -1 } })
+        .updateOne(
+          { _id: prevPartnerId, activeDeliveriesCount: { $gt: 0 } },
+          {
+            $inc: { activeDeliveriesCount: -1 },
+            $set: { activeForwardDeliveryId: null, currentOfferedDeliveryId: null },
+          },
+        )
         .catch(() => undefined);
     }
 
     const prevStatus = job.status;
     job.assignedPartnerId = partner.id;
     job.offeredPartnerId = partner.id;
+    job.assignedAt = new Date();
     job.status = DeliveryStatus.ASSIGNED;
     job.statusHistory.push({
       from: prevStatus,
@@ -640,7 +759,11 @@ export class LogisticsOperationsService implements OnModuleInit, OnModuleDestroy
         { _id: partner.id },
         {
           $inc: { activeDeliveriesCount: 1 },
-          $set: { dutyStatus: DeliveryDutyStatus.ORDER_ASSIGNED },
+          $set: {
+            dutyStatus: DeliveryDutyStatus.ORDER_ASSIGNED,
+            currentOfferedDeliveryId: null,
+            ...(job.jobType !== 'REVERSE' ? { activeForwardDeliveryId: job.id } : {}),
+          },
         },
       );
     }
@@ -682,7 +805,10 @@ export class LogisticsOperationsService implements OnModuleInit, OnModuleDestroy
         throw new ForbiddenException('Access denied to batch');
       }
     }
-    const jobs = await this.jobModel.find({ _id: { $in: batch.deliveryIds } }).lean();
+    const jobs = await this.jobModel
+      .find({ _id: { $in: batch.deliveryIds } })
+      .select('-deliveryOtpHash -pickupOtpHash -pickupOtpCode')
+      .lean();
     return { batch, jobs };
   }
 

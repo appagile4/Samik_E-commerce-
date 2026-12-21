@@ -18,6 +18,7 @@ export interface PushDispatchPayload {
   eventId: string;
   title: string;
   body: string;
+  recipientRole?: string | null;
   data?: Record<string, unknown>;
 }
 
@@ -26,6 +27,7 @@ interface DispatchOutcome {
   accepted: number;
   providers: string[];
   messageIds: string[];
+  expoTicketIds: string[];
   errors: string[];
   acceptedTokenIds: string[];
   deadTokens: Array<{ id: string; reason: string; errorCode?: string }>;
@@ -164,12 +166,37 @@ export class PushDispatcherService implements OnModuleInit {
     };
   }
 
+  private sanitizePushData(data?: Record<string, unknown>) {
+    if (!data) return undefined;
+    const blockedKeys = new Set([
+      'customerPhone',
+      'sellerPhone',
+      'phone',
+      'email',
+      'dropAddress',
+      'pickupOtp',
+      'pickupOtpCode',
+      'deliveryOtp',
+      'password',
+      'passwordHash',
+      'internalNotes',
+    ]);
+    const sanitized: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(data)) {
+      if (!blockedKeys.has(k)) {
+        sanitized[k] = v;
+      }
+    }
+    return sanitized;
+  }
+
   private stringifyData(data?: Record<string, unknown>, notificationId?: string, eventId?: string) {
     const out: Record<string, string> = {};
     if (notificationId) out.notificationId = String(notificationId);
     if (eventId) out.eventId = String(eventId);
-    if (data) {
-      for (const [k, v] of Object.entries(data)) {
+    const cleanData = this.sanitizePushData(data);
+    if (cleanData) {
+      for (const [k, v] of Object.entries(cleanData)) {
         if (v !== undefined && v !== null) {
           out[k] = typeof v === 'string' ? v : JSON.stringify(v);
         }
@@ -314,11 +341,84 @@ export class PushDispatcherService implements OnModuleInit {
       accepted: 0,
       providers: [],
       messageIds: [],
+      expoTicketIds: [],
       errors: [],
       acceptedTokenIds: [],
       deadTokens: [],
       failedTokens: [],
     };
+  }
+
+  async checkExpoPushReceipts(
+    ticketToToken: Array<{ ticketId: string; tokenId?: string; userId?: string }>,
+  ): Promise<{
+    deliveredTickets: string[];
+    failedTickets: Array<{ ticketId: string; error: string; deadToken: boolean }>;
+  }> {
+    const deliveredTickets: string[] = [];
+    const failedTickets: Array<{ ticketId: string; error: string; deadToken: boolean }> = [];
+    const ticketIds = ticketToToken.map((t) => t.ticketId).filter(Boolean);
+    if (ticketIds.length === 0) {
+      return { deliveredTickets, failedTickets };
+    }
+
+    const expoAccessToken = this.configService.get<string>('EXPO_ACCESS_TOKEN', '').trim();
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+      'Accept-Encoding': 'gzip, deflate',
+      'Content-Type': 'application/json',
+    };
+    if (expoAccessToken) {
+      headers.Authorization = `Bearer ${expoAccessToken}`;
+    }
+
+    try {
+      for (let i = 0; i < ticketIds.length; i += 100) {
+        const chunkIds = ticketIds.slice(i, i + 100);
+        const res = await axios.post<{
+          data?: Record<
+            string,
+            { status: string; message?: string; details?: { error?: string; expoPushToken?: string } }
+          >;
+        }>('https://exp.host/--/api/v2/push/getReceipts', { ids: chunkIds }, { headers, timeout: 10_000 });
+
+        const receiptsMap = res.data?.data || {};
+        for (const ticketId of chunkIds) {
+          const receipt = receiptsMap[ticketId];
+          if (!receipt) continue;
+          if (receipt.status === 'ok') {
+            deliveredTickets.push(ticketId);
+          } else {
+            const code = receipt.details?.error || 'ExpoReceiptError';
+            const msg = receipt.message || code;
+            const deadToken = code === 'DeviceNotRegistered';
+            failedTickets.push({ ticketId, error: msg, deadToken });
+            if (deadToken && receipt.details?.expoPushToken) {
+              await this.pushTokenModel
+                .updateMany(
+                  { token: receipt.details.expoPushToken },
+                  {
+                    $set: {
+                      isActive: false,
+                      tokenStatus: 'INVALID',
+                      deviceStatus: 'REVOKED',
+                      deactivatedAt: new Date(),
+                      deactivationReason: 'DeviceNotRegistered (Expo Receipt)',
+                      lastDeliveryStatus: 'INVALID_TOKEN',
+                      lastError: msg,
+                    },
+                  },
+                )
+                .catch(() => undefined);
+            }
+          }
+        }
+      }
+    } catch (err) {
+      this.logger.debug(`Expo push receipt check deferred: ${(err as Error).message}`);
+    }
+
+    return { deliveredTickets, failedTickets };
   }
 
   private async dispatchMobileTokens(
@@ -329,53 +429,95 @@ export class PushDispatcherService implements OnModuleInit {
     const outcome = this.createEmptyOutcome(tokens.length);
 
     const expoTokens = tokens.filter((t) => t.tokenType === 'EXPO');
+    const expoCoveredDeviceKeys = new Set<string>();
+    const expoAccessToken = this.configService.get<string>('EXPO_ACCESS_TOKEN', '').trim();
     if (expoTokens.length > 0) {
       outcome.providers.push('EXPO');
-      try {
-        const res = await axios.post<{
-          data?: Array<{ id?: string; status: string; message?: string; details?: { error?: string } }>;
-        }>(
-          'https://exp.host/--/api/v2/push/send',
-          expoTokens.map((t) => ({
-            to: t.token,
-            sound: 'default',
-            title: payload.title,
-            body: payload.body,
-            data: { ...(payload.data || {}), notificationId: payload.notificationId },
-            priority: 'high',
-            channelId: 'samik_orders',
-          })),
-          {
-            headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-            timeout: 8000,
-          },
-        );
-        const receipts = res.data?.data ?? [];
-        receipts.forEach((r, idx) => {
-          const tokId = String(expoTokens[idx]._id);
-          if (r.status === 'ok') {
-            outcome.accepted += 1;
-            outcome.acceptedTokenIds.push(tokId);
-            if (r.id) outcome.messageIds.push(r.id);
-          } else if (r.details?.error === 'DeviceNotRegistered') {
-            outcome.deadTokens.push({
-              id: tokId,
-              reason: r.message || 'DeviceNotRegistered',
-              errorCode: 'DeviceNotRegistered',
-            });
-            outcome.errors.push(r.message || 'DeviceNotRegistered');
-          } else {
-            const msg = r.message || r.details?.error || 'Expo rejection';
-            outcome.failedTokens.push({ id: tokId, error: msg });
-            outcome.errors.push(msg);
-          }
-        });
-      } catch (err) {
-        outcome.errors.push(`Expo error: ${(err as Error).message}`);
+      const expoHeaders: Record<string, string> = {
+        Accept: 'application/json',
+        'Accept-Encoding': 'gzip, deflate',
+        'Content-Type': 'application/json',
+      };
+      if (expoAccessToken) {
+        expoHeaders.Authorization = `Bearer ${expoAccessToken}`;
+      }
+
+      for (let i = 0; i < expoTokens.length; i += 100) {
+        const chunk = expoTokens.slice(i, i + 100);
+        try {
+          const res = await axios.post<{
+            data?: Array<{ id?: string; status: string; message?: string; details?: { error?: string } }>;
+          }>(
+            'https://exp.host/--/api/v2/push/send',
+            chunk.map((t) => ({
+              to: t.token,
+              sound: 'default',
+              title: payload.title,
+              body: payload.body,
+              data: {
+                ...(this.sanitizePushData(payload.data) || {}),
+                notificationId: payload.notificationId,
+                eventId: payload.eventId,
+              },
+              priority: 'high',
+              channelId: 'samik_orders',
+              badge: 1,
+              mutableContent: true,
+              _contentAvailable: true,
+            })),
+            {
+              headers: expoHeaders,
+              timeout: 10000,
+            },
+          );
+          const receipts = res.data?.data ?? [];
+          receipts.forEach((r, idx) => {
+            const tokDoc = chunk[idx];
+            const tokId = String(tokDoc._id);
+            if (r.status === 'ok') {
+              outcome.accepted += 1;
+              outcome.acceptedTokenIds.push(tokId);
+              if (r.id) {
+                outcome.messageIds.push(r.id);
+                outcome.expoTicketIds.push(r.id);
+              }
+              const deviceKey = tokDoc.deviceId
+                ? `${tokDoc.platform}:${tokDoc.deviceId}`
+                : `${tokDoc.platform}:default`;
+              expoCoveredDeviceKeys.add(deviceKey);
+            } else if (r.details?.error === 'DeviceNotRegistered') {
+              outcome.deadTokens.push({
+                id: tokId,
+                reason: r.message || 'DeviceNotRegistered',
+                errorCode: 'DeviceNotRegistered',
+              });
+              outcome.errors.push(r.message || 'DeviceNotRegistered');
+            } else {
+              const msg = r.message || r.details?.error || 'Expo rejection';
+              outcome.failedTokens.push({ id: tokId, error: msg });
+              outcome.errors.push(msg);
+            }
+          });
+        } catch (err) {
+          outcome.errors.push(`Expo error: ${(err as Error).message}`);
+        }
       }
     }
 
-    const fcmMobileTokens = tokens.filter((t) => t.tokenType === 'FCM' && t.platform !== 'web');
+    const isCoveredByAcceptedExpo = (tokDoc: DevicePushTokenDocument): boolean => {
+      if (expoCoveredDeviceKeys.size === 0) return false;
+      const deviceKey = tokDoc.deviceId
+        ? `${tokDoc.platform}:${tokDoc.deviceId}`
+        : `${tokDoc.platform}:default`;
+      return (
+        expoCoveredDeviceKeys.has(deviceKey) ||
+        expoCoveredDeviceKeys.has(`${tokDoc.platform}:default`)
+      );
+    };
+
+    const fcmMobileTokens = tokens.filter(
+      (t) => t.tokenType === 'FCM' && t.platform !== 'web' && !isCoveredByAcceptedExpo(t),
+    );
     if (fcmMobileTokens.length > 0) {
       outcome.providers.push('FCM');
       if (!this.firebaseApp) {
@@ -417,7 +559,9 @@ export class PushDispatcherService implements OnModuleInit {
       }
     }
 
-    const apnsTokens = tokens.filter((t) => t.tokenType === 'APNS');
+    const apnsTokens = tokens.filter(
+      (t) => t.tokenType === 'APNS' && !isCoveredByAcceptedExpo(t),
+    );
     if (apnsTokens.length > 0) {
       outcome.providers.push('APNS');
       if (!this.apnsPrivateKeyPem || !this.apnsKeyId || !this.apnsTeamId) {
@@ -638,12 +782,25 @@ export class PushDispatcherService implements OnModuleInit {
       });
     }
 
+    const tokenFilter: Record<string, unknown> = { userId, isActive: true, $or: scopeClauses };
+    if (payload.recipientRole) {
+      tokenFilter.$and = [
+        { $or: [{ role: payload.recipientRole.toUpperCase() }, { role: null }, { role: { $exists: false } }] },
+      ];
+    }
+
     const tokens = (await this.pushTokenModel
-      .find({ userId, isActive: true, $or: scopeClauses })
+      .find(tokenFilter)
       .lean()) as unknown as DevicePushTokenDocument[];
 
     if (tokens.length === 0) {
-      return { attempted: 0, delivered: 0, deactivated: 0, channels: [] as string[] };
+      return {
+        attempted: 0,
+        delivered: 0,
+        deactivated: 0,
+        channels: [] as string[],
+        expoTicketId: null as string | null,
+      };
     }
 
     const stringData = this.stringifyData(payload.data, payload.notificationId, payload.eventId);
@@ -664,6 +821,7 @@ export class PushDispatcherService implements OnModuleInit {
       accepted: mobileOutcome.accepted + webOutcome.accepted,
       providers: Array.from(new Set([...mobileOutcome.providers, ...webOutcome.providers])),
       messageIds: [...mobileOutcome.messageIds, ...webOutcome.messageIds],
+      expoTicketIds: [...mobileOutcome.expoTicketIds, ...webOutcome.expoTicketIds],
       errors: [...mobileOutcome.errors, ...webOutcome.errors],
       acceptedTokenIds: [...mobileOutcome.acceptedTokenIds, ...webOutcome.acceptedTokenIds],
       deadTokens: [...mobileOutcome.deadTokens, ...webOutcome.deadTokens],
@@ -677,6 +835,7 @@ export class PushDispatcherService implements OnModuleInit {
       delivered: combined.accepted,
       deactivated,
       channels: combined.providers,
+      expoTicketId: combined.expoTicketIds[0] ?? null,
     };
   }
 
@@ -688,12 +847,13 @@ export class PushDispatcherService implements OnModuleInit {
     status: 'PROVIDER_ACCEPTED' | 'FAILED' | 'SKIPPED';
     provider: string;
     providerMessageId: string | null;
+    expoTicketId: string | null;
     attempted: number;
     acceptedCount: number;
     deactivated: number;
     failureReason: string | null;
   }> {
-    const filter =
+    const filter: Record<string, unknown> =
       channelScope === 'WEB_PUSH'
         ? { userId, isActive: true, $or: [{ platform: 'web' }, { tokenType: 'WEB_PUSH' }] }
         : {
@@ -702,6 +862,11 @@ export class PushDispatcherService implements OnModuleInit {
             platform: { $in: ['android', 'ios'] },
             tokenType: { $in: ['EXPO', 'FCM', 'APNS'] },
           };
+    if (payload.recipientRole) {
+      filter.$and = [
+        { $or: [{ role: payload.recipientRole.toUpperCase() }, { role: null }, { role: { $exists: false } }] },
+      ];
+    }
 
     const tokens = (await this.pushTokenModel
       .find(filter)
@@ -712,6 +877,7 @@ export class PushDispatcherService implements OnModuleInit {
         status: 'SKIPPED',
         provider: channelScope,
         providerMessageId: null,
+        expoTicketId: null,
         attempted: 0,
         acceptedCount: 0,
         deactivated: 0,
@@ -736,6 +902,7 @@ export class PushDispatcherService implements OnModuleInit {
         status: 'PROVIDER_ACCEPTED',
         provider,
         providerMessageId: outcome.messageIds[0] ?? null,
+        expoTicketId: outcome.expoTicketIds[0] ?? null,
         attempted: outcome.attempted,
         acceptedCount: outcome.accepted,
         deactivated,
@@ -747,6 +914,7 @@ export class PushDispatcherService implements OnModuleInit {
       status: 'FAILED',
       provider,
       providerMessageId: null,
+      expoTicketId: null,
       attempted: outcome.attempted,
       acceptedCount: 0,
       deactivated,

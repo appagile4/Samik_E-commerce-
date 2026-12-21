@@ -1,5 +1,6 @@
 import { HttpStatus } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import axios from 'axios';
 import { Types } from 'mongoose';
 import { DomainEventName } from '@app/event-contracts';
 import { PushDispatcherService } from './push-dispatcher.service';
@@ -302,5 +303,90 @@ describe('Web Push Notification & FCM Device Lifecycle', () => {
       expect.objectContaining({ eventId: 'evt-order-paid-1' }),
       ['PUSH'],
     );
+  });
+
+  it('dispatches Expo Push to both Android and iOS tokens and skips duplicate FCM/APNs for covered devices', async () => {
+    const expoAndId = new Types.ObjectId();
+    const expoIosId = new Types.ObjectId();
+    const dupFcmAndId = new Types.ObjectId();
+
+    const postSpy = jest.spyOn(axios, 'post').mockResolvedValueOnce({
+      data: {
+        data: [
+          { status: 'ok', id: 'expo-receipt-and' },
+          { status: 'ok', id: 'expo-receipt-ios' },
+        ],
+      },
+    } as never);
+
+    const findMock = jest.fn().mockReturnValue({
+      lean: jest.fn().mockResolvedValue([
+        {
+          _id: expoAndId,
+          userId: 'u-expo',
+          token: 'ExponentPushToken[android-123]',
+          tokenType: 'EXPO',
+          platform: 'android',
+          deviceId: 'dev-and-1',
+        },
+        {
+          _id: expoIosId,
+          userId: 'u-expo',
+          token: 'ExponentPushToken[ios-456]',
+          tokenType: 'EXPO',
+          platform: 'ios',
+          deviceId: 'dev-ios-1',
+        },
+        {
+          _id: dupFcmAndId,
+          userId: 'u-expo',
+          token: 'raw-fcm-token',
+          tokenType: 'FCM',
+          platform: 'android',
+          deviceId: 'dev-and-1',
+        },
+      ]),
+    });
+
+    const dispatcher = new PushDispatcherService(
+      {
+        find: findMock,
+        updateMany: jest.fn().mockResolvedValue({ modifiedCount: 2 }),
+        updateOne: jest.fn(),
+      } as never,
+      makeConfig(),
+    );
+    dispatcher.onModuleInit();
+
+    const res = await dispatcher.sendToUser('u-expo', {
+      notificationId: 'n-expo-1',
+      eventId: 'evt-expo-1',
+      title: 'Order Packed',
+      body: 'Your order is ready for pickup',
+      data: { actionUrl: '/orders/123' },
+    });
+
+    expect(res.delivered).toBe(2);
+    expect(res.channels).toEqual(['EXPO']);
+    expect(mockSendEachForMulticast).not.toHaveBeenCalled();
+    expect(postSpy).toHaveBeenCalledWith(
+      'https://exp.host/--/api/v2/push/send',
+      expect.arrayContaining([
+        expect.objectContaining({
+          to: 'ExponentPushToken[android-123]',
+          channelId: 'samik_orders',
+          priority: 'high',
+          sound: 'default',
+        }),
+        expect.objectContaining({
+          to: 'ExponentPushToken[ios-456]',
+          badge: 1,
+          _contentAvailable: true,
+          sound: 'default',
+        }),
+      ]),
+      expect.any(Object),
+    );
+    postSpy.mockRestore();
   });
 });

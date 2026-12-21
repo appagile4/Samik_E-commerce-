@@ -58,4 +58,41 @@ describe('DeliveryAuthService (Strict RBAC & Portal Isolation)', () => {
       }),
     ).rejects.toThrow(ConflictException);
   });
+
+  it('allows repeated delivery OTP dispatches from the same IP without a 15-minute lockout', async () => {
+    const partnerRecord = {
+      id: 'u-dlv-1',
+      email: 'rider@shopixo.com.np',
+      phone: '+9779801234567',
+      role: UserRole.DELIVERY_PARTNER,
+      isActive: true,
+      isSuspended: false,
+    };
+    const userModel = {
+      findOne: jest.fn().mockResolvedValue(partnerRecord),
+    };
+    const otpModel = {
+      findOne: jest.fn().mockResolvedValue(null),
+      updateMany: jest.fn().mockResolvedValue({ acknowledged: true }),
+      create: jest.fn().mockResolvedValue({ _id: 'otp-1' }),
+    };
+    const svc = new DeliveryAuthService(
+      userModel as never,
+      otpModel as never,
+      {} as never,
+      {} as never,
+      { signAsync: jest.fn() } as unknown as JwtService,
+      { get: jest.fn(() => ''), getOrThrow: jest.fn(() => 'secret') } as unknown as ConfigService,
+      { publish: jest.fn().mockResolvedValue(true) } as unknown as RabbitmqService,
+    );
+
+    for (let i = 0; i < 8; i += 1) {
+      const target = `+977980123456${i}`;
+      const res = await svc.sendOtp(
+        { channel: 'MOBILE', target, purpose: 'DELIVERY_MOBILE_VERIFY' },
+        '127.0.0.1',
+      );
+      expect(res.sent).toBe(true);
+    }
+  });
 });

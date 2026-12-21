@@ -1,8 +1,9 @@
 import { Body, Controller, Get, Headers, Param, Patch, Post, Put, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
-import { CurrentUser, Public } from '@app/authentication';
+import { CurrentUser, InternalOnly, Public } from '@app/authentication';
 import { Permissions, Roles } from '@app/authorization';
 import { Permission, RequestUserContext, UserRole } from '@app/common';
+import { DomainEventName } from '@app/event-contracts';
 import {
   CancelOrderDto,
   CreateReplacementExchangeDto,
@@ -14,6 +15,7 @@ import {
   UpdateSuborderStatusDto,
   UpsertReturnPolicyDto,
 } from './dto/order.dto';
+import { OrderEventsConsumer } from './order.events';
 import { OrderService } from './order.service';
 import { ReturnsReplacementsService } from './returns-replacements.service';
 
@@ -24,6 +26,7 @@ export class OrderController {
   constructor(
     private readonly orderService: OrderService,
     private readonly returnsReplacements: ReturnsReplacementsService,
+    private readonly orderEvents: OrderEventsConsumer,
   ) {}
 
   @Roles(UserRole.CUSTOMER)
@@ -269,5 +272,34 @@ export class OrderController {
   @ApiOperation({ summary: 'Admin: List return requests, inspections, replacements & policies' })
   adminListReturns() {
     return this.returnsReplacements.adminReturnsAndInspectionsQueue();
+  }
+
+  @InternalOnly()
+  @Roles(UserRole.SUPER_ADMIN)
+  @Post('orders/internal/delivery-sync')
+  @ApiOperation({ summary: 'Internal: synchronize delivery status updates when RabbitMQ is offline' })
+  async syncDeliveryEvent(
+    @Body() body: { eventName: DomainEventName; payload: Record<string, unknown> },
+  ) {
+    await this.orderEvents.handleEvent(body.eventName, body.payload || {});
+    return { synced: true };
+  }
+
+  @InternalOnly()
+  @Roles(UserRole.SUPER_ADMIN)
+  @Post('orders/internal/no-partner-cancel')
+  @ApiOperation({ summary: 'Internal: cancel suborder when no delivery partner accepts within 15 minutes' })
+  cancelForNoDeliveryPartner(
+    @Body() body: { orderId: string; suborderId?: string; reason?: string },
+  ) {
+    return this.orderService.cancelForNoDeliveryPartner(body);
+  }
+
+  @InternalOnly()
+  @Roles(UserRole.SUPER_ADMIN)
+  @Get('orders/internal/:orderId/owner')
+  @ApiOperation({ summary: 'Internal: resolve order customer owner ID & summary' })
+  getOrderOwnerInternal(@Param('orderId') orderId: string) {
+    return this.orderService.getOrderOwnerInternal(orderId);
   }
 }

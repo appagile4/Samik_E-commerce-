@@ -19,7 +19,6 @@ import { DomainEventName } from '@app/event-contracts';
 import {
   RefreshDevicePushTokenDto,
   RegisterDevicePushTokenDto,
-  SendTestNotificationDto,
   UnregisterDevicePushTokenDto,
 } from '../dto/engagement.dto';
 import { EngagementService } from '../engagement.service';
@@ -361,7 +360,7 @@ export class NotificationController {
   @ApiBearerAuth()
   @Get('notifications/me')
   listMyNotificationsLegacy(@CurrentUser() user: RequestUserContext) {
-    return this.engagementService.listMyNotifications(user.userId);
+    return this.engagementService.listMyNotifications(user.userId, user.role);
   }
 
   @ApiBearerAuth()
@@ -375,20 +374,24 @@ export class NotificationController {
     @Query('page') page?: string,
     @Query('limit') limit?: string,
   ) {
-    return this.broadcastService.listUserNotifications(user.userId, {
-      status,
-      category,
-      search,
-      since,
-      page: page ? Number(page) : 1,
-      limit: limit ? Number(limit) : 25,
-    });
+    return this.broadcastService.listUserNotifications(
+      user.userId,
+      {
+        status,
+        category,
+        search,
+        since,
+        page: page ? Number(page) : 1,
+        limit: limit ? Number(limit) : 25,
+      },
+      user.role,
+    );
   }
 
   @ApiBearerAuth()
   @Get('notifications/unread-count')
   getUnreadCount(@CurrentUser() user: RequestUserContext) {
-    return this.broadcastService.getUnreadCount(user.userId);
+    return this.broadcastService.getUnreadCount(user.userId, user.role);
   }
 
   @ApiBearerAuth()
@@ -426,7 +429,7 @@ export class NotificationController {
     @CurrentUser() user: RequestUserContext,
     @Body() dto: RegisterDevicePushTokenDto,
   ) {
-    return this.engagementService.registerDevicePushToken(user.userId, dto);
+    return this.engagementService.registerDevicePushToken(user.userId, dto, user.role);
   }
 
   @ApiBearerAuth()
@@ -457,24 +460,15 @@ export class NotificationController {
   }
 
   @ApiBearerAuth()
-  @Post('notifications/test')
-  sendTestNotification(
-    @CurrentUser() user: RequestUserContext,
-    @Body() dto: SendTestNotificationDto,
-  ) {
-    return this.engagementService.sendTestNotification(user, dto);
-  }
-
-  @ApiBearerAuth()
   @Post('notifications/read-all')
   markAllNotificationsReadPost(@CurrentUser() user: RequestUserContext) {
-    return this.broadcastService.markAllRead(user.userId);
+    return this.broadcastService.markAllRead(user.userId, user.role);
   }
 
   @ApiBearerAuth()
   @Patch('notifications/read-all')
   markAllNotificationsReadPatch(@CurrentUser() user: RequestUserContext) {
-    return this.broadcastService.markAllRead(user.userId);
+    return this.broadcastService.markAllRead(user.userId, user.role);
   }
 
   @ApiBearerAuth()
@@ -497,31 +491,31 @@ export class NotificationController {
   @ApiBearerAuth()
   @Get('notifications/:id')
   getNotificationDetail(@CurrentUser() user: RequestUserContext, @Param('id') id: string) {
-    return this.broadcastService.getNotificationById(user.userId, id);
+    return this.broadcastService.getNotificationById(user.userId, id, user.role);
   }
 
   @ApiBearerAuth()
   @Patch('notifications/:id/read')
   markNotificationRead(@CurrentUser() user: RequestUserContext, @Param('id') id: string) {
-    return this.broadcastService.markRead(user.userId, id, true);
+    return this.broadcastService.markRead(user.userId, id, true, user.role);
   }
 
   @ApiBearerAuth()
   @Patch('notifications/:id/unread')
   markNotificationUnread(@CurrentUser() user: RequestUserContext, @Param('id') id: string) {
-    return this.broadcastService.markRead(user.userId, id, false);
+    return this.broadcastService.markRead(user.userId, id, false, user.role);
   }
 
   @ApiBearerAuth()
   @Patch('notifications/:id/archive')
   archiveNotification(@CurrentUser() user: RequestUserContext, @Param('id') id: string) {
-    return this.broadcastService.archiveNotification(user.userId, id);
+    return this.broadcastService.archiveNotification(user.userId, id, user.role);
   }
 
   @ApiBearerAuth()
   @Post('notifications/:id/click')
   trackNotificationClick(@CurrentUser() user: RequestUserContext, @Param('id') id: string) {
-    return this.broadcastService.trackClick(user.userId, id);
+    return this.broadcastService.trackClick(user.userId, id, user.role);
   }
 
   // Delivery Partner App /delivery/notifications & /delivery/devices endpoints
@@ -536,34 +530,38 @@ export class NotificationController {
     @Query('page') page?: string,
     @Query('limit') limit?: string,
   ) {
-    return this.broadcastService.listUserNotifications(user.userId, {
-      status,
-      category,
-      search,
-      page: page ? Number(page) : 1,
-      limit: limit ? Number(limit) : 25,
-    });
+    return this.broadcastService.listUserNotifications(
+      user.userId,
+      {
+        status,
+        category,
+        search,
+        page: page ? Number(page) : 1,
+        limit: limit ? Number(limit) : 25,
+      },
+      user.role,
+    );
   }
 
   @ApiBearerAuth()
   @Roles(UserRole.DELIVERY_PARTNER)
   @Get('delivery/notifications/unread-count')
   getDeliveryUnreadCount(@CurrentUser() user: RequestUserContext) {
-    return this.broadcastService.getUnreadCount(user.userId);
+    return this.broadcastService.getUnreadCount(user.userId, user.role);
   }
 
   @ApiBearerAuth()
   @Roles(UserRole.DELIVERY_PARTNER)
   @Patch('delivery/notifications/:id/read')
   markDeliveryNotificationRead(@CurrentUser() user: RequestUserContext, @Param('id') id: string) {
-    return this.broadcastService.markRead(user.userId, id, true);
+    return this.broadcastService.markRead(user.userId, id, true, user.role);
   }
 
   @ApiBearerAuth()
   @Roles(UserRole.DELIVERY_PARTNER)
   @Post('delivery/notifications/read-all')
   markAllDeliveryNotificationsRead(@CurrentUser() user: RequestUserContext) {
-    return this.broadcastService.markAllRead(user.userId);
+    return this.broadcastService.markAllRead(user.userId, user.role);
   }
 
   @ApiBearerAuth()
@@ -592,7 +590,10 @@ export class NotificationController {
     @CurrentUser() user: RequestUserContext,
     @Body() dto: RegisterDevicePushTokenDto,
   ) {
-    return this.engagementService.registerDevicePushToken(user.userId, dto);
+    return this.engagementService.registerDevicePushToken(user.userId, {
+      ...dto,
+      appName: dto.appName || 'Samik_Rider',
+    }, user.role);
   }
 
   @ApiBearerAuth()

@@ -39,6 +39,12 @@ export class RegisterDevicePushTokenDto {
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
+  @MaxLength(80)
+  appName?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
   @MaxLength(64)
   appVersion?: string;
 
@@ -105,6 +111,18 @@ export class RefreshDevicePushTokenDto {
   @IsOptional()
   @IsString()
   @MaxLength(80)
+  appName?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  appVersion?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
   browserName?: string;
 
   @ApiPropertyOptional()
@@ -138,23 +156,6 @@ export class UnregisterDevicePushTokenDto {
   @IsString()
   @MaxLength(160)
   deviceId?: string;
-}
-
-export class SendTestNotificationDto {
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
-  title?: string;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
-  body?: string;
-
-  @ApiPropertyOptional({ description: 'Optional target userId (SuperAdmin only)' })
-  @IsOptional()
-  @IsString()
-  userId?: string;
 }
 
 export class CreateSupportTicketDto {

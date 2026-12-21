@@ -50,6 +50,7 @@ import {
 } from './notification-audience.service';
 import { NotificationDeliveryService } from './notification-delivery.service';
 import {
+  buildNotificationRoleFilter,
   sanitizePlainText,
   SUPPORTED_PLACEHOLDERS,
   validateActionUrl,
@@ -1001,31 +1002,48 @@ export class NotificationBroadcastService implements OnModuleInit {
       page?: number;
       limit?: number;
     },
+    userRole?: string,
   ) {
     const page = Math.max(1, Number(params.page || 1));
     const limit = Math.min(50, Math.max(5, Number(params.limit || 25)));
-    const filter: Record<string, unknown> = { userId };
+    const andClauses: Record<string, unknown>[] = [{ userId }];
+    const roleFilter = buildNotificationRoleFilter(userRole);
+    if (Object.keys(roleFilter).length > 0) {
+      andClauses.push(roleFilter);
+    }
 
     if (params.status === 'ARCHIVED') {
-      filter.isArchived = true;
+      andClauses.push({ isArchived: true });
     } else {
-      filter.isArchived = { $ne: true };
-      if (params.status === 'UNREAD') filter.isRead = false;
-      if (params.status === 'READ') filter.isRead = true;
+      andClauses.push({ isArchived: { $ne: true } });
+      if (params.status === 'UNREAD') andClauses.push({ isRead: false });
+      if (params.status === 'READ') andClauses.push({ isRead: true });
     }
 
     if (params.category && params.category !== 'ALL') {
-      filter.category = params.category.toUpperCase();
+      andClauses.push({ category: params.category.toUpperCase() });
     }
     if (params.since) {
       const dt = new Date(params.since);
       if (!Number.isNaN(dt.getTime())) {
-        filter.createdAt = { $gte: dt };
+        andClauses.push({ createdAt: { $gte: dt } });
       }
     }
     if (params.search?.trim()) {
       const rx = new RegExp(params.search.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-      filter.$or = [{ title: rx }, { body: rx }, { description: rx }];
+      andClauses.push({ $or: [{ title: rx }, { body: rx }, { description: rx }] });
+    }
+
+    const filter: Record<string, unknown> =
+      andClauses.length === 1 ? andClauses[0] : { $and: andClauses };
+
+    const unreadFilterClauses: Record<string, unknown>[] = [
+      { userId },
+      { isArchived: { $ne: true } },
+      { isRead: false },
+    ];
+    if (Object.keys(roleFilter).length > 0) {
+      unreadFilterClauses.push(roleFilter);
     }
 
     const [items, total, unreadCount] = await Promise.all([
@@ -1036,11 +1054,9 @@ export class NotificationBroadcastService implements OnModuleInit {
         .limit(limit)
         .lean(),
       this.notificationModel.countDocuments(filter),
-      this.notificationModel.countDocuments({
-        userId,
-        isArchived: { $ne: true },
-        isRead: false,
-      }),
+      this.notificationModel.countDocuments(
+        unreadFilterClauses.length === 3 ? { userId, isArchived: { $ne: true }, isRead: false } : { $and: unreadFilterClauses },
+      ),
     ]);
 
     return {
@@ -1052,7 +1068,12 @@ export class NotificationBroadcastService implements OnModuleInit {
 
   private async invalidateUnreadCache(userId: string) {
     if (!userId || this.redis?.client.status !== 'ready') return;
-    await this.redis.client.del(`notifications:unread:${userId}`).catch(() => undefined);
+    const keys = [
+      `notifications:unread:${userId}`,
+      `notifications:unread:v2:ANY:${userId}`,
+      ...Object.values(UserRole).map((r) => `notifications:unread:v2:${r}:${userId}`),
+    ];
+    await this.redis.client.del(...keys).catch(() => undefined);
   }
 
   private async enforceDeviceRateLimit(userId: string) {
@@ -1077,8 +1098,8 @@ export class NotificationBroadcastService implements OnModuleInit {
     }
   }
 
-  async getUnreadCount(userId: string) {
-    const cacheKey = `notifications:unread:${userId}`;
+  async getUnreadCount(userId: string, userRole?: string) {
+    const cacheKey = `notifications:unread:v2:${userRole || 'ANY'}:${userId}`;
     if (this.redis?.client.status === 'ready') {
       const cached = await this.redis.client.get(cacheKey).catch(() => null);
       if (cached !== null) {
@@ -1088,28 +1109,39 @@ export class NotificationBroadcastService implements OnModuleInit {
         }
       }
     }
-    const unreadCount = await this.notificationModel.countDocuments({
-      userId,
-      isArchived: { $ne: true },
-      isRead: false,
-    });
+    const roleFilter = buildNotificationRoleFilter(userRole);
+    const countQuery =
+      Object.keys(roleFilter).length > 0
+        ? { $and: [{ userId, isArchived: { $ne: true }, isRead: false }, roleFilter] }
+        : { userId, isArchived: { $ne: true }, isRead: false };
+    const unreadCount = await this.notificationModel.countDocuments(countQuery);
     if (this.redis?.client.status === 'ready') {
       await this.redis.client.set(cacheKey, String(unreadCount), 'EX', 30).catch(() => undefined);
     }
     return { unreadCount };
   }
 
-  async getNotificationById(userId: string, notificationId: string) {
-    const item = await this.notificationModel.findOne({ _id: notificationId, userId }).lean();
+  async getNotificationById(userId: string, notificationId: string, userRole?: string) {
+    const roleFilter = buildNotificationRoleFilter(userRole);
+    const query =
+      Object.keys(roleFilter).length > 0
+        ? { $and: [{ _id: notificationId, userId }, roleFilter] }
+        : { _id: notificationId, userId };
+    const item = await this.notificationModel.findOne(query).lean();
     if (!item) throw new NotFoundException('Notification not found');
     return item;
   }
 
-  async markRead(userId: string, notificationId: string, isRead = true) {
+  async markRead(userId: string, notificationId: string, isRead = true, userRole?: string) {
     const now = new Date();
+    const roleFilter = buildNotificationRoleFilter(userRole);
+    const query =
+      Object.keys(roleFilter).length > 0
+        ? { $and: [{ _id: notificationId, userId }, roleFilter] }
+        : { _id: notificationId, userId };
     const updated = await this.notificationModel
       .findOneAndUpdate(
-        { _id: notificationId, userId },
+        query,
         { $set: { isRead, readAt: isRead ? now : null } },
         { new: true },
       )
@@ -1133,20 +1165,30 @@ export class NotificationBroadcastService implements OnModuleInit {
     return updated;
   }
 
-  async markAllRead(userId: string) {
+  async markAllRead(userId: string, userRole?: string) {
     const now = new Date();
+    const roleFilter = buildNotificationRoleFilter(userRole);
+    const query =
+      Object.keys(roleFilter).length > 0
+        ? { $and: [{ userId, isRead: false, isArchived: { $ne: true } }, roleFilter] }
+        : { userId, isRead: false, isArchived: { $ne: true } };
     const res = await this.notificationModel.updateMany(
-      { userId, isRead: false, isArchived: { $ne: true } },
+      query,
       { $set: { isRead: true, readAt: now } },
     );
     await this.invalidateUnreadCache(userId);
     return { updatedCount: res.modifiedCount };
   }
 
-  async archiveNotification(userId: string, notificationId: string) {
+  async archiveNotification(userId: string, notificationId: string, userRole?: string) {
+    const roleFilter = buildNotificationRoleFilter(userRole);
+    const query =
+      Object.keys(roleFilter).length > 0
+        ? { $and: [{ _id: notificationId, userId }, roleFilter] }
+        : { _id: notificationId, userId };
     const updated = await this.notificationModel
       .findOneAndUpdate(
-        { _id: notificationId, userId },
+        query,
         { $set: { isArchived: true, archivedAt: new Date() } },
         { new: true },
       )
@@ -1156,11 +1198,16 @@ export class NotificationBroadcastService implements OnModuleInit {
     return updated;
   }
 
-  async trackClick(userId: string, notificationId: string) {
+  async trackClick(userId: string, notificationId: string, userRole?: string) {
     const now = new Date();
+    const roleFilter = buildNotificationRoleFilter(userRole);
+    const query =
+      Object.keys(roleFilter).length > 0
+        ? { $and: [{ _id: notificationId, userId }, roleFilter] }
+        : { _id: notificationId, userId };
     const updated = await this.notificationModel
       .findOneAndUpdate(
-        { _id: notificationId, userId },
+        query,
         { $set: { clickedAt: now, isRead: true, readAt: now } },
         { new: true },
       )

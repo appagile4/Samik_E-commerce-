@@ -8,7 +8,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
 import axios from 'axios';
-import type { Model } from 'mongoose';
+import { Model, Types } from 'mongoose';
 import * as nodemailer from 'nodemailer';
 import { UserRole } from '@app/common';
 import { RabbitmqService } from '@app/rabbitmq';
@@ -50,6 +50,16 @@ export interface UserNotificationPreferenceView {
   marketingConsent: { emailPromotions: boolean; smsPromotions: boolean };
   mandatoryCategories: string[];
   lockedKeys: string[];
+  pushEnabled: boolean;
+  inAppEnabled: boolean;
+  emailEnabled: boolean;
+  smsEnabled: boolean;
+  promotionalEnabled: boolean;
+  orderUpdates: boolean;
+  deliveryUpdates: boolean;
+  paymentUpdates: boolean;
+  supportUpdates: boolean;
+  accountSecurity: boolean;
 }
 
 export interface BroadcastDeliveryJobMessage {
@@ -172,24 +182,47 @@ export class NotificationDeliveryService implements OnModuleInit, OnModuleDestro
     };
   }
 
+  private formatPreferenceView(
+    userId: string,
+    role: string,
+    categoryPreferences: Record<string, boolean>,
+    channelPreferences: Record<string, boolean>,
+    marketingConsent: { emailPromotions: boolean; smsPromotions: boolean },
+  ): UserNotificationPreferenceView {
+    return {
+      userId,
+      role,
+      categoryPreferences,
+      channelPreferences,
+      marketingConsent,
+      mandatoryCategories: Array.from(MANDATORY_SECURITY_CATEGORIES),
+      lockedKeys: ['ACCOUNT_SECURITY', 'IN_APP'],
+      pushEnabled: channelPreferences.PUSH !== false,
+      inAppEnabled: channelPreferences.IN_APP !== false,
+      emailEnabled: channelPreferences.EMAIL !== false,
+      smsEnabled: Boolean(channelPreferences.SMS),
+      promotionalEnabled: Boolean(categoryPreferences.PROMOTIONAL_OFFER),
+      orderUpdates: categoryPreferences.ORDER_UPDATE !== false,
+      deliveryUpdates: categoryPreferences.ORDER_UPDATE !== false,
+      paymentUpdates: categoryPreferences.PAYMENT_UPDATE !== false,
+      supportUpdates: categoryPreferences.SUPPORT_UPDATE !== false,
+      accountSecurity: true,
+    };
+  }
+
   async getOrCreateUserPreferences(
     userId: string,
     role: string,
   ): Promise<UserNotificationPreferenceView> {
     const existing = await this.preferenceModel.findOne({ userId }).lean();
     if (existing) {
-      return {
-        userId: String(existing.userId),
-        role: String(existing.role),
-        categoryPreferences: existing.categoryPreferences || {},
-        channelPreferences: existing.channelPreferences || {},
-        marketingConsent: existing.marketingConsent || {
-          emailPromotions: false,
-          smsPromotions: false,
-        },
-        mandatoryCategories: Array.from(MANDATORY_SECURITY_CATEGORIES),
-        lockedKeys: ['ACCOUNT_SECURITY', 'IN_APP'],
-      };
+      return this.formatPreferenceView(
+        String(existing.userId),
+        String(existing.role),
+        existing.categoryPreferences || {},
+        existing.channelPreferences || {},
+        existing.marketingConsent || { emailPromotions: false, smsPromotions: false },
+      );
     }
 
     const created = await this.preferenceModel.create({
@@ -217,18 +250,13 @@ export class NotificationDeliveryService implements OnModuleInit, OnModuleDestro
       },
     });
     const obj = created.toObject();
-    return {
-      userId: String(obj.userId),
-      role: String(obj.role),
-      categoryPreferences: obj.categoryPreferences || {},
-      channelPreferences: obj.channelPreferences || {},
-      marketingConsent: obj.marketingConsent || {
-        emailPromotions: false,
-        smsPromotions: false,
-      },
-      mandatoryCategories: Array.from(MANDATORY_SECURITY_CATEGORIES),
-      lockedKeys: ['ACCOUNT_SECURITY', 'IN_APP'],
-    };
+    return this.formatPreferenceView(
+      String(obj.userId),
+      String(obj.role),
+      obj.categoryPreferences || {},
+      obj.channelPreferences || {},
+      obj.marketingConsent || { emailPromotions: false, smsPromotions: false },
+    );
   }
 
   async updateUserPreferences(
@@ -238,12 +266,49 @@ export class NotificationDeliveryService implements OnModuleInit, OnModuleDestro
       categoryPreferences?: Record<string, boolean>;
       channelPreferences?: Record<string, boolean>;
       marketingConsent?: { emailPromotions?: boolean; smsPromotions?: boolean };
+      pushEnabled?: boolean;
+      inAppEnabled?: boolean;
+      emailEnabled?: boolean;
+      smsEnabled?: boolean;
+      promotionalEnabled?: boolean;
+      orderUpdates?: boolean;
+      deliveryUpdates?: boolean;
+      paymentUpdates?: boolean;
+      supportUpdates?: boolean;
     },
   ): Promise<UserNotificationPreferenceView> {
     const current = await this.getOrCreateUserPreferences(userId, role);
 
+    const flatCategoryPatches: Record<string, boolean> = {};
+    if (typeof body.promotionalEnabled === 'boolean') {
+      flatCategoryPatches.PROMOTIONAL_OFFER = body.promotionalEnabled;
+    }
+    if (typeof body.orderUpdates === 'boolean') {
+      flatCategoryPatches.ORDER_UPDATE = body.orderUpdates;
+    } else if (typeof body.deliveryUpdates === 'boolean') {
+      flatCategoryPatches.ORDER_UPDATE = body.deliveryUpdates;
+    }
+    if (typeof body.paymentUpdates === 'boolean') {
+      flatCategoryPatches.PAYMENT_UPDATE = body.paymentUpdates;
+    }
+    if (typeof body.supportUpdates === 'boolean') {
+      flatCategoryPatches.SUPPORT_UPDATE = body.supportUpdates;
+    }
+
+    const flatChannelPatches: Record<string, boolean> = {};
+    if (typeof body.pushEnabled === 'boolean') {
+      flatChannelPatches.PUSH = body.pushEnabled;
+    }
+    if (typeof body.emailEnabled === 'boolean') {
+      flatChannelPatches.EMAIL = body.emailEnabled;
+    }
+    if (typeof body.smsEnabled === 'boolean') {
+      flatChannelPatches.SMS = body.smsEnabled;
+    }
+
     const nextCategoryPrefs: Record<string, boolean> = {
       ...(current.categoryPreferences || {}),
+      ...flatCategoryPatches,
       ...(body.categoryPreferences || {}),
       // Mandatory security and operational safety notifications cannot be turned off
       ACCOUNT_SECURITY: true,
@@ -251,6 +316,7 @@ export class NotificationDeliveryService implements OnModuleInit, OnModuleDestro
 
     const nextChannelPrefs: Record<string, boolean> = {
       ...(current.channelPreferences || {}),
+      ...flatChannelPatches,
       ...(body.channelPreferences || {}),
       // Mandatory in-app record cannot be disabled for account safety notices
       IN_APP: true,
@@ -282,15 +348,13 @@ export class NotificationDeliveryService implements OnModuleInit, OnModuleDestro
       )
       .lean();
 
-    return {
-      userId: String(updated.userId),
-      role: String(updated.role),
-      categoryPreferences: updated.categoryPreferences || nextCategoryPrefs,
-      channelPreferences: updated.channelPreferences || nextChannelPrefs,
-      marketingConsent: updated.marketingConsent || nextMarketingConsent,
-      mandatoryCategories: Array.from(MANDATORY_SECURITY_CATEGORIES),
-      lockedKeys: ['ACCOUNT_SECURITY', 'IN_APP'],
-    };
+    return this.formatPreferenceView(
+      String(updated.userId),
+      String(updated.role),
+      updated.categoryPreferences || nextCategoryPrefs,
+      updated.channelPreferences || nextChannelPrefs,
+      updated.marketingConsent || nextMarketingConsent,
+    );
   }
 
   evaluatePreferencePermission(
@@ -413,7 +477,165 @@ export class NotificationDeliveryService implements OnModuleInit, OnModuleDestro
     return map;
   }
 
+  private async processEventRetryBatch(campaignId: string, deliveryIds: string[]): Promise<void> {
+    const jobs = await this.deliveryModel
+      .find({
+        _id: { $in: deliveryIds },
+        status: { $in: ['QUEUED', 'FAILED'] },
+      })
+      .lean();
+
+    if (jobs.length === 0) return;
+
+    const userIds = Array.from(new Set(jobs.map((j) => j.recipientUserId)));
+    const notifIds = Array.from(
+      new Set(
+        jobs
+          .map((j) => j.notificationId)
+          .filter((id): id is string => typeof id === 'string' && Types.ObjectId.isValid(id)),
+      ),
+    );
+
+    const [identityMap, prefsList, settings, notifDocs] = await Promise.all([
+      this.loadRecipientIdentities(userIds),
+      this.preferenceModel.find({ userId: { $in: userIds } }).lean(),
+      this.settingModel.findOne({ key: 'DEFAULT' }).lean(),
+      notifIds.length > 0
+        ? this.notificationModel.find({ _id: { $in: notifIds } }).lean()
+        : Promise.resolve([]),
+    ]);
+
+    const prefMap = new Map<string, NotificationPreference>();
+    for (const p of prefsList) {
+      prefMap.set(p.userId, p as NotificationPreference);
+    }
+    const notifMap = new Map(notifDocs.map((n) => [String(n._id), n]));
+    const maxRetries = settings?.maxRetryAttempts ?? 3;
+    const autoRetry = settings?.enableAutoRetries !== false;
+
+    for (const job of jobs) {
+      const recipient = identityMap.get(job.recipientUserId);
+      if (!recipient) {
+        await this.deliveryModel.updateOne(
+          { _id: job._id },
+          {
+            $set: {
+              status: 'SKIPPED',
+              attemptCount: job.attemptCount + 1,
+              lastAttemptAt: new Date(),
+              nextRetryAt: null,
+              failureReason: 'Recipient user account is no longer available',
+            },
+          },
+        );
+        continue;
+      }
+
+      const notif = job.notificationId ? notifMap.get(job.notificationId) : undefined;
+      if (!notif) {
+        await this.deliveryModel.updateOne(
+          { _id: job._id },
+          {
+            $set: {
+              status: 'SKIPPED',
+              attemptCount: job.attemptCount + 1,
+              lastAttemptAt: new Date(),
+              nextRetryAt: null,
+              failureReason: 'Referenced notification record not found for event retry',
+            },
+          },
+        );
+        continue;
+      }
+
+      const prefDecision = this.evaluatePreferencePermission(
+        prefMap.get(job.recipientUserId) ?? null,
+        String(notif.category || 'GENERAL_ANNOUNCEMENT'),
+        job.channel,
+      );
+      if (!prefDecision.allowed) {
+        await this.deliveryModel.updateOne(
+          { _id: job._id },
+          {
+            $set: {
+              status: 'SKIPPED',
+              attemptCount: job.attemptCount + 1,
+              lastAttemptAt: new Date(),
+              nextRetryAt: null,
+              failureReason: prefDecision.skipReason || 'Opted out by user preference',
+            },
+          },
+        );
+        continue;
+      }
+
+      const nextAttempts = job.attemptCount + 1;
+      if ((job.channel === 'PUSH' || job.channel === 'WEB_PUSH') && this.pushDispatcher) {
+        await this.deliveryModel.updateOne(
+          { _id: job._id },
+          { $set: { status: 'PROCESSING', lastAttemptAt: new Date() } },
+        );
+        const res = await this.pushDispatcher.sendToUserChannelDetailed(
+          job.recipientUserId,
+          job.channel as 'PUSH' | 'WEB_PUSH',
+          {
+            notificationId: String(notif._id),
+            eventId: String(notif.eventId || campaignId),
+            title: sanitizePlainText(String(notif.title || 'Shopixo Notification')),
+            body: sanitizePlainText(String(notif.body || '')),
+            recipientRole: recipient.role,
+            data: (notif.metadata as Record<string, unknown>) || {},
+          },
+        );
+        const shouldRetry = res.status === 'FAILED' && autoRetry && nextAttempts < maxRetries;
+        const retryDelayMs = 60_000 * Math.pow(2, Math.max(0, nextAttempts - 1));
+        await this.deliveryModel.updateOne(
+          { _id: job._id },
+          {
+            $set: {
+              status: res.status,
+              provider: res.provider,
+              providerMessageId: res.providerMessageId,
+              expoTicketId: res.expoTicketId ?? job.expoTicketId ?? null,
+              attemptCount: nextAttempts,
+              lastAttemptAt: new Date(),
+              nextRetryAt: shouldRetry ? new Date(Date.now() + retryDelayMs) : null,
+              deliveredAt: job.deliveredAt ?? null,
+              failureReason: res.failureReason,
+            },
+          },
+        );
+      } else {
+        await this.deliveryModel.updateOne(
+          { _id: job._id },
+          {
+            $set: {
+              status: 'SKIPPED',
+              attemptCount: nextAttempts,
+              lastAttemptAt: new Date(),
+              nextRetryAt: null,
+              failureReason: `Event retry not supported for channel ${job.channel}`,
+            },
+          },
+        );
+      }
+    }
+  }
+
+  private isInvalidMongoObjectId(id: string): boolean {
+    if (!id || id.startsWith('event:')) return true;
+    const isRealMongooseModel = Boolean(
+      (this.campaignModel as unknown as { schema?: unknown })?.schema,
+    );
+    return isRealMongooseModel && !Types.ObjectId.isValid(id);
+  }
+
   async processDeliveryJobBatch(campaignId: string, deliveryIds: string[]): Promise<void> {
+    if (this.isInvalidMongoObjectId(campaignId)) {
+      await this.processEventRetryBatch(campaignId, deliveryIds);
+      return;
+    }
+
     const campaign = await this.campaignModel.findById(campaignId).lean();
     if (!campaign || campaign.status === 'CANCELLED') {
       if (campaign?.status === 'CANCELLED') {
@@ -557,6 +779,7 @@ export class NotificationDeliveryService implements OnModuleInit, OnModuleDestro
             status: result.status,
             provider: result.provider,
             providerMessageId: result.providerMessageId,
+            expoTicketId: result.expoTicketId ?? job.expoTicketId ?? null,
             attemptCount: nextAttempts,
             lastAttemptAt: new Date(),
             nextRetryAt: shouldRetry ? new Date(Date.now() + retryDelayMs) : null,
@@ -583,6 +806,7 @@ export class NotificationDeliveryService implements OnModuleInit, OnModuleDestro
     status: 'PROVIDER_ACCEPTED' | 'DELIVERED' | 'FAILED' | 'SKIPPED';
     provider: string;
     providerMessageId: string | null;
+    expoTicketId?: string | null;
     failureReason: string | null;
     notificationId?: string | null;
   }> {
@@ -655,6 +879,7 @@ export class NotificationDeliveryService implements OnModuleInit, OnModuleDestro
           eventId: `campaign:${campaignIdStr}`,
           title,
           body,
+          recipientRole: recipient.role,
           data: meta,
         },
       );
@@ -662,6 +887,7 @@ export class NotificationDeliveryService implements OnModuleInit, OnModuleDestro
         status: res.status,
         provider: res.provider,
         providerMessageId: res.providerMessageId,
+        expoTicketId: res.expoTicketId,
         failureReason: res.failureReason,
       };
     }
@@ -785,6 +1011,8 @@ export class NotificationDeliveryService implements OnModuleInit, OnModuleDestro
   }
 
   async refreshCampaignStats(campaignId: string): Promise<void> {
+    if (this.isInvalidMongoObjectId(campaignId)) return;
+
     const grouped = await this.deliveryModel.aggregate<{ _id: string; count: number }>([
       { $match: { campaignId } },
       { $group: { _id: '$status', count: { $sum: 1 } } },
@@ -863,7 +1091,9 @@ export class NotificationDeliveryService implements OnModuleInit, OnModuleDestro
       { _id: { $in: ids } },
       { $set: { status: 'QUEUED', nextRetryAt: null } },
     );
-    await this.campaignModel.updateOne({ _id: campaignId }, { $set: { status: 'PROCESSING' } });
+    if (!this.isInvalidMongoObjectId(campaignId)) {
+      await this.campaignModel.updateOne({ _id: campaignId }, { $set: { status: 'PROCESSING' } });
+    }
     await this.enqueueOrRunCampaignBatches(campaignId, ids, 100);
     return { queued: ids.length };
   }
@@ -909,6 +1139,64 @@ export class NotificationDeliveryService implements OnModuleInit, OnModuleDestro
           { $set: { status: 'QUEUED', nextRetryAt: null } },
         );
         await this.enqueueOrRunCampaignBatches(campaignId, ids, 100);
+      }
+
+      // 3. Validate Expo Push receipts (transition PROVIDER_ACCEPTED -> DELIVERED / FAILED + clean dead tokens)
+      if (this.pushDispatcher) {
+        const acceptedExpo = await this.deliveryModel
+          .find({
+            provider: /EXPO/i,
+            status: 'PROVIDER_ACCEPTED',
+            expoTicketId: { $ne: null },
+            lastAttemptAt: { $lte: new Date(Date.now() - 5000) },
+          })
+          .limit(100)
+          .lean();
+
+        if (acceptedExpo.length > 0) {
+          const check = await this.pushDispatcher.checkExpoPushReceipts(
+            acceptedExpo.map((rec) => ({
+              ticketId: rec.expoTicketId!,
+              userId: rec.recipientUserId,
+            })),
+          );
+          if (check.deliveredTickets.length > 0) {
+            await this.deliveryModel.updateMany(
+              { expoTicketId: { $in: check.deliveredTickets } },
+              {
+                $set: {
+                  status: 'DELIVERED',
+                  receiptStatus: 'ok',
+                  receiptCheckedAt: now,
+                  deliveredAt: now,
+                },
+              },
+            );
+          }
+          for (const fail of check.failedTickets) {
+            await this.deliveryModel.updateMany(
+              { expoTicketId: fail.ticketId },
+              {
+                $set: {
+                  status: 'FAILED',
+                  receiptStatus: 'error',
+                  receiptCheckedAt: now,
+                  failureReason: fail.error,
+                },
+              },
+            );
+          }
+          const touchedCampaignIds = Array.from(
+            new Set(
+              acceptedExpo
+                .map((r) => r.campaignId)
+                .filter((cid) => cid && !cid.startsWith('event:')),
+            ),
+          );
+          for (const cid of touchedCampaignIds) {
+            await this.refreshCampaignStats(cid).catch(() => undefined);
+          }
+        }
       }
     } catch (err) {
       this.logger.warn(`Notification scheduler tick warning: ${(err as Error).message}`);

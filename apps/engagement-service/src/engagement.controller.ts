@@ -11,7 +11,6 @@ import {
   CreateSupportTicketDto,
   RegisterDevicePushTokenDto,
   ReplyReviewDto,
-  SendTestNotificationDto,
   SignedMediaRequestDto,
   TicketReplyDto,
   UnregisterDevicePushTokenDto,

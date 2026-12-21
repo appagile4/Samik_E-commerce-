@@ -284,8 +284,22 @@ export class PartnerPortalService implements OnModuleInit {
             status: { $in: [DeliveryStatus.FAILED, DeliveryStatus.DELIVERY_FAILED] },
           }),
           offeredCount: await this.jobModel.countDocuments({
-            offeredPartnerId: partnerId,
-            status: { $in: [DeliveryStatus.ASSIGNMENT_OFFERED, DeliveryStatus.OFFERED] },
+            $or: [
+              {
+                offeredPartnerId: partnerId,
+                status: { $in: [DeliveryStatus.ASSIGNMENT_OFFERED, DeliveryStatus.OFFERED] },
+                $or: [{ offerExpiresAt: null }, { offerExpiresAt: { $gt: new Date() } }],
+              },
+              ...(partner && this.isPartnerEligibleForOpenOrders(partner)
+                ? [
+                    {
+                      assignedPartnerId: null,
+                      status: { $in: [DeliveryStatus.SEARCHING_PARTNER, DeliveryStatus.CREATED] },
+                      rejectedPartnerIds: { $ne: partnerId },
+                    },
+                  ]
+                : []),
+            ],
           }),
         }
       : { activeCount: 0, completedCount: 0, failedCount: 0, offeredCount: 0 };
@@ -325,7 +339,7 @@ export class PartnerPortalService implements OnModuleInit {
         const caps = getVehicleCapabilities(vt);
         partner.vehicleType = vt;
         partner.vehicleCapacityKg = caps.defaultMaxWeightKg;
-        partner.maxConcurrentDeliveries = caps.defaultMaxConcurrentOrders;
+        partner.maxConcurrentDeliveries = 1;
         partner.maxDistanceKm = caps.defaultMaxDistanceKm;
       }
       if (dto.internalRemarks !== undefined) partner.internalAdminRemarks = dto.internalRemarks;
@@ -478,19 +492,107 @@ export class PartnerPortalService implements OnModuleInit {
     };
   }
 
+  private isPartnerEligibleForOpenOrders(
+    partner: Pick<
+      DeliveryPartner,
+      | 'status'
+      | 'securityDepositStatus'
+      | 'isOnline'
+      | 'dutyStatus'
+      | 'activeDeliveriesCount'
+      | 'activeForwardDeliveryId'
+      | 'currentOfferedDeliveryId'
+    >,
+  ): boolean {
+    const approved =
+      partner.status === DeliveryPartnerStatus.APPROVED ||
+      partner.status === DeliveryPartnerStatus.ACTIVE;
+    const depositBlocked =
+      partner.securityDepositStatus === 'PENDING' ||
+      partner.securityDepositStatus === 'PARTIALLY_PAID';
+    const onDutyAvailable =
+      Boolean(partner.isOnline) && partner.dutyStatus === DeliveryDutyStatus.ONLINE;
+    const freeCapacity =
+      (partner.activeDeliveriesCount || 0) === 0 &&
+      !partner.activeForwardDeliveryId &&
+      !partner.currentOfferedDeliveryId;
+    return approved && !depositBlocked && onDutyAvailable && freeCapacity;
+  }
+
+  private enrichTaskForApp(job: Record<string, unknown>, viewerPartnerId?: string) {
+    const idStr = String(job._id || job.id || '');
+    const distanceKm = Number(job.distanceKm || 2);
+    const estEarning = Math.max(40, Math.round(30 + Math.max(0, distanceKm) * 12));
+    const rawHistory = Array.isArray(job.statusHistory) ? job.statusHistory : [];
+    const normalizedHistory = rawHistory.map((entry) => {
+      const h = (entry || {}) as Record<string, unknown>;
+      return {
+        ...h,
+        status: (h.status as string) || (h.to as string) || 'UPDATED',
+        timestamp: (h.timestamp as string) || (h.at as string) || '',
+      };
+    });
+    const revealPickupOtp = Boolean(
+      viewerPartnerId &&
+        job.assignedPartnerId === viewerPartnerId &&
+        job.jobType !== 'REVERSE' &&
+        job.status === DeliveryStatus.REACHED_PICKUP &&
+        !job.pickupOtpVerifiedBySeller,
+    );
+    const {
+      pickupOtpCode,
+      pickupOtpHash: _ignoredPickupHash,
+      deliveryOtpHash: _ignoredDeliveryHash,
+      ...safeJob
+    } = job;
+    return {
+      ...safeJob,
+      pickupOtp: revealPickupOtp && typeof pickupOtpCode === 'string' ? pickupOtpCode : null,
+      pickupOtpVerifiedBySeller: Boolean(job.pickupOtpVerifiedBySeller),
+      deliveryNumber: job.deliveryNumber || `DLV-${idStr.slice(-6).toUpperCase()}`,
+      sellerName: job.sellerName || 'Shopixo Seller',
+      pickupAddress: job.pickupAddress || 'Seller Pickup Point',
+      dropAddress: job.dropAddress || 'Customer Delivery Address',
+      payoutAmount:
+        typeof job.payoutAmount === 'number' ? job.payoutAmount : estEarning,
+      estimatedEarning:
+        typeof job.estimatedEarning === 'number' ? job.estimatedEarning : estEarning,
+      codAmountToCollect: Number(job.codAmountToCollect || 0),
+      codCollectedAmount: Number(job.codCollectedAmount || 0),
+      statusHistory: normalizedHistory,
+    };
+  }
+
   async getPartnerTasks(user: RequestUserContext, filter: { jobType?: string; bucket?: string }) {
     const partner = await this.partnerModel.findOne({ userId: user.userId });
     if (!partner) return { partnerId: null, jobs: [] };
 
-    const query: Record<string, unknown> = {};
+    const eligibleForOpen = this.isPartnerEligibleForOpenOrders(partner);
+    const baseTypeFilter: Record<string, unknown> = {};
     if (filter.jobType && filter.jobType !== 'ALL') {
-      query.jobType = filter.jobType;
+      baseTypeFilter.jobType = filter.jobType;
     }
 
+    const openPoolClause = {
+      assignedPartnerId: null,
+      status: { $in: [DeliveryStatus.SEARCHING_PARTNER, DeliveryStatus.CREATED] },
+      rejectedPartnerIds: { $ne: partner.id },
+    };
+
+    const query: Record<string, unknown> = { ...baseTypeFilter };
     const bucket = (filter.bucket || 'ALL').toUpperCase();
     if (bucket === 'OFFERED' || bucket === 'AVAILABLE') {
-      query.offeredPartnerId = partner.id;
-      query.status = { $in: [DeliveryStatus.ASSIGNMENT_OFFERED, DeliveryStatus.OFFERED] };
+      const now = new Date();
+      const offeredClause = {
+        offeredPartnerId: partner.id,
+        status: { $in: [DeliveryStatus.ASSIGNMENT_OFFERED, DeliveryStatus.OFFERED] },
+        $or: [{ offerExpiresAt: null }, { offerExpiresAt: { $gt: now } }],
+      };
+      if (eligibleForOpen) {
+        query.$or = [offeredClause, openPoolClause];
+      } else {
+        Object.assign(query, offeredClause);
+      }
     } else if (bucket === 'ASSIGNED') {
       query.assignedPartnerId = partner.id;
       query.status = {
@@ -540,27 +642,76 @@ export class PartnerPortalService implements OnModuleInit {
         ],
       };
     } else {
-      query.$or = [{ offeredPartnerId: partner.id }, { assignedPartnerId: partner.id }];
+      query.$or = [
+        { offeredPartnerId: partner.id },
+        { assignedPartnerId: partner.id },
+        ...(eligibleForOpen ? [openPoolClause] : []),
+      ];
     }
 
     const jobs = await this.jobModel
       .find(query)
-      .select('-deliveryOtpHash')
+      .select('-deliveryOtpHash -pickupOtpHash')
       .sort({ createdAt: -1 })
       .limit(100)
       .lean();
-    return { partnerId: partner.id, jobs };
+
+    for (const rawJob of jobs) {
+      if (
+        rawJob.assignedPartnerId === partner.id &&
+        rawJob.jobType !== 'REVERSE' &&
+        rawJob.status === DeliveryStatus.REACHED_PICKUP &&
+        !rawJob.pickupOtpVerifiedBySeller &&
+        !rawJob.pickupOtpCode
+      ) {
+        const doc = await this.jobModel.findById(rawJob._id);
+        if (doc) {
+          const generated = await this.logisticsService.ensurePickupOtpOnJob(doc);
+          rawJob.pickupOtpCode = generated;
+        }
+      }
+    }
+
+    return {
+      partnerId: partner.id,
+      jobs: jobs.map((job) =>
+        this.enrichTaskForApp(job as unknown as Record<string, unknown>, partner.id),
+      ),
+    };
   }
 
   async getPartnerTaskDetail(user: RequestUserContext, deliveryId: string) {
     const partner = await this.partnerModel.findOne({ userId: user.userId });
     if (!partner) throw new NotFoundException('Partner profile not found');
-    const job = await this.jobModel.findById(deliveryId).select('-deliveryOtpHash').lean();
+    const job = await this.jobModel
+      .findById(deliveryId)
+      .select('-deliveryOtpHash -pickupOtpHash')
+      .lean();
     if (!job) throw new NotFoundException('Delivery task not found');
-    if (job.assignedPartnerId !== partner.id && job.offeredPartnerId !== partner.id) {
+    const isUnclaimedOpen =
+      !job.assignedPartnerId &&
+      (job.status === DeliveryStatus.SEARCHING_PARTNER || job.status === DeliveryStatus.CREATED) &&
+      this.isPartnerEligibleForOpenOrders(partner);
+    if (
+      job.assignedPartnerId !== partner.id &&
+      job.offeredPartnerId !== partner.id &&
+      !isUnclaimedOpen
+    ) {
       throw new ForbiddenException('You are not authorized to view this delivery task');
     }
-    return job;
+    if (
+      job.assignedPartnerId === partner.id &&
+      job.jobType !== 'REVERSE' &&
+      job.status === DeliveryStatus.REACHED_PICKUP &&
+      !job.pickupOtpVerifiedBySeller &&
+      !job.pickupOtpCode
+    ) {
+      const doc = await this.jobModel.findById(job._id);
+      if (doc) {
+        job.pickupOtpCode = await this.logisticsService.ensurePickupOtpOnJob(doc);
+      }
+    }
+    return this.enrichTaskForApp(job as unknown as Record<string, unknown>, partner.id);
   }
 
   async recordPickupWithProof(
@@ -576,12 +727,29 @@ export class PartnerPortalService implements OnModuleInit {
       throw new ForbiddenException('Only assigned delivery partner can confirm pickup');
     }
 
-    const prev = job.status;
-    job.status =
-      job.jobType === 'REVERSE' ? DeliveryStatus.RETURN_PICKED_UP : DeliveryStatus.PICKED_UP;
     if (dto.barcodeScanned) job.barcodeScanned = dto.barcodeScanned;
     if (dto.pickupProofUrl) job.pickupProofUrl = dto.pickupProofUrl;
     if (dto.packageCount) job.packageCount = dto.packageCount;
+
+    if (job.jobType !== 'REVERSE' && !job.pickupOtpVerifiedBySeller) {
+      if (dto.saveProofOnly) {
+        await job.save();
+        return {
+          ...this.enrichTaskForApp(job.toObject() as unknown as Record<string, unknown>, partner.id),
+          proofSaved: true,
+        };
+      }
+      throw new BadRequestException({
+        message:
+          'Show your 6-digit Pickup OTP to the Seller at handover. Order moves Out for Delivery once Seller verifies the OTP.',
+        errorCode: 'SELLER_PICKUP_OTP_REQUIRED',
+      });
+    }
+
+    const prev = job.status;
+    job.status =
+      job.jobType === 'REVERSE' ? DeliveryStatus.RETURN_PICKED_UP : DeliveryStatus.OUT_FOR_DELIVERY;
+    if (!job.pickedUpAt) job.pickedUpAt = new Date();
     job.statusHistory.push({
       from: prev,
       to: job.status,
@@ -638,9 +806,14 @@ export class PartnerPortalService implements OnModuleInit {
       { _id: partner.id },
       {
         $inc: { activeDeliveriesCount: partner.activeDeliveriesCount > 0 ? -1 : 0, failedDeliveriesCount: 1 },
-        ...(partner.activeDeliveriesCount <= 1
-          ? { $set: { dutyStatus: partner.isOnline ? DeliveryDutyStatus.ONLINE : DeliveryDutyStatus.OFFLINE } }
-          : {}),
+        $set: {
+          ...(partner.activeForwardDeliveryId === job.id || job.jobType !== 'REVERSE'
+            ? { activeForwardDeliveryId: null }
+            : {}),
+          ...(partner.activeDeliveriesCount <= 1
+            ? { dutyStatus: partner.isOnline ? DeliveryDutyStatus.ONLINE : DeliveryDutyStatus.OFFLINE }
+            : {}),
+        },
       },
     );
 

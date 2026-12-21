@@ -1,14 +1,18 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query, Req } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import type { Request } from 'express';
 import { CurrentUser, InternalOnly, Public } from '@app/authentication';
 import { Permissions, Roles } from '@app/authorization';
 import { DeliveryStatus, Permission, RequestUserContext, UserRole } from '@app/common';
 import {
   AdminCreateBatchDto,
+  AdminHandoverFallbackDto,
   AdminManualAssignDto,
   CompleteDeliveryOtpDto,
   CreateReplacementDeliveryDto,
   CreateReversePickupDto,
+  CustomerConfirmHandoverDto,
+  CustomerReportHandoverIssueDto,
   MarkDeliveryPickupDto,
   PartnerDutyToggleDto,
   ReportFailedDeliveryDto,
@@ -17,12 +21,17 @@ import {
   SavePartnerApplicationStepDto,
   SignedPartnerDocUploadDto,
   SubmitPartnerOnboardingDto,
+  UpdateDispatchOpsConfigDto,
+  UpdateOrderPackingEstimateDto,
   UpdatePartnerLocationDto,
+  UpdateSellerPackingProfileDto,
   UpsertDeliveryZoneDto,
+  VerifySellerPickupOtpDto,
 } from './dto/logistics.dto';
 import { LogisticsOperationsService } from './logistics-operations.service';
 import { LogisticsService } from './logistics.service';
 import { PartnerPortalService } from './partner-portal.service';
+import { PredictiveDispatchService } from './predictive-dispatch.service';
 
 @ApiTags('Delivery Partners, 7-Step Onboarding, Dispatch, Reverse Pickups & OTP Verification')
 @ApiBearerAuth()
@@ -32,6 +41,7 @@ export class LogisticsController {
     private readonly logisticsService: LogisticsService,
     private readonly partnerPortal: PartnerPortalService,
     private readonly operations: LogisticsOperationsService,
+    private readonly predictiveDispatch: PredictiveDispatchService,
   ) {}
 
   @Roles(UserRole.DELIVERY_PARTNER)
@@ -215,6 +225,19 @@ export class LogisticsController {
     @Query('status') status?: string,
   ): Promise<Array<Record<string, unknown>>> {
     return this.logisticsService.listSellerDeliveries(user, status);
+  }
+
+  @Roles(UserRole.VENDOR)
+  @Post('deliveries/seller/suborders/:suborderId/verify-pickup-otp')
+  @ApiOperation({
+    summary: 'Verify 6-digit pickup handover OTP shared by the Delivery Partner and mark Out for Delivery',
+  })
+  verifySellerPickupOtp(
+    @CurrentUser() user: RequestUserContext,
+    @Param('suborderId') suborderId: string,
+    @Body() dto: VerifySellerPickupOtpDto,
+  ) {
+    return this.logisticsService.verifySellerPickupOtp(user, suborderId, dto);
   }
 
   @Roles(UserRole.VENDOR)
@@ -523,6 +546,128 @@ export class LogisticsController {
     @Body() dto: AdminManualAssignDto,
   ) {
     return this.operations.adminAssignOrReassign(admin, deliveryId, dto);
+  }
+
+  @Roles(UserRole.VENDOR)
+  @Get('logistics/seller/packing-settings')
+  @ApiOperation({ summary: 'Get Seller packing duration settings and category/product overrides' })
+  getSellerPackingSettings(@CurrentUser() user: RequestUserContext) {
+    return this.predictiveDispatch.getSellerPackingProfile(user);
+  }
+
+  @Roles(UserRole.VENDOR)
+  @Put('logistics/seller/packing-settings')
+  @ApiOperation({ summary: 'Save Seller default, category, product & busy-day packing times' })
+  updateSellerPackingSettings(
+    @CurrentUser() user: RequestUserContext,
+    @Body() dto: UpdateSellerPackingProfileDto,
+  ) {
+    return this.predictiveDispatch.updateSellerPackingProfile(user, dto);
+  }
+
+  @Roles(UserRole.VENDOR)
+  @Patch('deliveries/seller/suborders/:suborderId/packing-estimate')
+  @ApiOperation({ summary: 'Update order packing readiness or delay and recalculate predictive offer if unassigned' })
+  updateOrderPackingEstimate(
+    @CurrentUser() user: RequestUserContext,
+    @Param('suborderId') suborderId: string,
+    @Body() dto: UpdateOrderPackingEstimateDto,
+  ) {
+    return this.logisticsService.updateSellerOrderPackingEstimate(user, suborderId, dto);
+  }
+
+  @Roles(UserRole.CUSTOMER)
+  @Get('deliveries/customer/orders/:orderId/tracking')
+  @ApiOperation({ summary: 'Customer live tracking timeline, packing readiness, rider ETA & handover status' })
+  getCustomerOrderTracking(
+    @CurrentUser() user: RequestUserContext,
+    @Param('orderId') orderId: string,
+  ) {
+    return this.predictiveDispatch.getCustomerOrderTracking(user, orderId);
+  }
+
+  @Roles(UserRole.CUSTOMER)
+  @Post('deliveries/customer/suborders/:suborderId/confirm-handover')
+  @ApiOperation({ summary: 'Customer confirms package safely received from Delivery Partner' })
+  confirmCustomerHandover(
+    @CurrentUser() user: RequestUserContext,
+    @Param('suborderId') suborderId: string,
+    @Body() dto: CustomerConfirmHandoverDto,
+  ) {
+    return this.predictiveDispatch.customerConfirmHandover(user, suborderId, dto);
+  }
+
+  @Roles(UserRole.CUSTOMER)
+  @Post('deliveries/customer/suborders/:suborderId/report-handover-issue')
+  @ApiOperation({ summary: 'Customer reports a delivery handover problem and opens a support ticket' })
+  reportCustomerHandoverIssue(
+    @CurrentUser() user: RequestUserContext,
+    @Param('suborderId') suborderId: string,
+    @Body() dto: CustomerReportHandoverIssueDto,
+    @Req() req: Request,
+  ) {
+    return this.predictiveDispatch.customerReportHandoverIssue(
+      user,
+      suborderId,
+      dto,
+      req.headers.authorization,
+    );
+  }
+
+  @Roles(
+    UserRole.SUPER_ADMIN,
+    UserRole.STAFF_ADMIN,
+    UserRole.DELIVERY_OPS_ADMIN,
+    UserRole.DELIVERY_OPS_MANAGER,
+    UserRole.OPERATIONS_ADMIN,
+  )
+  @Get('admin/logistics/config')
+  @ApiOperation({ summary: 'Super Admin: Read predictive dispatch & packing configuration' })
+  getAdminDispatchConfig() {
+    return this.predictiveDispatch.getOpsConfig();
+  }
+
+  @Roles(
+    UserRole.SUPER_ADMIN,
+    UserRole.STAFF_ADMIN,
+    UserRole.DELIVERY_OPS_ADMIN,
+    UserRole.DELIVERY_OPS_MANAGER,
+    UserRole.OPERATIONS_ADMIN,
+  )
+  @Put('admin/logistics/config')
+  @ApiOperation({ summary: 'Super Admin: Update predictive dispatch scoring, deadlines & packing defaults' })
+  updateAdminDispatchConfig(@Body() dto: UpdateDispatchOpsConfigDto) {
+    return this.predictiveDispatch.updateOpsConfig(dto);
+  }
+
+  @Roles(
+    UserRole.SUPER_ADMIN,
+    UserRole.STAFF_ADMIN,
+    UserRole.DELIVERY_OPS_ADMIN,
+    UserRole.DELIVERY_OPS_MANAGER,
+    UserRole.OPERATIONS_ADMIN,
+  )
+  @Get('admin/logistics/predictive-dashboard')
+  @ApiOperation({ summary: 'Super Admin: Live predictive dispatch metrics, waiting times & handover states' })
+  getAdminPredictiveDashboard() {
+    return this.predictiveDispatch.getAdminPredictiveDashboard();
+  }
+
+  @Roles(
+    UserRole.SUPER_ADMIN,
+    UserRole.STAFF_ADMIN,
+    UserRole.DELIVERY_OPS_ADMIN,
+    UserRole.DELIVERY_OPS_MANAGER,
+    UserRole.OPERATIONS_ADMIN,
+  )
+  @Post('admin/logistics/deliveries/:deliveryId/handover-fallback')
+  @ApiOperation({ summary: 'Super Admin / Ops: Verify or fallback close customer handover confirmation window' })
+  adminFallbackVerifyHandover(
+    @CurrentUser() admin: RequestUserContext,
+    @Param('deliveryId') deliveryId: string,
+    @Body() dto: AdminHandoverFallbackDto,
+  ) {
+    return this.predictiveDispatch.adminFallbackVerifyHandover(admin, deliveryId, dto);
   }
 
   @InternalOnly()

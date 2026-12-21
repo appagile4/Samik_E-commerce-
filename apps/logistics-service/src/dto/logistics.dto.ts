@@ -11,6 +11,7 @@ import {
   IsOptional,
   IsString,
   Length,
+  Matches,
   Min,
 } from 'class-validator';
 import {
@@ -229,6 +230,42 @@ export class RequestDispatchDto {
   @IsOptional()
   @IsBoolean()
   isPriority?: boolean;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  customerId?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  packingDurationMin?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  packingReadyAt?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  preparationStatus?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  categorySlug?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsArray()
+  productIds?: string[];
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  maxAssignmentDeadlineAt?: string;
 }
 
 export class CompleteDeliveryOtpDto {
@@ -343,6 +380,23 @@ export class MarkDeliveryPickupDto {
   @IsNumber()
   @Min(1)
   packageCount?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  saveProofOnly?: boolean;
+}
+
+export class VerifySellerPickupOtpDto {
+  @ApiProperty({ example: '482910' })
+  @IsString()
+  @Matches(/^\d{6}$/, { message: 'Pickup OTP must be a valid 6-digit numeric code' })
+  otp!: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  note?: string;
 }
 
 export class ReportFailedDeliveryDto {
@@ -617,4 +671,170 @@ export class CreateReplacementDeliveryDto {
   @IsOptional()
   @IsString()
   customerPhone?: string;
+}
+
+export class UpdateDispatchOpsConfigDto {
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsNumber()
+  @Min(1)
+  defaultPackingMinutes?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsObject()
+  categoryPackingMinutes?: Record<string, number>;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsNumber()
+  @Min(10)
+  offerCountdownSeconds?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsNumber()
+  @Min(1)
+  maxAssignmentMinutes?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  arrivalMatchToleranceMinutes?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsNumber()
+  @Min(15)
+  gpsFreshnessMaxSeconds?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsNumber()
+  @Min(1)
+  assignmentRadiusKm?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsNumber()
+  @Min(1)
+  maxConcurrentDeliveriesPerPartner?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsNumber()
+  @Min(1)
+  maxActiveOffersPerPartner?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  pickupWaitGraceMinutes?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsNumber()
+  @Min(1)
+  customerHandoverWindowMinutes?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsNumber()
+  @Min(5)
+  locationUpdateIntervalSeconds?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  recalculateOnPackingDelay?: boolean;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsObject()
+  scoringWeights?: {
+    arrivalMatchWeight?: number;
+    travelTimeWeight?: number;
+    freshnessWeight?: number;
+    reliabilityWeight?: number;
+    workloadWeight?: number;
+  };
+}
+
+export class UpdateSellerPackingProfileDto {
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsNumber()
+  @Min(1)
+  defaultPackingMinutes?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsBoolean()
+  busyDayMode?: boolean;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  busyDayExtraMinutes?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsObject()
+  categoryPackingMinutes?: Record<string, number>;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsObject()
+  productPackingMinutes?: Record<string, number>;
+}
+
+export class UpdateOrderPackingEstimateDto {
+  @ApiProperty()
+  @IsNumber()
+  @Min(0)
+  packingDurationMin!: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  preparationStatus?: 'CONFIRMED' | 'PACKING' | 'DELAYED' | 'READY_FOR_PICKUP';
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  reason?: string;
+}
+
+export class CustomerConfirmHandoverDto {
+  @ApiPropertyOptional({ enum: ['IN_APP_BUTTON', 'PUSH_NOTIFICATION', 'QR_CONFIRM'] })
+  @IsOptional()
+  @IsString()
+  confirmationMethod?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  note?: string;
+}
+
+export class CustomerReportHandoverIssueDto {
+  @ApiProperty({ example: 'PACKAGE_DAMAGED' })
+  @IsString()
+  @IsNotEmpty()
+  reason!: string;
+
+  @ApiProperty()
+  @IsString()
+  @IsNotEmpty()
+  description!: string;
+}
+
+export class AdminHandoverFallbackDto {
+  @ApiProperty()
+  @IsString()
+  @IsNotEmpty()
+  reason!: string;
 }

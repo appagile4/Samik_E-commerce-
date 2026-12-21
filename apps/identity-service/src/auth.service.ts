@@ -640,8 +640,8 @@ export class AuthService {
       });
     }
 
-    const webClientId = this.configService.get<string>('GOOGLE_CLIENT_ID', '');
-    const webClientSecret = this.configService.get<string>('GOOGLE_CLIENT_SECRET', '');
+    const webClientId = this.configService.get<string>('GOOGLE_CLIENT_ID', '').trim();
+    const webClientSecret = this.configService.get<string>('GOOGLE_CLIENT_SECRET', '').trim();
     const formParams = new URLSearchParams({
       code: dto.code,
       client_id: targetClientId,
@@ -679,12 +679,11 @@ export class AuthService {
   }
 
   async buildGoogleOAuthAuthorizeUrl(): Promise<string> {
-    const clientId = this.configService.get<string>('GOOGLE_CLIENT_ID', '');
-    const callbackUrl = this.configService.get<string>(
-      'GOOGLE_CALLBACK_URL',
-      'http://localhost:3000/api/v1/auth/google/callback',
-    );
-    if (!clientId || clientId.startsWith('your-google')) {
+    const clientId = this.configService.get<string>('GOOGLE_CLIENT_ID', '').trim();
+    const callbackUrl = this.configService
+      .get<string>('GOOGLE_CALLBACK_URL', 'http://localhost:3000/api/v1/auth/google/callback')
+      .trim();
+    if (!clientId || /^your-google/i.test(clientId)) {
       throw new BadRequestException({
         message: 'Google OAuth client credentials are not configured',
         errorCode: 'GOOGLE_OAUTH_NOT_CONFIGURED',
@@ -795,14 +794,14 @@ export class AuthService {
       });
     }
 
-    const clientId = this.configService.get<string>('GOOGLE_CLIENT_ID', '');
-    const clientSecret = this.configService.get<string>('GOOGLE_CLIENT_SECRET', '');
-    const defaultCallbackUrl = this.configService.get<string>(
-      'GOOGLE_CALLBACK_URL',
-      'http://localhost:3100',
-    );
+    const clientId = this.configService.get<string>('GOOGLE_CLIENT_ID', '').trim();
+    const clientSecret = this.configService.get<string>('GOOGLE_CLIENT_SECRET', '').trim();
+    const defaultCallbackUrl = this.configService
+      .get<string>('GOOGLE_CALLBACK_URL', 'http://localhost:3100')
+      .trim();
     const frontendBase = this.configService
       .get<string>('PUBLIC_APP_URL', 'http://localhost:3100')
+      .trim()
       .replace(/\/$/, '');
     const allowedCallbacks = new Set([
       defaultCallbackUrl,
@@ -815,7 +814,7 @@ export class AuthService {
       redirectUriOverride && allowedCallbacks.has(redirectUriOverride.trim())
         ? redirectUriOverride.trim()
         : defaultCallbackUrl;
-    if (!clientId || !clientSecret) {
+    if (!clientId || /^your-google/i.test(clientId) || !clientSecret || /^your-google/i.test(clientSecret)) {
       throw new BadRequestException({
         message: 'Google OAuth client secret is not configured',
         errorCode: 'GOOGLE_OAUTH_NOT_CONFIGURED',
@@ -1205,18 +1204,25 @@ export class AuthService {
       await this.sessionModel.updateOne({ _id: sessionId, userId }, { $set: { revoked: true } });
       await this.markSessionRevokedInCache(sessionId);
     }
+    const payload = { userId, sessionId: sessionId || null, allSessions: false };
+    const published = await this.rabbitmq
+      .publish(DomainEventName.USER_LOGGED_OUT, payload, { producer: 'identity-service' })
+      .catch(() => false);
+    if (!published) {
+      await this.dispatchViaEngagementHttp(DomainEventName.USER_LOGGED_OUT, payload).catch(() => undefined);
+    }
     return { loggedOut: true };
   }
 
   async logoutAll(userId: string) {
     await this.revokeAllUserSessionsAndSyncCache(userId);
-    await this.rabbitmq
-      .publish(
-        DomainEventName.USER_LOGGED_OUT,
-        { userId, allSessions: true },
-        { producer: 'identity-service' },
-      )
-      .catch(() => undefined);
+    const payload = { userId, allSessions: true };
+    const published = await this.rabbitmq
+      .publish(DomainEventName.USER_LOGGED_OUT, payload, { producer: 'identity-service' })
+      .catch(() => false);
+    if (!published) {
+      await this.dispatchViaEngagementHttp(DomainEventName.USER_LOGGED_OUT, payload).catch(() => undefined);
+    }
     return { loggedOutAll: true };
   }
 

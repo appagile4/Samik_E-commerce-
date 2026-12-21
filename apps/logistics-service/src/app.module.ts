@@ -16,20 +16,33 @@ import { LogisticsEventsConsumer } from './logistics.events';
 import { LogisticsOperationsService } from './logistics-operations.service';
 import { LogisticsService } from './logistics.service';
 import { PartnerPortalService } from './partner-portal.service';
+import { PredictiveDispatchService } from './predictive-dispatch.service';
 import { RouteOptimizerService } from './route-optimizer.service';
 import {
+  DeliveryAssignmentOffer,
+  DeliveryAssignmentOfferSchema,
   DeliveryAttendanceLog,
   DeliveryAttendanceLogSchema,
   DeliveryBatch,
   DeliveryBatchSchema,
+  DeliveryEvent,
+  DeliveryEventSchema,
+  DeliveryHandoverConfirmation,
+  DeliveryHandoverConfirmationSchema,
   DeliveryJob,
   DeliveryJobSchema,
   DeliveryPartner,
   DeliveryPartnerApplication,
   DeliveryPartnerApplicationSchema,
+  DeliveryPartnerLocationHistory,
+  DeliveryPartnerLocationHistorySchema,
   DeliveryPartnerSchema,
   DeliveryZone,
   DeliveryZoneSchema,
+  DispatchOpsConfig,
+  DispatchOpsConfigSchema,
+  SellerPackingProfile,
+  SellerPackingProfileSchema,
   Warehouse,
   WarehouseSchema,
 } from './schemas/logistics.schemas';
@@ -55,11 +68,18 @@ const LogisticsHealthController = createServiceHealthController('logistics-servi
       { name: DeliveryZone.name, schema: DeliveryZoneSchema },
       { name: DeliveryBatch.name, schema: DeliveryBatchSchema },
       { name: DeliveryAttendanceLog.name, schema: DeliveryAttendanceLogSchema },
+      { name: DispatchOpsConfig.name, schema: DispatchOpsConfigSchema },
+      { name: SellerPackingProfile.name, schema: SellerPackingProfileSchema },
+      { name: DeliveryAssignmentOffer.name, schema: DeliveryAssignmentOfferSchema },
+      { name: DeliveryEvent.name, schema: DeliveryEventSchema },
+      { name: DeliveryHandoverConfirmation.name, schema: DeliveryHandoverConfirmationSchema },
+      { name: DeliveryPartnerLocationHistory.name, schema: DeliveryPartnerLocationHistorySchema },
     ]),
   ],
   controllers: [LogisticsHealthController, LogisticsController],
   providers: [
     RouteOptimizerService,
+    PredictiveDispatchService,
     LogisticsService,
     PartnerPortalService,
     LogisticsOperationsService,

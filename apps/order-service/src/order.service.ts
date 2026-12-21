@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   HttpException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -20,7 +21,7 @@ import { randomUUID } from 'crypto';
 import Decimal from 'decimal.js';
 import { CryptoSecurityUtil } from '@app/authentication';
 import { assertResourceOwnership, assertVendorTenantIsolation } from '@app/authorization';
-import { RequestUserContext } from '@app/common';
+import { Permission, RequestUserContext, resolveDeliveryAddressDefaults, UserRole } from '@app/common';
 import { DomainEventName } from '@app/event-contracts';
 import { PrismaService } from '@app/postgresql';
 import { RabbitmqService } from '@app/rabbitmq';
@@ -99,6 +100,8 @@ interface CommerceQuoteResponse {
 
 @Injectable()
 export class OrderService {
+  private readonly logger = new Logger(OrderService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly configService: ConfigService,
@@ -148,15 +151,17 @@ export class OrderService {
     );
     const internalHeaders = this.buildInternalHeaders(user);
 
+    const resolvedAddress = resolveDeliveryAddressDefaults(dto.shippingAddress);
+
     // 1. Authoritative backend checkout pricing + Nepal COD validation
     let quoteRes: { data?: CommerceQuoteResponse };
     try {
       quoteRes = await axios.post<CommerceQuoteResponse>(
         `${commerceUrl}/checkout/quote`,
         {
-          customerLat: dto.shippingAddress.latitude,
-          customerLng: dto.shippingAddress.longitude,
-          deliveryZone: dto.shippingAddress.district,
+          customerLat: resolvedAddress.latitude,
+          customerLng: resolvedAddress.longitude,
+          deliveryZone: resolvedAddress.district,
           couponCode: dto.couponCode,
           paymentMethod: dto.paymentMethod,
         },
@@ -267,18 +272,18 @@ export class OrderService {
             placedAt: isCod ? new Date() : null,
             addressSnapshot: {
               create: {
-                fullName: dto.shippingAddress.fullName,
-                phone: dto.shippingAddress.phone,
-                province: dto.shippingAddress.province,
-                district: dto.shippingAddress.district,
-                municipality: dto.shippingAddress.municipality,
-                wardNumber: dto.shippingAddress.wardNumber,
-                street: dto.shippingAddress.street,
-                houseNumber: dto.shippingAddress.houseNumber,
-                landmark: dto.shippingAddress.landmark,
-                latitude: new Prisma.Decimal(dto.shippingAddress.latitude),
-                longitude: new Prisma.Decimal(dto.shippingAddress.longitude),
-                deliveryInstructions: dto.shippingAddress.deliveryInstructions,
+                fullName: dto.shippingAddress.fullName.trim(),
+                phone: dto.shippingAddress.phone.trim(),
+                province: resolvedAddress.province,
+                district: resolvedAddress.district,
+                municipality: resolvedAddress.municipality,
+                wardNumber: resolvedAddress.wardNumber,
+                street: dto.shippingAddress.street.trim(),
+                houseNumber: resolvedAddress.houseNumber,
+                landmark: resolvedAddress.landmark,
+                latitude: new Prisma.Decimal(resolvedAddress.latitude),
+                longitude: new Prisma.Decimal(resolvedAddress.longitude),
+                deliveryInstructions: resolvedAddress.deliveryInstructions,
               },
             },
             suborders: {
@@ -487,7 +492,7 @@ export class OrderService {
   ) {
     const suborder = await this.prisma.vendorSuborder.findUnique({
       where: { id: suborderId },
-      include: { order: { include: { addressSnapshot: true } } },
+      include: { items: true, order: { include: { addressSnapshot: true } } },
     });
     if (!suborder) throw new NotFoundException('Seller suborder not found');
     assertVendorTenantIsolation(user, suborder.vendorId, allowAdmin);
@@ -583,31 +588,271 @@ export class OrderService {
       return res;
     });
 
-    if (targetStatus === SuborderStatusType.READY_FOR_PICKUP) {
+    if (
+      targetStatus === SuborderStatusType.ACCEPTED ||
+      targetStatus === SuborderStatusType.PROCESSING ||
+      targetStatus === SuborderStatusType.READY_FOR_PICKUP
+    ) {
       const snap = suborder.order.addressSnapshot;
-      await this.rabbitmq.publish(
-        DomainEventName.ORDER_READY_FOR_PICKUP,
-        {
-          orderId: suborder.orderId,
-          suborderId: suborder.id,
-          vendorId: suborder.vendorId,
-          storeId: suborder.storeId,
-          distanceKm: Number(suborder.distanceKm),
-          dropLat: Number(snap?.latitude ?? 27.7172),
-          dropLng: Number(snap?.longitude ?? 85.324),
-          dropAddress: snap ? `${snap.street}, ${snap.municipality}, ${snap.district}` : null,
-          customerName: snap?.fullName || null,
-          customerPhone: snap?.phone || null,
-          codAmountToCollect:
-            suborder.order.paymentMethod === PaymentMethodType.COD
-              ? suborder.payableAmount.toFixed(2)
-              : '0.00',
-        },
-        { producer: 'order-service' },
+      const prepStatus =
+        targetStatus === SuborderStatusType.READY_FOR_PICKUP ? 'READY_FOR_PICKUP' : 'PACKING';
+      const dispatchPayload = {
+        orderId: suborder.orderId,
+        suborderId: suborder.id,
+        vendorId: suborder.vendorId,
+        storeId: suborder.storeId,
+        customerId: suborder.order.customerId,
+        preparationStatus: prepStatus,
+        productIds: suborder.items.map((item) => item.productId),
+        distanceKm: Number(suborder.distanceKm),
+        dropLat: Number(snap?.latitude ?? 27.7172),
+        dropLng: Number(snap?.longitude ?? 85.324),
+        dropAddress: snap ? `${snap.street}, ${snap.municipality}, ${snap.district}` : null,
+        customerName: snap?.fullName || null,
+        customerPhone: snap?.phone || null,
+        codAmountToCollect:
+          suborder.order.paymentMethod === PaymentMethodType.COD
+            ? suborder.payableAmount.toFixed(2)
+            : '0.00',
+      };
+
+      const published =
+        targetStatus === SuborderStatusType.READY_FOR_PICKUP
+          ? await this.rabbitmq
+              .publish(DomainEventName.ORDER_READY_FOR_PICKUP, dispatchPayload, {
+                producer: 'order-service',
+              })
+              .catch(() => false)
+          : false;
+
+      if (!published) {
+        const logisticsUrl = this.configService.get<string>(
+          'LOGISTICS_SERVICE_URL',
+          'http://localhost:3009',
+        );
+        const systemCtx: RequestUserContext = {
+          userId: 'order-service',
+          email: 'orders@shopixo.internal',
+          role: UserRole.SUPER_ADMIN,
+          permissions: Object.values(Permission),
+        };
+        await axios
+          .post(
+            `${logisticsUrl}/dispatch/request`,
+            {
+              orderId: dispatchPayload.orderId,
+              suborderId: dispatchPayload.suborderId,
+              vendorId: dispatchPayload.vendorId,
+              storeId: dispatchPayload.storeId,
+              customerId: dispatchPayload.customerId,
+              preparationStatus: dispatchPayload.preparationStatus,
+              productIds: dispatchPayload.productIds,
+              pickupLat: 27.7172,
+              pickupLng: 85.324,
+              dropLat: dispatchPayload.dropLat,
+              dropLng: dispatchPayload.dropLng,
+              distanceKm: dispatchPayload.distanceKm,
+              codAmountToCollect: dispatchPayload.codAmountToCollect,
+              dropAddress: dispatchPayload.dropAddress || undefined,
+              customerName: dispatchPayload.customerName || undefined,
+              customerPhone: dispatchPayload.customerPhone || undefined,
+            },
+            { headers: this.buildInternalHeaders(systemCtx), timeout: 8000 },
+          )
+          .catch((err: unknown) => {
+            this.logger.warn(
+              `Direct logistics dispatch fallback failed: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          });
+      }
+    }
+
+    if (targetStatus === SuborderStatusType.CANCELLED) {
+      await this.compensateCancelledSuborders(
+        suborder.orderId,
+        [suborder.id],
+        dto.reason?.trim() || 'Cancelled by seller',
       );
     }
 
     return updated;
+  }
+
+  private async compensateCancelledSuborders(
+    orderId: string,
+    cancelledSuborderIds: string[],
+    reason: string,
+  ): Promise<void> {
+    if (cancelledSuborderIds.length === 0) return;
+
+    const order = await this.prisma.order.findUnique({
+      where: { id: orderId },
+      include: { suborders: true, payments: true },
+    });
+    if (!order) return;
+
+    const systemCtx: RequestUserContext = {
+      userId: 'order-service',
+      email: 'orders@shopixo.internal',
+      role: UserRole.SUPER_ADMIN,
+      permissions: Object.values(Permission),
+    };
+    const headers = this.buildInternalHeaders(systemCtx);
+
+    const remainingActive = order.suborders.filter((s) => s.status !== SuborderStatusType.CANCELLED);
+    if (remainingActive.length === 0) {
+      if (order.status !== OrderStatusType.CANCELLED) {
+        await this.prisma.order.update({
+          where: { id: order.id },
+          data: { status: OrderStatusType.CANCELLED },
+        });
+      }
+      const inventoryUrl = this.configService.get<string>(
+        'INVENTORY_SERVICE_URL',
+        'http://localhost:3004',
+      );
+      await axios
+        .post(
+          `${inventoryUrl}/inventory/reservations/${order.id}/release`,
+          { reason },
+          { headers, timeout: 6000 },
+        )
+        .catch((err: unknown) => {
+          this.logger.warn(
+            `Inventory reservation release failed for ${order.id}: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        });
+    }
+
+    if (order.paymentMethod !== PaymentMethodType.COD) {
+      const paidPayment = order.payments.find((p) => p.status === PaymentStatusType.PAID);
+      if (paidPayment) {
+        const financeUrl = this.configService.get<string>(
+          'FINANCE_SERVICE_URL',
+          'http://localhost:3007',
+        );
+        for (const subId of cancelledSuborderIds) {
+          const sub = order.suborders.find((s) => s.id === subId);
+          if (!sub) continue;
+          const amount =
+            order.suborders.length === 1 && remainingActive.length === 0
+              ? Number(order.finalPayableAmount)
+              : Number(sub.payableAmount);
+          if (amount <= 0) continue;
+          await axios
+            .post(
+              `${financeUrl}/payments/refunds/execute`,
+              {
+                paymentId: paidPayment.id,
+                suborderId: sub.id,
+                amount,
+                refundType: remainingActive.length === 0 ? 'FULL' : 'PARTIAL',
+                reason,
+                idempotencyKey: `auto-cancel-refund:${sub.id}`,
+              },
+              { headers, timeout: 8000 },
+            )
+            .catch((err: unknown) => {
+              this.logger.warn(
+                `Prepaid refund execution deferred for suborder ${sub.id}: ${err instanceof Error ? err.message : String(err)}`,
+              );
+            });
+        }
+      }
+    }
+  }
+
+  async cancelForNoDeliveryPartner(params: {
+    orderId: string;
+    suborderId?: string;
+    reason?: string;
+  }) {
+    const order = await this.prisma.order.findUnique({
+      where: { id: params.orderId },
+      include: { suborders: true },
+    });
+    if (!order) return { cancelled: false, reason: 'ORDER_NOT_FOUND' };
+
+    const targets = params.suborderId
+      ? order.suborders.filter((s) => s.id === params.suborderId)
+      : order.suborders;
+    const eligible = targets.filter(
+      (s) =>
+        s.status !== SuborderStatusType.DISPATCHED &&
+        s.status !== SuborderStatusType.DELIVERED &&
+        s.status !== SuborderStatusType.CANCELLED &&
+        s.status !== SuborderStatusType.REFUNDED,
+    );
+    if (eligible.length === 0) {
+      return { cancelled: false, reason: 'NO_ELIGIBLE_SUBORDER' };
+    }
+
+    const cancelReason =
+      params.reason || 'Automatic cancellation: no delivery partner accepted within 15 minutes';
+
+    await this.prisma.runInTransaction(async (tx) => {
+      for (const sub of eligible) {
+        await tx.vendorSuborder.update({
+          where: { id: sub.id },
+          data: { status: SuborderStatusType.CANCELLED },
+        });
+        await tx.orderStatusHistory.create({
+          data: {
+            suborderId: sub.id,
+            fromStatus: sub.status,
+            toStatus: SuborderStatusType.CANCELLED,
+            actorId: 'DISPATCH_TIMEOUT_WATCHDOG',
+            actorRole: 'SYSTEM',
+            reason: cancelReason,
+          },
+        });
+        await tx.orderCancellation.create({
+          data: {
+            orderId: order.id,
+            suborderId: sub.id,
+            requestedBy: 'SYSTEM',
+            requesterRole: 'SYSTEM',
+            reason: cancelReason,
+            refundAmount: sub.payableAmount,
+          },
+        });
+      }
+    });
+
+    const cancelledIds = eligible.map((s) => s.id);
+    await this.compensateCancelledSuborders(order.id, cancelledIds, cancelReason);
+
+    await this.rabbitmq
+      .publish(
+        DomainEventName.ORDER_CANCELLED,
+        {
+          orderId: order.id,
+          suborderId: params.suborderId ?? cancelledIds[0],
+          customerId: order.customerId,
+          reason: cancelReason,
+          cancelledBy: 'NO_DELIVERY_PARTNER_AVAILABLE',
+        },
+        { producer: 'order-service' },
+      )
+      .catch(() => undefined);
+
+    return { cancelled: true, orderId: order.id, cancelledSuborderIds: cancelledIds };
+  }
+
+  async getOrderOwnerInternal(orderId: string) {
+    const order = await this.prisma.order.findUnique({
+      where: { id: orderId },
+      select: {
+        id: true,
+        orderNumber: true,
+        customerId: true,
+        status: true,
+        paymentMethod: true,
+        paymentStatus: true,
+      },
+    });
+    if (!order) throw new NotFoundException('Order not found');
+    return order;
   }
 
   async cancelOrder(user: RequestUserContext, orderId: string, dto: CancelOrderDto) {
@@ -671,9 +916,15 @@ export class OrderService {
       }
     });
 
+    await this.compensateCancelledSuborders(
+      order.id,
+      targets.map((s) => s.id),
+      dto.reason,
+    );
+
     await this.rabbitmq.publish(
       DomainEventName.ORDER_CANCELLED,
-      { orderId: order.id, suborderId: dto.suborderId, reason: dto.reason },
+      { orderId: order.id, suborderId: dto.suborderId, customerId: order.customerId, reason: dto.reason },
       { producer: 'order-service' },
     );
 
