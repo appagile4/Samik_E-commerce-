@@ -9,7 +9,9 @@ import {
   ImageIcon,
   MapPin,
   MessageCircleQuestion,
+  Minus,
   Play,
+  Plus,
   Share2,
   ShieldCheck,
   ShoppingBag,
@@ -50,7 +52,13 @@ import { useToast } from '@/components/common/ToastHost';
 import { AnimatedBottomSheet } from '@/components/modals/AnimatedBottomSheet';
 import { ShimmerBox } from '@/components/skeletons/ShimmerBox';
 import { selectCurrentUser, selectIsAuthenticated } from '@/features/auth/authSelectors';
-import { useAddCartItemMutation } from '@/features/cart/cartApi';
+import {
+  flattenCartItems,
+  useAddCartItemMutation,
+  useGetCartQuery,
+  useRemoveCartItemMutation,
+  useUpdateCartItemQtyMutation,
+} from '@/features/cart/cartApi';
 import {
   useCreateProductQuestionMutation,
   useCreateProductReviewMutation,
@@ -283,10 +291,22 @@ export default function ProductDetailScreen() {
       (selectedVariant ? selectedVariant.isAvailable && selectedVariant.status === 'ACTIVE' : true),
   );
 
+  const { cartItem } = useGetCartQuery(undefined, {
+    skip: !isAuthenticated,
+    selectFromResult: ({ data }) => ({
+      cartItem: flattenCartItems(data).find(
+        (item) =>
+          item.productId === productId &&
+          (!selectedVariant?._id || item.variantId === selectedVariant._id),
+      ),
+    }),
+  });
+  const [updateCartQty, { isLoading: updatingQty }] = useUpdateCartItemQtyMutation();
+  const [removeCartItem, { isLoading: removingCart }] = useRemoveCartItemMutation();
+
   const handleCartAction = async (buyNow: boolean) => {
     if (!product) return;
     if (!isAuthenticated) {
-      showToast('Please sign in to add items to your cart.', 'info');
       router.push({ pathname: '/auth/login', params: { redirect: `/products/${product._id}` } });
       return;
     }
@@ -316,12 +336,32 @@ export default function ProductDetailScreen() {
         storeLng: sellerStore?.longitude ?? location.lng,
       }).unwrap();
 
-      showToast(buyNow ? 'Proceeding to Checkout...' : 'Added to Cart!', 'success');
       if (buyNow) {
         router.push('/checkout');
       }
     } catch (err) {
       showToast(extractApiErrorMessage(err, 'Could not add product to cart.'), 'error');
+    }
+  };
+
+  const handleDetailStepQty = async (delta: -1 | 1) => {
+    if (!cartItem || updatingQty || removingCart) return;
+    const nextQty = cartItem.quantity + delta;
+    try {
+      if (nextQty <= 0) {
+        await removeCartItem({
+          variantId: cartItem.variantId,
+          storeId: cartItem.storeId,
+        }).unwrap();
+      } else {
+        await updateCartQty({
+          variantId: cartItem.variantId,
+          storeId: cartItem.storeId,
+          quantity: nextQty,
+        }).unwrap();
+      }
+    } catch (err) {
+      showToast(extractApiErrorMessage(err, 'Could not update cart quantity.'), 'error');
     }
   };
 
@@ -338,7 +378,6 @@ export default function ProductDetailScreen() {
         // non-blocking
       }
     }
-    showToast(wishlisted ? 'Removed from Wishlist' : 'Saved to Wishlist', 'success');
   };
 
   const handleShare = async () => {
@@ -537,13 +576,27 @@ export default function ProductDetailScreen() {
               showsHorizontalScrollIndicator={false}
               data={images}
               keyExtractor={(uri, idx) => `${uri}-${idx}`}
+              getItemLayout={(_data, index) => ({
+                length: SCREEN_WIDTH,
+                offset: SCREEN_WIDTH * index,
+                index,
+              })}
+              initialNumToRender={2}
+              maxToRenderPerBatch={2}
+              windowSize={3}
               onMomentumScrollEnd={(e) => {
                 const idx = Math.round(e.nativeEvent.contentOffset.x / SCREEN_WIDTH);
                 setGalleryIndex(idx);
               }}
               renderItem={({ item: uri }) => (
                 <Pressable onPress={() => setZoomUri(uri)} style={{ width: SCREEN_WIDTH, height: 330 }}>
-                  <Image source={{ uri }} style={styles.galleryImg} contentFit="contain" transition={220} />
+                  <Image
+                    source={{ uri }}
+                    style={styles.galleryImg}
+                    contentFit="contain"
+                    cachePolicy="memory-disk"
+                    transition={220}
+                  />
                 </Pressable>
               )}
             />
@@ -965,15 +1018,50 @@ export default function ProductDetailScreen() {
         </Pressable>
 
         <Animated.View style={[addAnim, { flex: 1 }]}>
-          <ShopixoButton
-            title={inStock ? 'Add to Cart' : 'Unavailable'}
-            variant="soft"
-            size="lg"
-            disabled={!inStock}
-            loading={addingToCart}
-            icon={<ShoppingCart size={16} color={colors.primary} />}
-            onPress={() => void handleCartAction(false)}
-          />
+          {inStock && cartItem && cartItem.quantity > 0 ? (
+            <View
+              style={[
+                styles.detailStepperBar,
+                {
+                  backgroundColor: colors.primarySoft,
+                  borderColor: colors.primary,
+                  borderRadius: radii.md,
+                },
+              ]}
+            >
+              <Pressable
+                onPress={() => void handleDetailStepQty(-1)}
+                disabled={updatingQty || removingCart}
+                style={[styles.detailStepBtn, { backgroundColor: colors.primary }]}
+                hitSlop={6}
+                accessibilityLabel="Decrease quantity"
+              >
+                <Minus size={16} color="#FFFFFF" strokeWidth={2.6} />
+              </Pressable>
+              <Text style={[styles.detailStepCount, { color: colors.primary }]}>
+                {cartItem.quantity}
+              </Text>
+              <Pressable
+                onPress={() => void handleDetailStepQty(1)}
+                disabled={updatingQty || removingCart}
+                style={[styles.detailStepBtn, { backgroundColor: colors.primary }]}
+                hitSlop={6}
+                accessibilityLabel="Increase quantity"
+              >
+                <Plus size={16} color="#FFFFFF" strokeWidth={2.6} />
+              </Pressable>
+            </View>
+          ) : (
+            <ShopixoButton
+              title={inStock ? 'Add to Cart' : 'Unavailable'}
+              variant="soft"
+              size="lg"
+              disabled={!inStock}
+              loading={addingToCart}
+              icon={<ShoppingCart size={16} color={colors.primary} />}
+              onPress={() => void handleCartAction(false)}
+            />
+          )}
         </Animated.View>
 
         <View style={{ flex: 1 }}>
@@ -1238,6 +1326,27 @@ const styles = StyleSheet.create({
     borderWidth: 1.2,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  detailStepperBar: {
+    height: 50,
+    borderWidth: 1.3,
+    paddingHorizontal: 6,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  detailStepBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  detailStepCount: {
+    fontSize: 16,
+    fontWeight: '800',
+    minWidth: 28,
+    textAlign: 'center',
   },
   zoomOverlay: {
     flex: 1,

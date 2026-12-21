@@ -1,7 +1,7 @@
 import { router } from 'expo-router';
 import { CreditCard, Plus, RefreshCw, RotateCcw } from 'lucide-react-native';
-import React, { useMemo, useState } from 'react';
-import { FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
+import React, { useCallback, useMemo, useState } from 'react';
+import { FlatList, Platform, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
 import { ShopixoButton } from '@/components/buttons/ShopixoButton';
 import { ScreenHeader } from '@/components/common/ScreenHeader';
 import { BadgePill, EmptyStateView, ErrorStateView, ToneKind } from '@/components/common/StateViews';
@@ -53,6 +53,8 @@ export default function ReturnsAndRefundsHubScreen() {
     void returnsQuery.refetch();
     void paymentsQuery.refetch();
   };
+
+  const idKeyExtractor = useCallback((item: { id: string }) => item.id, []);
 
   return (
     <View style={[styles.root, { backgroundColor: colors.background }]}>
@@ -128,7 +130,11 @@ export default function ReturnsAndRefundsHubScreen() {
         ) : (
           <FlatList
             data={returns}
-            keyExtractor={(item) => item.id}
+            keyExtractor={idKeyExtractor}
+            initialNumToRender={8}
+            maxToRenderPerBatch={6}
+            windowSize={7}
+            removeClippedSubviews={Platform.OS === 'android'}
             refreshControl={<RefreshControl refreshing={refreshing} onRefresh={handleRefresh} />}
             contentContainerStyle={styles.listContent}
             renderItem={({ item }) => (
@@ -174,7 +180,11 @@ export default function ReturnsAndRefundsHubScreen() {
         ) : (
           <FlatList
             data={refundsList}
-            keyExtractor={(item) => item.id}
+            keyExtractor={idKeyExtractor}
+            initialNumToRender={8}
+            maxToRenderPerBatch={6}
+            windowSize={7}
+            removeClippedSubviews={Platform.OS === 'android'}
             refreshControl={<RefreshControl refreshing={refreshing} onRefresh={handleRefresh} />}
             contentContainerStyle={styles.listContent}
             renderItem={({ item }) => {
@@ -224,7 +234,11 @@ export default function ReturnsAndRefundsHubScreen() {
       ) : (
         <FlatList
           data={replacements}
-          keyExtractor={(item) => item.id}
+          keyExtractor={idKeyExtractor}
+          initialNumToRender={8}
+          maxToRenderPerBatch={6}
+          windowSize={7}
+          removeClippedSubviews={Platform.OS === 'android'}
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={handleRefresh} />}
           contentContainerStyle={styles.listContent}
           renderItem={({ item }) => (

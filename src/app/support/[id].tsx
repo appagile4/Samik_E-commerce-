@@ -20,6 +20,8 @@ import { useToast } from '@/components/common/ToastHost';
 import { OrderCardSkeleton } from '@/components/skeletons/ShimmerBox';
 import {
   useGetSupportTicketByIdQuery,
+  useRateCustomerTicketMutation,
+  useReopenCustomerTicketMutation,
   useReplySupportTicketMutation,
 } from '@/features/support/supportApi';
 import { useThemeTokens } from '@/theme/ThemeProvider';
@@ -35,6 +37,8 @@ export default function SupportTicketDetailScreen() {
 
   const ticketQuery = useGetSupportTicketByIdQuery(ticketId, { skip: !ticketId });
   const [sendReply, { isLoading: sending }] = useReplySupportTicketMutation();
+  const [reopenTicket, { isLoading: reopening }] = useReopenCustomerTicketMutation();
+  const [rateTicket, { isLoading: ratingBusy }] = useRateCustomerTicketMutation();
   const ticket = ticketQuery.data;
 
   const handleSend = async () => {
@@ -156,6 +160,49 @@ export default function SupportTicketDetailScreen() {
                 );
               })
             )}
+
+            {(ticket.status === 'RESOLVED' || ticket.status === 'CLOSED') ? (
+              <View
+                style={[
+                  styles.card,
+                  { backgroundColor: colors.surface, borderColor: colors.border, borderRadius: radii.lg },
+                ]}
+              >
+                <Text style={{ color: colors.text, fontSize: 13.5, fontWeight: '800' }}>
+                  Need Further Help or Want to Rate Support?
+                </Text>
+                <View style={{ flexDirection: 'row', gap: 10, flexWrap: 'wrap', marginTop: 4 }}>
+                  <ShopixoButton
+                    title="Reopen Ticket"
+                    size="sm"
+                    variant="outline"
+                    loading={reopening}
+                    onPress={async () => {
+                      try {
+                        await reopenTicket({ ticketId, reason: 'Follow-up needed from mobile app' }).unwrap();
+                        showToast('Ticket reopened cleanly!', 'success');
+                      } catch (err) {
+                        showToast(extractApiErrorMessage(err, 'Could not reopen ticket.'), 'error');
+                      }
+                    }}
+                  />
+                  <ShopixoButton
+                    title="Rate 5★ Helpful"
+                    size="sm"
+                    variant="primary"
+                    loading={ratingBusy}
+                    onPress={async () => {
+                      try {
+                        await rateTicket({ ticketId, rating: 5 }).unwrap();
+                        showToast('Thank you for your feedback!', 'success');
+                      } catch (err) {
+                        showToast(extractApiErrorMessage(err, 'Rating submission failed.'), 'error');
+                      }
+                    }}
+                  />
+                </View>
+              </View>
+            ) : null}
           </ScrollView>
 
           <View

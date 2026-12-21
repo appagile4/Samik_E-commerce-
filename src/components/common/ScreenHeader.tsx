@@ -26,8 +26,12 @@ export function ScreenHeader({
   const { colors } = useThemeTokens();
   const insets = useSafeAreaInsets();
   const isAuthenticated = useAppSelector(selectIsAuthenticated);
-  const { data: cart } = useGetCartQuery(undefined, { skip: !isAuthenticated || !showCart });
-  const cartCount = flattenCartItems(cart).reduce((acc, item) => acc + item.quantity, 0);
+  const { cartCount } = useGetCartQuery(undefined, {
+    skip: !isAuthenticated || !showCart,
+    selectFromResult: ({ data }) => ({
+      cartCount: flattenCartItems(data).reduce((acc, item) => acc + item.quantity, 0),
+    }),
+  });
 
   return (
     <View

@@ -659,14 +659,35 @@ export interface ReplacementExchangeRecord {
 export interface CustomerNotification {
   _id: string;
   userId: string;
+  recipientRole?: string | null;
   eventId?: string;
   title: string;
   body: string;
+  description?: string | null;
+  category?: string;
+  customCategory?: string | null;
+  priority?: 'LOW' | 'NORMAL' | 'HIGH' | 'URGENT';
+  imageUrl?: string | null;
+  actionUrl?: string | null;
   channel?: string;
   isRead: boolean;
+  isArchived?: boolean;
   metadata?: Record<string, unknown>;
   createdAt: string;
   updatedAt?: string;
+}
+
+export interface NotificationPreferenceResponse {
+  userId: string;
+  role: string;
+  categoryPreferences: Record<string, boolean>;
+  channelPreferences: Record<string, boolean>;
+  marketingConsent: {
+    emailPromotions: boolean;
+    smsPromotions: boolean;
+  };
+  mandatoryCategories?: string[];
+  lockedKeys?: string[];
 }
 
 export interface SupportTicketMessage {

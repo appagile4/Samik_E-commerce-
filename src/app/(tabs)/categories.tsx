@@ -2,11 +2,12 @@ import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
 import { Bell, Camera, Grid2x2, Mic, Search, ShoppingBag, ShoppingCart, X } from 'lucide-react-native';
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
   FlatList,
   NativeScrollEvent,
   NativeSyntheticEvent,
+  Platform,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -106,9 +107,15 @@ export default function CategoriesTabScreen() {
   const [catSearch, setCatSearch] = useState('');
   const [bannerIndex, setBannerIndex] = useState(0);
   const bannerRef = useRef<FlatList<{ id: string; title: string; subtitle: string; cta: string; gradient: readonly [string, string]; yellowLeft?: boolean; query?: string }>>(null);
+  const paneListRef = useRef<FlatList<ProductItem>>(null);
 
   const categoriesQuery = useGetPublicCategoriesQuery();
-  const cartQuery = useGetCartQuery(undefined, { skip: !isAuthenticated });
+  const { cartCount } = useGetCartQuery(undefined, {
+    skip: !isAuthenticated,
+    selectFromResult: ({ data }) => ({
+      cartCount: flattenCartItems(data).reduce((sum, item) => sum + item.quantity, 0),
+    }),
+  });
   const notifQuery = useGetMyNotificationsQuery(undefined, { skip: !isAuthenticated });
 
   const rootCategories = useMemo(() => {
@@ -148,7 +155,6 @@ export default function CategoriesTabScreen() {
 
   const activeProducts = categoryFeed.items;
 
-  const cartCount = flattenCartItems(cartQuery.data).reduce((sum, item) => sum + item.quantity, 0);
   const unreadCount = useMemo(() => {
     const fetched = (notifQuery.data || []).filter((n) => !n.isRead).length;
     const liveOnly = liveNotifications.filter(
@@ -263,18 +269,43 @@ export default function CategoriesTabScreen() {
       .map((p: ProductItem) => p.mainImageUrl as string);
   }, [activeProducts]);
 
-  const onBannerScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+  const onBannerScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
     const idx = Math.round(e.nativeEvent.contentOffset.x / bannerInterval);
     if (idx >= 0 && idx < bannerSlides.length) setBannerIndex(idx);
-  };
+  }, [bannerInterval, bannerSlides.length]);
 
-  const onPaneScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
-    const { layoutMeasurement, contentOffset, contentSize } = e.nativeEvent;
-    const distanceFromBottom = contentSize.height - (layoutMeasurement.height + contentOffset.y);
-    if (distanceFromBottom < 200 && categoryFeed.hasMore && !categoryFeed.loadingMore) {
-      void categoryFeed.loadMore();
-    }
-  };
+  const getBannerLayout = useCallback(
+    (
+      _data:
+        | ArrayLike<{
+            id: string;
+            title: string;
+            subtitle: string;
+            cta: string;
+            gradient: readonly [string, string];
+            yellowLeft?: boolean;
+            query?: string;
+          }>
+        | null
+        | undefined,
+      index: number,
+    ) => ({
+      length: bannerInterval,
+      offset: bannerInterval * index,
+      index,
+    }),
+    [bannerInterval],
+  );
+
+  const productKeyExtractor = useCallback((item: ProductItem) => item._id, []);
+  const renderCategoryProduct = useCallback(
+    ({ item }: { item: ProductItem }) => (
+      <View style={{ width: tileCardWidth }}>
+        <ProductCard product={item} mode="grid" cardWidth={tileCardWidth} />
+      </View>
+    ),
+    [tileCardWidth],
+  );
 
   return (
     <View style={[styles.root, { backgroundColor: colors.surface }]}>
@@ -424,6 +455,7 @@ export default function CategoriesTabScreen() {
                         onPress={() => {
                           setSelectedRootId(cat._id);
                           setBannerIndex(0);
+                          paneListRef.current?.scrollToOffset({ offset: 0, animated: false });
                         }}
                         style={[
                           styles.railItem,
@@ -456,14 +488,33 @@ export default function CategoriesTabScreen() {
             </ScrollView>
           </View>
 
-          {/* Right Pane: Festival Banner Carousel + 2-Col Visual Subcategories + Circular Brands */}
+          {/* Right Pane: Virtualized Banner Header + Subcategories + Brands + 2-Col Product Grid */}
           <View style={[styles.paneShell, { backgroundColor: colors.surface }]}>
-            <ScrollView
+            <FlatList
+              ref={paneListRef}
               style={styles.paneScroll}
               contentContainerStyle={styles.paneContent}
               showsVerticalScrollIndicator={false}
-              scrollEventThrottle={120}
-              onScroll={onPaneScroll}
+              numColumns={2}
+              columnWrapperStyle={styles.productsColumnRow}
+              data={
+                activeRoot && !(categoryFeed.isLoading && activeProducts.length === 0)
+                  ? activeProducts
+                  : []
+              }
+              keyExtractor={productKeyExtractor}
+              renderItem={renderCategoryProduct}
+              initialNumToRender={6}
+              maxToRenderPerBatch={6}
+              windowSize={7}
+              updateCellsBatchingPeriod={40}
+              removeClippedSubviews={Platform.OS === 'android'}
+              onEndReachedThreshold={0.35}
+              onEndReached={() => {
+                if (activeRoot && categoryFeed.hasMore && !categoryFeed.loadingMore) {
+                  void categoryFeed.loadMore();
+                }
+              }}
               refreshControl={
                 <RefreshControl
                   refreshing={categoryFeed.isFetching || categoriesQuery.isFetching}
@@ -475,20 +526,24 @@ export default function CategoriesTabScreen() {
                   tintColor={colors.primary}
                 />
               }
-            >
-              {activeRoot ? (
-                <>
-                  {/* Festival Promotional Carousel with Right-Edge Next Card Peek */}
-                  <FlatList
-                    ref={bannerRef}
-                    horizontal
-                    showsHorizontalScrollIndicator={false}
-                    snapToInterval={bannerInterval}
-                    decelerationRate="fast"
-                    data={bannerSlides}
-                    keyExtractor={(item) => item.id}
-                    onMomentumScrollEnd={onBannerScroll}
-                    contentContainerStyle={styles.bannerListContent}
+              ListHeaderComponent={
+                activeRoot ? (
+                  <View style={styles.paneHeaderStack}>
+                    {/* Festival Promotional Carousel with Right-Edge Next Card Peek */}
+                    <FlatList
+                      ref={bannerRef}
+                      horizontal
+                      showsHorizontalScrollIndicator={false}
+                      snapToInterval={bannerInterval}
+                      decelerationRate="fast"
+                      data={bannerSlides}
+                      keyExtractor={(item) => item.id}
+                      getItemLayout={getBannerLayout}
+                      initialNumToRender={2}
+                      maxToRenderPerBatch={2}
+                      windowSize={3}
+                      onMomentumScrollEnd={onBannerScroll}
+                      contentContainerStyle={styles.bannerListContent}
                     renderItem={({ item }) => (
                       <Pressable
                         onPress={() => openCategoryCatalog(activeRoot._id)}
@@ -711,51 +766,49 @@ export default function CategoriesTabScreen() {
                   </View>
                 ) : null}
 
-                {/* Paginated Category Products Grid */}
-                <View style={styles.sectionBlock}>
-                  <View style={styles.sectionHeader}>
-                    <Text
-                      style={[styles.sectionTitle, styles.sectionTitleFlex, { color: colors.text }]}
-                      numberOfLines={1}
-                    >
-                      {`${getShortCategoryName(activeRoot.name)} Products`}
-                    </Text>
-                    <Pressable onPress={() => openCategoryCatalog(activeRoot._id)} hitSlop={8} style={styles.seeAllBtn}>
-                      <Text style={[styles.seeAllText, { color: colors.primary }]}>See All</Text>
-                    </Pressable>
+                    {/* Paginated Category Products Grid Header */}
+                    <View style={styles.sectionBlock}>
+                      <View style={styles.sectionHeader}>
+                        <Text
+                          style={[styles.sectionTitle, styles.sectionTitleFlex, { color: colors.text }]}
+                          numberOfLines={1}
+                        >
+                          {`${getShortCategoryName(activeRoot.name)} Products`}
+                        </Text>
+                        <Pressable onPress={() => openCategoryCatalog(activeRoot._id)} hitSlop={8} style={styles.seeAllBtn}>
+                          <Text style={[styles.seeAllText, { color: colors.primary }]}>See All</Text>
+                        </Pressable>
+                      </View>
+
+                      {categoryFeed.isLoading && activeProducts.length === 0 ? (
+                        <View style={styles.tilesGrid}>
+                          {[0, 1].map((idx) => (
+                            <View key={idx} style={{ width: tileCardWidth }}>
+                              <ProductCardSkeleton width={tileCardWidth} />
+                            </View>
+                          ))}
+                        </View>
+                      ) : null}
+                    </View>
                   </View>
-
-                  {categoryFeed.isLoading && activeProducts.length === 0 ? (
-                    <View style={styles.tilesGrid}>
-                      {[0, 1].map((idx) => (
-                        <View key={idx} style={{ width: tileCardWidth }}>
-                          <ProductCardSkeleton width={tileCardWidth} />
-                        </View>
-                      ))}
-                    </View>
-                  ) : activeProducts.length > 0 ? (
-                    <View style={styles.tilesGrid}>
-                      {activeProducts.map((product) => (
-                        <View key={product._id} style={{ width: tileCardWidth }}>
-                          <ProductCard product={product} mode="grid" cardWidth={tileCardWidth} />
-                        </View>
-                      ))}
-                    </View>
-                  ) : null}
-
-                  <PaginationFooter
-                    loadingMore={categoryFeed.loadingMore}
-                    hasMore={categoryFeed.hasMore}
-                    itemCount={activeProducts.length}
-                    totalCount={categoryFeed.totalCount}
-                    error={categoryFeed.loadMoreError}
-                    onLoadMore={() => void categoryFeed.loadMore()}
-                    itemLabel="products"
-                  />
-                </View>
-              </>
-            ) : null}
-            </ScrollView>
+                ) : undefined
+              }
+              ListFooterComponent={
+                activeRoot ? (
+                  <View style={styles.sectionBlock}>
+                    <PaginationFooter
+                      loadingMore={categoryFeed.loadingMore}
+                      hasMore={categoryFeed.hasMore}
+                      itemCount={activeProducts.length}
+                      totalCount={categoryFeed.totalCount}
+                      error={categoryFeed.loadMoreError}
+                      onLoadMore={() => void categoryFeed.loadMore()}
+                      itemLabel="products"
+                    />
+                  </View>
+                ) : undefined
+              }
+            />
           </View>
         </View>
       )}
@@ -884,7 +937,15 @@ const styles = StyleSheet.create({
   paneContent: {
     paddingTop: 12,
     paddingBottom: 28,
+    gap: 10,
+  },
+  paneHeaderStack: {
     gap: 16,
+    marginBottom: 4,
+  },
+  productsColumnRow: {
+    paddingHorizontal: 12,
+    gap: GRID_GAP,
   },
   bannerListContent: {
     paddingHorizontal: 12,

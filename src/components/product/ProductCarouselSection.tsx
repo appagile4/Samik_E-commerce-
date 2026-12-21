@@ -1,6 +1,6 @@
 import { ArrowRight } from 'lucide-react-native';
-import React from 'react';
-import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { memo, useCallback } from 'react';
+import { FlatList, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { BadgePill } from '@/components/common/StateViews';
 import { ProductCardSkeleton } from '@/components/skeletons/ShimmerBox';
 import { useThemeTokens } from '@/theme/ThemeProvider';
@@ -17,7 +17,9 @@ interface ProductCarouselSectionProps {
   sponsoredIds?: Set<string>;
 }
 
-export function ProductCarouselSection({
+const CAROUSEL_ITEM_STRIDE = 164; // cardWidth (154) + gap (10)
+
+export const ProductCarouselSection = memo(function ProductCarouselSection({
   title,
   subtitle,
   badgeText,
@@ -27,6 +29,29 @@ export function ProductCarouselSection({
   sponsoredIds,
 }: ProductCarouselSectionProps) {
   const { colors } = useThemeTokens();
+
+  const keyExtractor = useCallback((item: ProductItem) => item._id, []);
+  const getItemLayout = useCallback(
+    (_data: ArrayLike<ProductItem> | null | undefined, index: number) => ({
+      length: CAROUSEL_ITEM_STRIDE,
+      offset: CAROUSEL_ITEM_STRIDE * index,
+      index,
+    }),
+    [],
+  );
+  const renderCarouselItem = useCallback(
+    ({ item }: { item: ProductItem }) => (
+      <View style={styles.cardSlot}>
+        <ProductCard
+          product={item}
+          mode="carousel"
+          cardWidth={154}
+          isSponsored={Boolean(sponsoredIds?.has(item._id))}
+        />
+      </View>
+    ),
+    [sponsoredIds],
+  );
 
   if (!loading && products.length === 0) {
     return null;
@@ -70,24 +95,20 @@ export function ProductCarouselSection({
         <FlatList
           horizontal
           data={products}
-          keyExtractor={(item) => item._id}
+          keyExtractor={keyExtractor}
+          renderItem={renderCarouselItem}
+          getItemLayout={getItemLayout}
+          initialNumToRender={4}
+          maxToRenderPerBatch={4}
+          windowSize={5}
+          removeClippedSubviews={Platform.OS === 'android'}
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.listContent}
-          renderItem={({ item }) => (
-            <View style={styles.cardSlot}>
-              <ProductCard
-                product={item}
-                mode="carousel"
-                cardWidth={154}
-                isSponsored={Boolean(sponsoredIds?.has(item._id))}
-              />
-            </View>
-          )}
         />
       )}
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   section: {

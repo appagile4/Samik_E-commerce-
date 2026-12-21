@@ -6,9 +6,13 @@ import {
   Tag,
   User,
 } from 'lucide-react-native';
-import React from 'react';
+import React, { useEffect } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
-import Animated, { useAnimatedStyle, withSpring } from 'react-native-reanimated';
+import Animated, {
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+} from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAppSelector } from '@/store/hooks';
 import { selectIsAuthenticated } from '@/features/auth/authSelectors';
@@ -58,18 +62,20 @@ function TabBarButton({
   const cfg = TAB_CONFIG[routeName] ?? { label: routeName, Icon: Home };
   const Icon = cfg.Icon;
 
-  const iconScaleStyle = useAnimatedStyle(() => {
+  const iconScale = useSharedValue(focused ? 1.06 : 1);
+
+  useEffect(() => {
     const targetScale = focused ? 1.06 : 1;
-    return {
-      transform: [
-        {
-          scale: reducedMotion
-            ? targetScale
-            : withSpring(targetScale, { damping: 16, stiffness: 260 }),
-        },
-      ],
-    };
-  }, [focused, reducedMotion]);
+    iconScale.set(
+      reducedMotion
+        ? targetScale
+        : withSpring(targetScale, { damping: 16, stiffness: 260 }),
+    );
+  }, [focused, reducedMotion, iconScale]);
+
+  const iconScaleStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: iconScale.value }],
+  }));
 
   return (
     <Pressable
@@ -117,8 +123,12 @@ export function ShopixoTabBar({ state, emitter, navigateToTab }: ShopixoTabBarPr
   const { colors } = useThemeTokens();
   const insets = useSafeAreaInsets();
   const isAuthenticated = useAppSelector(selectIsAuthenticated);
-  const cartQuery = useGetCartQuery(undefined, { skip: !isAuthenticated });
-  const cartCount = flattenCartItems(cartQuery.data).reduce((sum, item) => sum + item.quantity, 0);
+  const { cartCount } = useGetCartQuery(undefined, {
+    skip: !isAuthenticated,
+    selectFromResult: ({ data }) => ({
+      cartCount: flattenCartItems(data).reduce((sum, item) => sum + item.quantity, 0),
+    }),
+  });
 
   return (
     <View

@@ -6,7 +6,10 @@ import type {
   EmailOtpRequestResponse,
   EmailOtpVerifyResponse,
 } from '@/types/api';
-import { unregisterCurrentDevicePushToken } from '@/services/notifications/realtimeSocket';
+import {
+  disconnectRealtimeNotifications,
+  unregisterCurrentDevicePushToken,
+} from '@/services/notifications/realtimeSocket';
 import { secureTokenStorage } from '@/utils/secureStorage';
 import { assertCustomerRoleAuthTokens } from './authRolePolicy';
 import { clearAuthSession, setCredentials } from './authSlice';
@@ -237,6 +240,7 @@ export const authApi = baseApi.injectEndpoints({
           await unregisterCurrentDevicePushToken(accessToken).catch(() => undefined);
           await queryFulfilled;
         } finally {
+          disconnectRealtimeNotifications();
           await secureTokenStorage.clearTokens();
           dispatch(clearAuthSession());
           dispatch(baseApi.util.resetApiState());
@@ -255,6 +259,7 @@ export const authApi = baseApi.injectEndpoints({
           await unregisterCurrentDevicePushToken(accessToken).catch(() => undefined);
           await queryFulfilled;
         } finally {
+          disconnectRealtimeNotifications();
           await secureTokenStorage.clearTokens();
           dispatch(clearAuthSession());
           dispatch(baseApi.util.resetApiState());

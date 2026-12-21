@@ -86,7 +86,7 @@ export default function AccountTabScreen() {
   const [requestDeletion, { isLoading: deleting }] = useRequestDeletionMutation();
 
   const profile = profileQuery.data;
-  const displayName = profile?.fullName || authUser?.fullName || 'Samik_App Customer';
+  const displayName = profile?.fullName || authUser?.fullName || 'Samik Customer';
   const displayEmail = profile?.email || authUser?.email || '';
 
   const requireAuthNavigate = (target: string) => {
@@ -171,7 +171,7 @@ export default function AccountTabScreen() {
             </View>
           ) : (
             <View style={styles.guestBox}>
-              <Text style={[styles.name, { color: colors.text }]}>Welcome to Samik_App</Text>
+              <Text style={[styles.name, { color: colors.text }]}>Welcome to Samik</Text>
               <Text style={[styles.email, { color: colors.textSecondary }]}>
                 Sign in to manage orders, saved addresses, returns, and synced cart items.
               </Text>
@@ -366,7 +366,7 @@ export default function AccountTabScreen() {
               Request Account Deletion?
             </Text>
             <Text style={[styles.modalBody, { color: colors.textSecondary }]}>
-              Samik_App will record your deletion request (`deletionRequested: true`) while preserving
+              Samik will record your deletion request (`deletionRequested: true`) while preserving
               any legally required transaction or open dispute records.
             </Text>
             <View style={styles.modalRow}>

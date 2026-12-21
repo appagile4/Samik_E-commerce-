@@ -13,11 +13,9 @@ import {
   setPushNotificationsEnabled,
   setThemePreference,
 } from '@/features/customer/customerSlice';
-import { useSendTestNotificationMutation } from '@/features/notifications/notificationApi';
 import { clearRecentlyViewed } from '@/features/products/recentlyViewedSlice';
 import { clearRecentSearches } from '@/features/search/searchSlice';
 import {
-  getRegisteredPushSummary,
   registerForPushNotificationsAsync,
   requestLocalNotificationPermission,
 } from '@/services/notifications/realtimeSocket';
@@ -33,7 +31,6 @@ export default function AppSettingsScreen() {
     (s) => s.customer,
   );
   const [updateProfile] = useUpdateMyProfileMutation();
-  const [sendTestNotification, { isLoading: testingPush }] = useSendTestNotificationMutation();
 
   const handleToggleNotifications = async (next: boolean) => {
     if (next) {
@@ -53,29 +50,6 @@ export default function AppSettingsScreen() {
       showToast('Foreground push banners paused.', 'info');
     }
     dispatch(setPushNotificationsEnabled(next));
-  };
-
-  const handleTestPush = async () => {
-    if (!isAuthenticated || !accessToken) {
-      showToast('Sign in first to test live notifications.', 'info');
-      return;
-    }
-    try {
-      await registerForPushNotificationsAsync(accessToken);
-      await sendTestNotification({
-        title: 'Samik_App Test Notification',
-        body: 'FCM, APNs, Expo Push & Socket.IO delivery check from Settings.',
-      }).unwrap();
-      const summary = getRegisteredPushSummary();
-      showToast(
-        summary.channels.length > 0
-          ? `Sent via ${summary.channels.join(' & ')} + Socket.IO`
-          : 'Sent via Socket.IO & Notification Inbox!',
-        'success',
-      );
-    } catch {
-      showToast('Unable to trigger test notification.', 'error');
-    }
   };
 
   const handleLanguage = async (lang: 'en' | 'ne') => {
@@ -152,18 +126,6 @@ export default function AppSettingsScreen() {
               trackColor={{ true: colors.primary }}
             />
           </View>
-
-          {isAuthenticated ? (
-            <View style={{ marginTop: 10 }}>
-              <ShopixoButton
-                title="Send Test Push Notification"
-                variant="outline"
-                size="sm"
-                loading={testingPush}
-                onPress={() => void handleTestPush()}
-              />
-            </View>
-          ) : null}
 
           <View style={[styles.divider, { backgroundColor: colors.border }]} />
 

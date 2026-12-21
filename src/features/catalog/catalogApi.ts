@@ -155,6 +155,7 @@ export const {
   useGetPublicProductDetailQuery,
   useLazyGetPublicProductDetailQuery,
   useGetPublicStoresQuery,
+  useLazyGetPublicStoresQuery,
   useGetProductReviewsQuery,
   useCreateProductReviewMutation,
   useDeleteProductReviewMutation,

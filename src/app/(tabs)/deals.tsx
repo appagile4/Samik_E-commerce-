@@ -14,10 +14,11 @@ import {
   X,
   Zap,
 } from 'lucide-react-native';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Dimensions,
   FlatList,
+  Platform,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -75,6 +76,38 @@ function getShortCatLabel(name: string): string {
   return name;
 }
 
+const DealCountdownRow = memo(function DealCountdownRow({
+  accentColor,
+}: {
+  accentColor: string;
+}) {
+  const [countdown, setCountdown] = useState(() => getMidnightCountdown());
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setCountdown(getMidnightCountdown());
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  return (
+    <View style={styles.countdownRow}>
+      <Text style={styles.endsInLabel}>Ends in</Text>
+      <View style={[styles.timeBox, { backgroundColor: accentColor }]}>
+        <Text style={styles.timeBoxText}>{countdown.hrs}h</Text>
+      </View>
+      <Text style={styles.timeColon}>:</Text>
+      <View style={[styles.timeBox, { backgroundColor: accentColor }]}>
+        <Text style={styles.timeBoxText}>{countdown.mins}m</Text>
+      </View>
+      <Text style={styles.timeColon}>:</Text>
+      <View style={[styles.timeBox, { backgroundColor: accentColor }]}>
+        <Text style={styles.timeBoxText}>{countdown.secs}s</Text>
+      </View>
+    </View>
+  );
+});
+
 export default function DealsTabScreen() {
   const { colors, radii } = useThemeTokens();
   const insets = useSafeAreaInsets();
@@ -87,14 +120,6 @@ export default function DealsTabScreen() {
   const [dealSearch, setDealSearch] = useState('');
   const [quickFilter, setQuickFilter] = useState<DealQuickFilter>('ALL');
   const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(null);
-  const [countdown, setCountdown] = useState(() => getMidnightCountdown());
-
-  useEffect(() => {
-    const timer = setInterval(() => {
-      setCountdown(getMidnightCountdown());
-    }, 1000);
-    return () => clearInterval(timer);
-  }, []);
 
   const categoriesQuery = useGetPublicCategoriesQuery();
   const dealsBannersQuery = useGetPublicBannersQuery({ platform: 'APP', placement: 'DEALS_BANNER' });
@@ -111,10 +136,14 @@ export default function DealsTabScreen() {
     q: dealSearch.trim() || undefined,
     sort: 'newest',
   });
-  const cartQuery = useGetCartQuery(undefined, { skip: !isAuthenticated });
+  const { cartCount } = useGetCartQuery(undefined, {
+    skip: !isAuthenticated,
+    selectFromResult: ({ data }) => ({
+      cartCount: flattenCartItems(data).reduce((sum, item) => sum + item.quantity, 0),
+    }),
+  });
   const notifQuery = useGetMyNotificationsQuery(undefined, { skip: !isAuthenticated });
 
-  const cartCount = flattenCartItems(cartQuery.data).reduce((sum, item) => sum + item.quantity, 0);
   const unreadCount = useMemo(() => {
     const fetched = (notifQuery.data || []).filter((n) => !n.isRead).length;
     const liveOnly = liveNotifications.filter(
@@ -168,7 +197,7 @@ export default function DealsTabScreen() {
     void categoriesQuery.refetch();
   };
 
-  const openFilteredCatalog = () => {
+  const openFilteredCatalog = useCallback(() => {
     dispatch(resetFilters());
     dispatch(
       updateFilters({
@@ -180,7 +209,7 @@ export default function DealsTabScreen() {
       }),
     );
     router.push('/products');
-  };
+  }, [dispatch, selectedCategoryId, dealSearch, quickFilter]);
 
   const bannerSlides = useMemo(() => {
     const serverDealsBanners = dealsBannersQuery.data || [];
@@ -241,6 +270,118 @@ export default function DealsTabScreen() {
     leadDealProduct,
     discountedProducts,
   ]);
+
+  const renderDealBannerItem = useCallback(
+    ({ item }: { item: (typeof bannerSlides)[number] }) => (
+      <Pressable
+        onPress={() => {
+          if (item.targetProductId) {
+            router.push({ pathname: '/products/[id]', params: { id: item.targetProductId } });
+          } else {
+            openFilteredCatalog();
+          }
+        }}
+        style={{ width: DEAL_BANNER_WIDTH }}
+      >
+        <LinearGradient
+          colors={item.gradient}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 1 }}
+          style={[styles.heroCard, { borderRadius: 16 }]}
+        >
+          {item.bannerImageUrl ? (
+            <Image
+              source={{ uri: item.bannerImageUrl }}
+              style={[StyleSheet.absoluteFill, { opacity: 0.24 }]}
+              contentFit="cover"
+              cachePolicy="memory-disk"
+            />
+          ) : null}
+          {item.yellowLeft ? (
+            <View style={[styles.yellowLeftPeek, { backgroundColor: item.accentColor }]} />
+          ) : null}
+          <View style={[styles.accentStripeLarge, { backgroundColor: item.accentColor }]} />
+          <View style={[styles.accentStripeThin, { backgroundColor: item.accentColor }]} />
+
+          <View style={styles.heroLeft}>
+            <View style={styles.eyebrowRow}>
+              <Zap size={12} color={item.accentColor} fill={item.accentColor} />
+              <Text style={styles.heroEyebrow} numberOfLines={1}>
+                {item.eyebrow}
+              </Text>
+            </View>
+
+            <DealCountdownRow accentColor={item.accentColor} />
+
+            <Text style={styles.heroHeadline} numberOfLines={1} adjustsFontSizeToFit>
+              {item.headline}
+            </Text>
+
+            <View style={[styles.heroCta, { backgroundColor: item.accentColor }]}>
+              <Text style={styles.heroCtaText}>{item.ctaLabel}</Text>
+              <ArrowRight size={13} color="#0F172A" />
+            </View>
+          </View>
+
+          <View style={styles.heroRightCol} pointerEvents="none">
+            {item.imgUri ? (
+              <View style={styles.heroThumbCard}>
+                <Image
+                  source={{ uri: item.imgUri }}
+                  style={styles.heroThumbImg}
+                  contentFit="contain"
+                  cachePolicy="memory-disk"
+                />
+              </View>
+            ) : null}
+
+            <View style={styles.sellingFastBox}>
+              <View style={styles.sellingRow}>
+                <Flame size={11} color="#FFD400" fill="#FFD400" />
+                <Text style={styles.sellingText} numberOfLines={1}>
+                  Selling Fast {item.soldCount > 0 ? `· ${item.soldCount} sold` : ''}
+                </Text>
+              </View>
+              <View style={styles.heroBarTrack}>
+                <View
+                  style={[
+                    styles.heroBarFill,
+                    {
+                      width: `${Math.min(
+                        92,
+                        Math.max(35, Math.round((item.soldCount / (item.soldCount + 30)) * 100)),
+                      )}%`,
+                    },
+                  ]}
+                />
+              </View>
+            </View>
+          </View>
+        </LinearGradient>
+      </Pressable>
+    ),
+    [openFilteredCatalog],
+  );
+
+  const bannerKeyExtractor = useCallback((item: (typeof bannerSlides)[number]) => item.id, []);
+  const getBannerLayout = useCallback(
+    (_data: ArrayLike<(typeof bannerSlides)[number]> | null | undefined, index: number) => ({
+      length: DEAL_BANNER_INTERVAL,
+      offset: DEAL_BANNER_INTERVAL * index,
+      index,
+    }),
+    [],
+  );
+
+  const productKeyExtractor = useCallback((item: (typeof discountedProducts)[number]) => item._id, []);
+  const renderDealProduct = useCallback(
+    ({ item }: { item: (typeof discountedProducts)[number] }) => (
+      <View style={styles.gridCol}>
+        <ProductCard product={item} mode="deal-grid" />
+      </View>
+    ),
+    [],
+  );
 
   return (
     <View style={[styles.root, { backgroundColor: colors.background }]}>
@@ -473,10 +614,17 @@ export default function DealsTabScreen() {
 
       <FlatList
         data={discountedProducts}
-        keyExtractor={(item) => item._id}
+        keyExtractor={productKeyExtractor}
+        renderItem={renderDealProduct}
         numColumns={2}
+        initialNumToRender={6}
+        maxToRenderPerBatch={6}
+        windowSize={7}
+        updateCellsBatchingPeriod={40}
+        removeClippedSubviews={Platform.OS === 'android'}
         columnWrapperStyle={styles.gridRow}
         contentContainerStyle={styles.listContent}
+        showsVerticalScrollIndicator={false}
         refreshControl={
           <RefreshControl refreshing={isFetching} onRefresh={onRefresh} tintColor={colors.primary} />
         }
@@ -489,107 +637,13 @@ export default function DealsTabScreen() {
               snapToInterval={DEAL_BANNER_INTERVAL}
               decelerationRate="fast"
               data={bannerSlides}
-              keyExtractor={(item) => item.id}
+              keyExtractor={bannerKeyExtractor}
+              getItemLayout={getBannerLayout}
+              initialNumToRender={2}
+              maxToRenderPerBatch={2}
+              windowSize={3}
               contentContainerStyle={styles.bannerListContent}
-              renderItem={({ item }) => (
-                <Pressable
-                  onPress={() => {
-                    if (item.targetProductId) {
-                      router.push({ pathname: '/products/[id]', params: { id: item.targetProductId } });
-                    } else {
-                      openFilteredCatalog();
-                    }
-                  }}
-                  style={{ width: DEAL_BANNER_WIDTH }}
-                >
-                  <LinearGradient
-                    colors={item.gradient}
-                    start={{ x: 0, y: 0 }}
-                    end={{ x: 1, y: 1 }}
-                    style={[styles.heroCard, { borderRadius: 16 }]}
-                  >
-                    {item.bannerImageUrl ? (
-                      <Image
-                        source={{ uri: item.bannerImageUrl }}
-                        style={[StyleSheet.absoluteFill, { opacity: 0.24 }]}
-                        contentFit="cover"
-                      />
-                    ) : null}
-                    {item.yellowLeft ? (
-                      <View style={[styles.yellowLeftPeek, { backgroundColor: item.accentColor }]} />
-                    ) : null}
-                    <View style={[styles.accentStripeLarge, { backgroundColor: item.accentColor }]} />
-                    <View style={[styles.accentStripeThin, { backgroundColor: item.accentColor }]} />
-
-                    <View style={styles.heroLeft}>
-                      <View style={styles.eyebrowRow}>
-                        <Zap size={12} color={item.accentColor} fill={item.accentColor} />
-                        <Text style={styles.heroEyebrow} numberOfLines={1}>
-                          {item.eyebrow}
-                        </Text>
-                      </View>
-
-                      <View style={styles.countdownRow}>
-                        <Text style={styles.endsInLabel}>Ends in</Text>
-                        <View style={[styles.timeBox, { backgroundColor: item.accentColor }]}>
-                          <Text style={styles.timeBoxText}>{countdown.hrs}h</Text>
-                        </View>
-                        <Text style={styles.timeColon}>:</Text>
-                        <View style={[styles.timeBox, { backgroundColor: item.accentColor }]}>
-                          <Text style={styles.timeBoxText}>{countdown.mins}m</Text>
-                        </View>
-                        <Text style={styles.timeColon}>:</Text>
-                        <View style={[styles.timeBox, { backgroundColor: item.accentColor }]}>
-                          <Text style={styles.timeBoxText}>{countdown.secs}s</Text>
-                        </View>
-                      </View>
-
-                      <Text style={styles.heroHeadline} numberOfLines={1} adjustsFontSizeToFit>
-                        {item.headline}
-                      </Text>
-
-                      <View style={[styles.heroCta, { backgroundColor: item.accentColor }]}>
-                        <Text style={styles.heroCtaText}>{item.ctaLabel}</Text>
-                        <ArrowRight size={13} color="#0F172A" />
-                      </View>
-                    </View>
-
-                    <View style={styles.heroRightCol} pointerEvents="none">
-                      {item.imgUri ? (
-                        <View style={styles.heroThumbCard}>
-                          <Image
-                            source={{ uri: item.imgUri }}
-                            style={styles.heroThumbImg}
-                            contentFit="contain"
-                          />
-                        </View>
-                      ) : null}
-
-                      <View style={styles.sellingFastBox}>
-                        <View style={styles.sellingRow}>
-                          <Flame size={11} color="#FFD400" fill="#FFD400" />
-                          <Text style={styles.sellingText} numberOfLines={1}>
-                            Selling Fast {item.soldCount > 0 ? `· ${item.soldCount} sold` : ''}
-                          </Text>
-                        </View>
-                        <View style={styles.heroBarTrack}>
-                          <View
-                            style={[
-                              styles.heroBarFill,
-                              {
-                                width: `${Math.min(
-                                  92,
-                                  Math.max(35, Math.round((item.soldCount / (item.soldCount + 30)) * 100)),
-                                )}%`,
-                              },
-                            ]}
-                          />
-                        </View>
-                      </View>
-                    </View>
-                  </LinearGradient>
-                </Pressable>
-              )}
+              renderItem={renderDealBannerItem}
             />
 
             <View style={styles.sectionHeaderRow}>
@@ -646,11 +700,6 @@ export default function DealsTabScreen() {
             itemLabel="deals"
           />
         }
-        renderItem={({ item }) => (
-          <View style={styles.gridCol}>
-            <ProductCard product={item} mode="deal-grid" />
-          </View>
-        )}
       />
 
       <LocationSelectorSheet

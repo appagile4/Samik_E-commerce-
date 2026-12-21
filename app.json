@@ -1,16 +1,11 @@
 {
   "expo": {
-    "name": "Samik_App",
+    "name": "Samik",
     "slug": "Samik_App",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/shopixo-icon.png",
-    "scheme": [
-      "samik",
-      "com.samik.app",
-      "com.googleusercontent.apps.925985558060-793sm3iqsuqhi7j8od9j0dk2garalq1v",
-      "com.googleusercontent.apps.925985558060-6d9d85773ph2bm5b79ac1vaqj00i93d0"
-    ],
+    "scheme": "samik",
     "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": true,
@@ -22,14 +17,13 @@
         "UIBackgroundModes": [
           "remote-notification"
         ],
-        "NSLocationWhenInUseUsageDescription": "Samik_App uses your location to prefill your delivery address and check shipping distance.",
-        "NSPhotoLibraryUsageDescription": "Samik_App needs access to your photos to upload return evidence, support images, or your profile photo.",
-        "NSCameraUsageDescription": "Samik_App needs camera access to photograph items for returns or customer support."
+        "NSLocationWhenInUseUsageDescription": "Samik uses your location to prefill your delivery address and check shipping distance.",
+        "NSPhotoLibraryUsageDescription": "Samik needs access to your photos to upload return evidence, support images, or your profile photo.",
+        "NSCameraUsageDescription": "Samik needs camera access to photograph items for returns or customer support."
       }
     },
     "android": {
       "package": "com.samik.app",
-      "googleServicesFile": "./google-services.json",
       "adaptiveIcon": {
         "backgroundColor": "#0049C9",
         "foregroundImage": "./assets/images/shopixo-icon.png",
@@ -63,21 +57,34 @@
       [
         "expo-location",
         {
-          "locationWhenInUsePermission": "Samik_App uses your location to fill your delivery address and estimate shipping fees."
+          "locationWhenInUsePermission": "Samik uses your location to fill your delivery address and estimate shipping fees."
         }
       ],
       [
         "expo-image-picker",
         {
-          "photosPermission": "Samik_App needs photo access to upload return evidence and support attachments.",
-          "cameraPermission": "Samik_App needs camera access to capture product return photos."
+          "photosPermission": "Samik needs photo access to upload return evidence and support attachments.",
+          "cameraPermission": "Samik needs camera access to capture product return photos."
+        }
+      ],
+      "expo-dev-client",
+      [
+        "./plugins/withGoogleOAuthSchemes",
+        {
+          "schemes": [
+            "com.samik.app",
+            "com.googleusercontent.apps.925985558060-793sm3iqsuqhi7j8od9j0dk2garalq1v",
+            "com.googleusercontent.apps.925985558060-6d9d85773ph2bm5b79ac1vaqj00i93d0"
+          ]
         }
       ],
       [
         "expo-notifications",
         {
           "icon": "./assets/images/shopixo-icon.png",
-          "color": "#0049C9"
+          "color": "#0049C9",
+          "defaultChannel": "samik_orders",
+          "enableBackgroundRemoteNotifications": true
         }
       ]
     ],

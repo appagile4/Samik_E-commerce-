@@ -86,7 +86,7 @@ export default function CustomerRegisterScreen() {
         email: email.trim().toLowerCase(),
         otp: otp.trim(),
         purpose: 'EMAIL_AUTH',
-        deviceInfo: `Samik_App Mobile (${Platform.OS})`,
+        deviceInfo: `Samik Mobile (${Platform.OS})`,
       }).unwrap();
 
       if ('status' in res && res.status === 'AUTHENTICATED') {
@@ -133,7 +133,7 @@ export default function CustomerRegisterScreen() {
         password,
         confirmPassword,
       }).unwrap();
-      showToast('Account created! Welcome to Samik_App.', 'success');
+      showToast('Account created! Welcome to Samik.', 'success');
       router.replace('/(tabs)');
     } catch (err) {
       setErrorMsg(extractApiErrorMessage(err, 'Registration failed.'));
@@ -149,7 +149,7 @@ export default function CustomerRegisterScreen() {
   return (
     <View style={[styles.root, { backgroundColor: colors.background }]}>
       <ScreenHeader
-        title="Create Samik_App Account"
+        title="Create Samik Account"
         subtitle={
           step === 'EMAIL'
             ? 'Step 1 of 3 · Email verification'
@@ -193,7 +193,7 @@ export default function CustomerRegisterScreen() {
                   Verify your email first
                 </Text>
                 <Text style={[styles.stepSub, { color: colors.textSecondary }]}>
-                  We will send a 6-digit verification code before completing your Samik_App customer
+                  We will send a 6-digit verification code before completing your Samik customer
                   profile.
                 </Text>
                 <ShopixoInput

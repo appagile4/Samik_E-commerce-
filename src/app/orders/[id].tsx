@@ -1,5 +1,6 @@
 import { router, useLocalSearchParams } from 'expo-router';
 import {
+  AlertTriangle,
   CheckCircle2,
   CreditCard,
   Headphones,
@@ -7,6 +8,7 @@ import {
   MapPin,
   Package,
   RotateCcw,
+  ShieldCheck,
   Store,
   Truck,
   XCircle,
@@ -22,7 +24,14 @@ import { useToast } from '@/components/common/ToastHost';
 import { AnimatedBottomSheet } from '@/components/modals/AnimatedBottomSheet';
 import { OrderCardSkeleton } from '@/components/skeletons/ShimmerBox';
 import { CANCELLATION_REASONS } from '@/constants/nepal';
-import { useCancelOrderMutation, useGetOrderByIdQuery } from '@/features/orders/orderApi';
+import {
+  useCancelOrderMutation,
+  useConfirmDeliveryHandoverMutation,
+  useGetCustomerOrderTrackingQuery,
+  useGetOrderByIdQuery,
+  useReportDeliveryHandoverIssueMutation,
+  type CustomerTrackingData,
+} from '@/features/orders/orderApi';
 import { useThemeTokens } from '@/theme/ThemeProvider';
 import {
   extractApiErrorMessage,
@@ -52,6 +61,14 @@ const NON_CANCELLABLE = new Set([
   'REFUNDED',
 ]);
 
+const HANDOVER_ISSUE_REASONS = [
+  'DAMAGED_ITEM',
+  'WRONG_ITEM',
+  'MISSING_ITEMS',
+  'NOT_RECEIVED',
+  'RIDER_BEHAVIOUR',
+] as const;
+
 export default function OrderDetailAndTrackingScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const orderId = String(id || '');
@@ -62,14 +79,33 @@ export default function OrderDetailAndTrackingScreen() {
   const [selectedReason, setSelectedReason] = useState<string>(CANCELLATION_REASONS[0]);
   const [customReason, setCustomReason] = useState('');
 
-  // Controlled polling every 20s only while order is open
+  const [issueSheetOpen, setIssueSheetOpen] = useState(false);
+  const [issueSuborderId, setIssueSuborderId] = useState<string>('');
+  const [issueReason, setIssueReason] = useState<string>(HANDOVER_ISSUE_REASONS[0]);
+  const [issueDescription, setIssueDescription] = useState('');
+
+  // Controlled polling while order screen is open
   const orderQuery = useGetOrderByIdQuery(orderId, {
     skip: !orderId,
     pollingInterval: 20000,
   });
+  const trackingQuery = useGetCustomerOrderTrackingQuery(orderId, {
+    skip: !orderId,
+    pollingInterval: 12000,
+  });
   const [cancelOrder, { isLoading: cancelling }] = useCancelOrderMutation();
+  const [confirmHandover, { isLoading: confirmingHandover }] = useConfirmDeliveryHandoverMutation();
+  const [reportIssue, { isLoading: reportingIssue }] = useReportDeliveryHandoverIssueMutation();
 
   const order = orderQuery.data;
+  const trackingBySuborder = useMemo(() => {
+    const map = new Map<string, CustomerTrackingData>();
+    const list = trackingQuery.data?.shipments || trackingQuery.data?.suborders || [];
+    for (const item of list) {
+      if (item.suborderId) map.set(String(item.suborderId), item);
+    }
+    return map;
+  }, [trackingQuery.data?.shipments, trackingQuery.data?.suborders]);
 
   const cancellableSuborder = useMemo(
     () =>
@@ -105,6 +141,55 @@ export default function OrderDetailAndTrackingScreen() {
     }
   };
 
+  const handleConfirmHandover = async (suborderId: string) => {
+    try {
+      await confirmHandover({
+        suborderId,
+        orderId,
+        confirmationMethod: 'IN_APP_BUTTON',
+      }).unwrap();
+      void trackingQuery.refetch();
+      void orderQuery.refetch();
+      showToast('Delivery receipt confirmed! Thank you for shopping with Samik.', 'success');
+    } catch (err) {
+      showToast(extractApiErrorMessage(err, 'Unable to confirm delivery right now.'), 'error');
+    }
+  };
+
+  const handleOpenIssueSheet = (suborderId: string) => {
+    setIssueSuborderId(suborderId);
+    setIssueReason(HANDOVER_ISSUE_REASONS[0]);
+    setIssueDescription('');
+    setIssueSheetOpen(true);
+  };
+
+  const handleSubmitHandoverIssue = async () => {
+    if (!issueSuborderId) return;
+    const desc = issueDescription.trim();
+    if (desc.length < 5) {
+      showToast('Please briefly describe the issue (min 5 characters).', 'error');
+      return;
+    }
+    try {
+      const res = await reportIssue({
+        suborderId: issueSuborderId,
+        orderId,
+        reason: issueReason,
+        description: desc,
+      }).unwrap();
+      setIssueSheetOpen(false);
+      void trackingQuery.refetch();
+      showToast(
+        res.ticketNumber
+          ? `Issue reported to Customer Support (Ticket #${res.ticketNumber}).`
+          : 'Issue reported to Customer Support.',
+        'info',
+      );
+    } catch (err) {
+      showToast(extractApiErrorMessage(err, 'Failed to report delivery problem.'), 'error');
+    }
+  };
+
   return (
     <View style={[styles.root, { backgroundColor: colors.background }]}>
       <ScreenHeader
@@ -129,8 +214,11 @@ export default function OrderDetailAndTrackingScreen() {
           contentContainerStyle={styles.scroll}
           refreshControl={
             <RefreshControl
-              refreshing={orderQuery.isFetching}
-              onRefresh={() => void orderQuery.refetch()}
+              refreshing={orderQuery.isFetching || trackingQuery.isFetching}
+              onRefresh={() => {
+                void orderQuery.refetch();
+                void trackingQuery.refetch();
+              }}
               tintColor={colors.primary}
             />
           }
@@ -176,13 +264,12 @@ export default function OrderDetailAndTrackingScreen() {
               />
             ) : null}
 
-            {/* Real-time Tracking Transparency */}
+            {/* Live Predictive Dispatch & Packing Transparency */}
             <View style={[styles.noticeBox, { backgroundColor: colors.primarySoft, borderRadius: radii.sm }]}>
               <Info size={15} color={colors.primary} />
               <Text style={{ color: colors.primaryDark, fontSize: 11.5, flex: 1, lineHeight: 17 }}>
-                Shipment stages below reflect live `order-service` status updates (polled every
-                20s). Live rider GPS map coordinates and handover OTP endpoints are awaiting
-                customer-facing exposure on `logistics-service`.
+                Live preparation, smart rider assignment, GPS location updates, and secure handover
+                status sync automatically every 12 seconds.
               </Text>
             </View>
           </Animated.View>
@@ -193,6 +280,14 @@ export default function OrderDetailAndTrackingScreen() {
               sub.status?.toUpperCase() as (typeof TRACKING_STAGES)[number],
             );
             const history = sub.statusHistory || [];
+            const liveTrack = trackingBySuborder.get(String(sub.id));
+            const trackStatus = (liveTrack?.status || sub.status || '').toUpperCase();
+            const canConfirmHandover =
+              (trackStatus === 'DELIVERED' ||
+                trackStatus === 'REACHED_CUSTOMER' ||
+                sub.status?.toUpperCase() === 'DELIVERED') &&
+              liveTrack?.handoverStatus !== 'CUSTOMER_CONFIRMED_RECEIVED' &&
+              liveTrack?.handoverStatus !== 'ISSUE_REPORTED';
 
             return (
               <View
@@ -297,6 +392,104 @@ export default function OrderDetailAndTrackingScreen() {
                     </View>
                   ))}
                 </View>
+
+                {liveTrack ? (
+                  <View
+                    style={[
+                      styles.noticeBox,
+                      {
+                        backgroundColor: colors.surfaceMuted,
+                        borderRadius: radii.md,
+                        flexDirection: 'column',
+                        gap: 4,
+                      },
+                    ]}
+                  >
+                    <View style={[styles.rowBetween, { width: '100%' }]}>
+                      <Text style={{ color: colors.text, fontSize: 12, fontWeight: '800' }}>
+                        Live Dispatch: {formatStatusLabel(liveTrack.status)}
+                      </Text>
+                      {liveTrack.preparationStatus ? (
+                        <Text style={{ color: colors.primary, fontSize: 11, fontWeight: '700' }}>
+                          Prep: {formatStatusLabel(liveTrack.preparationStatus)}
+                        </Text>
+                      ) : null}
+                    </View>
+                    {liveTrack.packingReadyAt ? (
+                      <Text style={{ color: colors.textSecondary, fontSize: 11.5 }}>
+                        Estimated Ready: {formatDateTime(liveTrack.packingReadyAt)}
+                        {liveTrack.packingDelayReason ? ` (${liveTrack.packingDelayReason})` : ''}
+                      </Text>
+                    ) : null}
+                    {liveTrack.partnerDisplayName ? (
+                      <Text style={{ color: colors.textSecondary, fontSize: 11.5 }}>
+                        Rider: {liveTrack.partnerDisplayName}
+                        {liveTrack.partnerVehicleType
+                          ? ` (${formatStatusLabel(liveTrack.partnerVehicleType)})`
+                          : ''}
+                        {liveTrack.partnerEstimatedArrivalAt
+                          ? ` · ETA ${formatDateTime(liveTrack.partnerEstimatedArrivalAt)}`
+                          : ''}
+                      </Text>
+                    ) : null}
+                    {(() => {
+                      const gpsLat = liveTrack.liveLocation?.lat ?? liveTrack.liveLocation?.latitude;
+                      const gpsLng = liveTrack.liveLocation?.lng ?? liveTrack.liveLocation?.longitude;
+                      return gpsLat != null && gpsLng != null ? (
+                        <Text style={{ color: colors.primary, fontSize: 11 }}>
+                          Live GPS: {gpsLat.toFixed(4)}, {gpsLng.toFixed(4)}
+                        </Text>
+                      ) : null;
+                    })()}
+                  </View>
+                ) : null}
+
+                {liveTrack?.handoverStatus === 'CUSTOMER_CONFIRMED_RECEIVED' ? (
+                  <View
+                    style={[
+                      styles.noticeBox,
+                      { backgroundColor: '#ECFDF5', borderRadius: radii.md, alignItems: 'center' },
+                    ]}
+                  >
+                    <ShieldCheck size={16} color="#059669" />
+                    <Text style={{ color: '#047857', fontSize: 12, fontWeight: '800', flex: 1 }}>
+                      Confirmed: Package safely received
+                      {liveTrack.customerConfirmedAt || liveTrack.handoverConfirmedAt
+                        ? ` · ${formatDateTime((liveTrack.customerConfirmedAt || liveTrack.handoverConfirmedAt)!)}`
+                        : ''}
+                    </Text>
+                  </View>
+                ) : liveTrack?.handoverStatus === 'ISSUE_REPORTED' ? (
+                  <View
+                    style={[
+                      styles.noticeBox,
+                      { backgroundColor: '#FEF2F2', borderRadius: radii.md, alignItems: 'center' },
+                    ]}
+                  >
+                    <AlertTriangle size={16} color="#DC2626" />
+                    <Text style={{ color: '#B91C1C', fontSize: 12, fontWeight: '700', flex: 1 }}>
+                      Problem Reported ({formatStatusLabel(liveTrack.handoverIssueReason || 'ISSUE')}) — Support notified
+                    </Text>
+                  </View>
+                ) : canConfirmHandover ? (
+                  <View style={{ gap: 8 }}>
+                    <ShopixoButton
+                      title="Confirm Product Received"
+                      variant="primary"
+                      size="sm"
+                      loading={confirmingHandover}
+                      icon={<ShieldCheck size={15} color="#FFFFFF" />}
+                      onPress={() => void handleConfirmHandover(sub.id)}
+                    />
+                    <ShopixoButton
+                      title="Report a Problem"
+                      variant="outline"
+                      size="sm"
+                      icon={<AlertTriangle size={14} color={colors.danger || '#DC2626'} />}
+                      onPress={() => handleOpenIssueSheet(sub.id)}
+                    />
+                  </View>
+                ) : null}
 
                 {sub.status === 'DELIVERED' ? (
                   <ShopixoButton
@@ -473,6 +666,58 @@ export default function OrderDetailAndTrackingScreen() {
           fullWidth
           loading={cancelling}
           onPress={() => void handleConfirmCancel()}
+        />
+      </AnimatedBottomSheet>
+
+      {/* Report Handover Problem Bottom Sheet */}
+      <AnimatedBottomSheet
+        visible={issueSheetOpen}
+        onClose={() => setIssueSheetOpen(false)}
+        title="Report Delivery Problem"
+        subtitle="Creates a Customer Support ticket and notifies dispatch"
+      >
+        {HANDOVER_ISSUE_REASONS.map((reason) => {
+          const active = issueReason === reason;
+          return (
+            <Pressable
+              key={reason}
+              onPress={() => setIssueReason(reason)}
+              style={[
+                styles.reasonRow,
+                {
+                  backgroundColor: active ? colors.primarySoft : colors.surfaceMuted,
+                  borderColor: active ? colors.primary : colors.border,
+                  borderRadius: radii.md,
+                },
+              ]}
+            >
+              <Text
+                style={{
+                  color: active ? colors.primary : colors.text,
+                  fontSize: 13,
+                  fontWeight: active ? '800' : '600',
+                }}
+              >
+                {formatStatusLabel(reason)}
+              </Text>
+            </Pressable>
+          );
+        })}
+
+        <ShopixoInput
+          label="Describe What Happened"
+          value={issueDescription}
+          onChangeText={setIssueDescription}
+          placeholder="e.g. Package was damaged or missing an item..."
+        />
+
+        <ShopixoButton
+          title="Submit Issue Report"
+          variant="danger"
+          size="lg"
+          fullWidth
+          loading={reportingIssue}
+          onPress={() => void handleSubmitHandoverIssue()}
         />
       </AnimatedBottomSheet>
     </View>

@@ -39,6 +39,14 @@ function normalizeDevHost(rawUrl: string): string {
   return rawUrl;
 }
 
+function sanitizeGoogleClientId(rawValue: string | undefined): string {
+  const cleaned = (rawValue || '').trim();
+  if (!cleaned || /^your-google/i.test(cleaned) || !cleaned.endsWith('.apps.googleusercontent.com')) {
+    return '';
+  }
+  return cleaned;
+}
+
 const rawApiUrl = process.env.EXPO_PUBLIC_API_URL || 'http://localhost:3000/api/v1';
 const rawSocketUrl = process.env.EXPO_PUBLIC_SOCKET_URL || 'http://localhost:3010';
 
@@ -46,9 +54,9 @@ export const APP_CONFIG = {
   apiUrl: normalizeDevHost(rawApiUrl).replace(/\/+$/, ''),
   socketUrl: normalizeDevHost(rawSocketUrl).replace(/\/+$/, ''),
   socketNamespace: '/realtime',
-  googleWebClientId: process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID || '',
-  googleAndroidClientId: process.env.EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID || '',
-  googleIosClientId: process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID || '',
+  googleWebClientId: sanitizeGoogleClientId(process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID),
+  googleAndroidClientId: sanitizeGoogleClientId(process.env.EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID),
+  googleIosClientId: sanitizeGoogleClientId(process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID),
   appScheme: 'samik',
   requestTimeoutMs: 15000,
 } as const;

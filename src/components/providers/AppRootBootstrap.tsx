@@ -119,7 +119,7 @@ export function AppRootBootstrap({ children }: { children: React.ReactNode }) {
             dispatch(clearAuthSession());
             dispatch(setSessionRestored(true));
             showToast(
-              'Samik_App Mobile is for Customer accounts only. Signed out non-customer session.',
+              'Samik Mobile is for Customer accounts only. Signed out non-customer session.',
               'error',
             );
             return;
@@ -251,7 +251,7 @@ export function AppRootBootstrap({ children }: { children: React.ReactNode }) {
           >
             <Text style={[styles.modalTitle, { color: colors.text }]}>Session Expired</Text>
             <Text style={[styles.modalMsg, { color: colors.textSecondary }]}>
-              Your Samik_App login session expired for security. Sign in again to access orders,
+              Your Samik login session expired for security. Sign in again to access orders,
               saved addresses, and checkout.
             </Text>
             <View style={styles.modalActions}>

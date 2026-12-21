@@ -10,7 +10,10 @@ import { BadgePill, EmptyStateView, ToneKind } from '@/components/common/StateVi
 import { selectIsAuthenticated } from '@/features/auth/authSelectors';
 import { useGetPublishedPoliciesQuery } from '@/features/policies/policyApi';
 import { useGetReturnPoliciesQuery } from '@/features/returns/returnApi';
-import { useGetMySupportTicketsQuery } from '@/features/support/supportApi';
+import {
+  useGetCustomerKnowledgeBaseQuery,
+  useGetMySupportTicketsQuery,
+} from '@/features/support/supportApi';
 import { useThemeTokens } from '@/theme/ThemeProvider';
 import { formatShortDate, formatStatusLabel } from '@/utils/formatters';
 
@@ -28,12 +31,21 @@ export default function HelpAndSupportCenterScreen() {
   const [expandedId, setExpandedId] = useState<string | null>(null);
 
   const ticketsQuery = useGetMySupportTicketsQuery(undefined, { skip: !isAuthenticated });
+  const kbQuery = useGetCustomerKnowledgeBaseQuery(faqQuery || undefined);
   const policiesQuery = useGetPublishedPoliciesQuery();
   const returnPoliciesQuery = useGetReturnPoliciesQuery();
 
-  // Build policy-grounded Help Center FAQs cleanly without fake hardcoded answers or fake live bots
+  // Build policy + backend Knowledge Base FAQs cleanly without hardcoded answers or fake live bots
   const faqItems = useMemo(() => {
     const items: { id: string; category: string; q: string; a: string }[] = [];
+    for (const kb of kbQuery.data || []) {
+      items.push({
+        id: `kb-${kb._id}`,
+        category: formatStatusLabel(kb.category),
+        q: kb.title,
+        a: `${kb.summary}\n${kb.content}`,
+      });
+    }
     const activeReturnPolicy = (returnPoliciesQuery.data || []).find((p) => p.isActive);
     if (activeReturnPolicy) {
       items.push({
@@ -63,7 +75,7 @@ export default function HelpAndSupportCenterScreen() {
         i.a.toLowerCase().includes(q) ||
         i.category.toLowerCase().includes(q),
     );
-  }, [policiesQuery.data, returnPoliciesQuery.data, faqQuery]);
+  }, [kbQuery.data, policiesQuery.data, returnPoliciesQuery.data, faqQuery]);
 
   const quickTopics = [
     { key: 'ORDER', title: 'Order Help', desc: 'Cancellations & items' },

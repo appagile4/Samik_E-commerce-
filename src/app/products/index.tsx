@@ -9,10 +9,11 @@ import {
   ShoppingBag,
   X,
 } from 'lucide-react-native';
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
+  Platform,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -174,6 +175,19 @@ export default function ProductListingScreen() {
     );
     setFilterSheetOpen(false);
   };
+
+  const productKeyExtractor = useCallback(
+    (item: (typeof displayedProducts)[number]) => item._id,
+    [],
+  );
+  const renderProductItem = useCallback(
+    ({ item }: { item: (typeof displayedProducts)[number] }) => (
+      <View style={filters.viewMode === 'grid' ? { width: '48.5%' } : undefined}>
+        <ProductCard product={item} mode={filters.viewMode} />
+      </View>
+    ),
+    [filters.viewMode],
+  );
 
   return (
     <View style={[styles.root, { backgroundColor: colors.background }]}>
@@ -391,8 +405,14 @@ export default function ProductListingScreen() {
         <FlatList
           key={filters.viewMode}
           data={displayedProducts}
-          keyExtractor={(item) => item._id}
+          keyExtractor={productKeyExtractor}
+          renderItem={renderProductItem}
           numColumns={filters.viewMode === 'grid' ? 2 : 1}
+          initialNumToRender={8}
+          maxToRenderPerBatch={6}
+          windowSize={7}
+          updateCellsBatchingPeriod={40}
+          removeClippedSubviews={Platform.OS === 'android'}
           columnWrapperStyle={
             filters.viewMode === 'grid' ? styles.gridRow : undefined
           }
@@ -421,11 +441,6 @@ export default function ProductListingScreen() {
               itemLabel="products"
             />
           }
-          renderItem={({ item }) => (
-            <View style={filters.viewMode === 'grid' ? { width: '48.5%' } : undefined}>
-              <ProductCard product={item} mode={filters.viewMode} />
-            </View>
-          )}
         />
       )}
 

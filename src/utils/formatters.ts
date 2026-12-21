@@ -88,10 +88,17 @@ export function formatUserFriendlyErrorMessage(
     return 'The reference ID entered is not valid. Please check it and try again.';
   }
   if (
+    /SMTP|BadCredentials|Invalid login|535-5\.7\.8|Email verification service|Email SMTP service|OTP email/i.test(
+      msg,
+    )
+  ) {
+    return 'Email verification delivery is temporarily unavailable due to mail server configuration. Please try Password or Google Sign-In.';
+  }
+  if (
     /ECONNREFUSED|ENOTFOUND|ETIMEDOUT|ECONNRESET|Failed to fetch|Network request failed|NetworkError|API server/i.test(
       msg,
     ) ||
-    (statusCode !== undefined && statusCode >= 502)
+    (statusCode !== undefined && statusCode >= 502 && (!msg || /^Request failed \(\d+\)$/i.test(msg)))
   ) {
     return 'Network error or server timeout. Please check your internet connection and try again.';
   }

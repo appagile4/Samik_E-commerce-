@@ -10,8 +10,21 @@ export interface CreateSupportTicketPayload {
   attachments?: string[];
 }
 
+export interface KnowledgeBaseFaqItem {
+  _id: string;
+  slug: string;
+  title: string;
+  summary: string;
+  content: string;
+  category: string;
+}
+
 export const supportApi = baseApi.injectEndpoints({
   endpoints: (builder) => ({
+    getCustomerKnowledgeBase: builder.query<KnowledgeBaseFaqItem[], string | void>({
+      query: (search) =>
+        `/support-ops/kb/public?audience=CUSTOMER&search=${encodeURIComponent(search || '')}`,
+    }),
     getMySupportTickets: builder.query<SupportTicket[], void>({
       query: () => '/support/tickets/my',
       providesTags: ['Support'],
@@ -36,13 +49,35 @@ export const supportApi = baseApi.injectEndpoints({
       }),
       invalidatesTags: (_res, _err, arg) => ['Support', { type: 'Support', id: arg.ticketId }],
     }),
+    reopenCustomerTicket: builder.mutation<unknown, { ticketId: string; reason?: string }>({
+      query: ({ ticketId, reason }) => ({
+        url: `/support-ops/tickets/my/${ticketId}/reopen`,
+        method: 'POST',
+        body: { reason },
+      }),
+      invalidatesTags: (_res, _err, arg) => ['Support', { type: 'Support', id: arg.ticketId }],
+    }),
+    rateCustomerTicket: builder.mutation<
+      unknown,
+      { ticketId: string; rating: number; comment?: string }
+    >({
+      query: ({ ticketId, rating, comment }) => ({
+        url: `/support-ops/tickets/my/${ticketId}/csat`,
+        method: 'POST',
+        body: { rating, comment },
+      }),
+      invalidatesTags: (_res, _err, arg) => ['Support', { type: 'Support', id: arg.ticketId }],
+    }),
   }),
   overrideExisting: false,
 });
 
 export const {
+  useGetCustomerKnowledgeBaseQuery,
   useGetMySupportTicketsQuery,
   useGetSupportTicketByIdQuery,
   useCreateSupportTicketMutation,
   useReplySupportTicketMutation,
+  useReopenCustomerTicketMutation,
+  useRateCustomerTicketMutation,
 } = supportApi;

@@ -189,7 +189,7 @@ export default function CheckoutScreen() {
           <EmptyStateView
             icon={<ShieldCheck size={26} color={colors.primary} />}
             title="Sign in to checkout"
-            message="Customer orders and payment verification require an authenticated Samik_App account."
+            message="Customer orders and payment verification require an authenticated Samik account."
             actionLabel="Sign In"
             onAction={() => router.push({ pathname: '/auth/login', params: { redirect: '/checkout' } })}
           />

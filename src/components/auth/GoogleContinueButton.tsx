@@ -73,7 +73,7 @@ export function GoogleContinueButton({
         const idToken = response.authentication?.idToken || response.params?.id_token;
         const accessToken = response.authentication?.accessToken || response.params?.access_token;
         const code = response.params?.code;
-        const deviceInfo = `Samik_App Mobile (${Platform.OS})`;
+        const deviceInfo = `Samik Mobile (${Platform.OS})`;
 
         if (idToken || accessToken) {
           await googleTokenLogin({
@@ -130,7 +130,7 @@ export function GoogleContinueButton({
       const res = await promptAsync();
       if (res.type === 'dismiss' && isExpoGoAndroid) {
         showToast(
-          'Native Google redirect requires a Samik_App development or release build.',
+          'Native Google redirect requires a Samik development or release build.',
           'info',
         );
       }

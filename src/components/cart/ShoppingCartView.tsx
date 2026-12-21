@@ -17,7 +17,7 @@ import {
   Truck,
   X,
 } from 'lucide-react-native';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -80,24 +80,30 @@ export function ShoppingCartView({ showBack = true }: ShoppingCartViewProps) {
   const { deselectedItemKeys, savedForLater, appliedCouponCode } = useAppSelector((s) => s.cartUi);
   const [couponInput, setCouponInput] = useState(appliedCouponCode || '');
   const [locationSheetVisible, setLocationSheetVisible] = useState(false);
+  const [manualRefreshing, setManualRefreshing] = useState(false);
   const [rawQuote, setQuoteData] = useState<CheckoutQuoteResponse | null>(null);
+  const [quotedSignature, setQuotedSignature] = useState('');
   const [rawQuoteError, setQuoteError] = useState<string | null>(null);
+  const hasQuotedRef = useRef(false);
 
   const cartQuery = useGetCartQuery(undefined, { skip: !isAuthenticated });
   const storesQuery = useGetPublicStoresQuery({ page: 1, limit: 50 });
   const brandsQuery = useGetPublicBrandsQuery();
   const promotionsQuery = useGetPublicPromotionsQuery();
-  const [updateCartQty, { isLoading: updatingQty }] = useUpdateCartItemQtyMutation();
-  const [removeCartItem, { isLoading: removingItem }] = useRemoveCartItemMutation();
+  const [updateCartQty] = useUpdateCartItemQtyMutation();
+  const [removeCartItem] = useRemoveCartItemMutation();
   const [addToCart] = useAddCartItemMutation();
   const [clearCart, { isLoading: clearing }] = useClearCartMutation();
   const [toggleWishlist] = useToggleServerWishlistMutation();
   const [getQuote, { isLoading: quoting }] = useGetCheckoutQuoteMutation();
-  const updatingCart = updatingQty || removingItem;
 
   const allItems = useMemo(() => flattenCartItems(cartQuery.data), [cartQuery.data]);
   const totalUnitsCount = useMemo(
     () => allItems.reduce((sum, item) => sum + item.quantity, 0),
+    [allItems],
+  );
+  const cartSignature = useMemo(
+    () => allItems.map((item) => `${getCartItemKey(item)}:${item.quantity}`).join('|'),
     [allItems],
   );
 
@@ -119,31 +125,39 @@ export function ShoppingCartView({ showBack = true }: ShoppingCartViewProps) {
   }, [brandsQuery.data]);
 
   useEffect(() => {
-    if (!isAuthenticated || allItems.length === 0) {
+    if (!isAuthenticated || !cartSignature) {
+      hasQuotedRef.current = false;
       return;
     }
     let active = true;
-    void getQuote({
-      customerLat: location.lat,
-      customerLng: location.lng,
-      deliveryZone: location.city,
-      couponCode: appliedCouponCode || undefined,
-      paymentMethod: 'ESEWA',
-    })
-      .unwrap()
-      .then((res) => {
-        if (active) {
-          setQuoteError(null);
-          setQuoteData(res);
-        }
+    const delayMs = hasQuotedRef.current ? 260 : 0;
+    const timer = setTimeout(() => {
+      void getQuote({
+        customerLat: location.lat,
+        customerLng: location.lng,
+        deliveryZone: location.city,
+        couponCode: appliedCouponCode || undefined,
+        paymentMethod: 'ESEWA',
       })
-      .catch((err) => {
-        if (active) setQuoteError(extractApiErrorMessage(err, 'Could not calculate live quote.'));
-      });
+        .unwrap()
+        .then((res) => {
+          if (active) {
+            hasQuotedRef.current = true;
+            setQuoteError(null);
+            setQuoteData(res);
+            setQuotedSignature(cartSignature);
+          }
+        })
+        .catch((err) => {
+          if (active) setQuoteError(extractApiErrorMessage(err, 'Could not calculate live quote.'));
+        });
+    }, delayMs);
+
     return () => {
       active = false;
+      clearTimeout(timer);
     };
-  }, [isAuthenticated, allItems, location.lat, location.lng, location.city, appliedCouponCode, getQuote]);
+  }, [isAuthenticated, cartSignature, location.lat, location.lng, location.city, appliedCouponCode, getQuote]);
 
   const quoteData = isAuthenticated && allItems.length > 0 ? rawQuote : null;
   const quoteError = isAuthenticated && allItems.length > 0 ? rawQuoteError : null;
@@ -171,59 +185,90 @@ export function ShoppingCartView({ showBack = true }: ShoppingCartViewProps) {
         onPress: () => {
           void clearCart()
             .unwrap()
-            .then(() => showToast('Cart cleared', 'info'))
             .catch((err) => showToast(extractApiErrorMessage(err, 'Could not clear cart.'), 'error'));
         },
       },
     ]);
   };
 
-  const adjustQuantity = async (item: CartItem, nextQty: number) => {
-    try {
-      if (nextQty <= 0) {
-        await removeCartItem({ variantId: item.variantId, storeId: item.storeId }).unwrap();
-      } else {
-        await updateCartQty({
-          variantId: item.variantId,
-          storeId: item.storeId,
-          quantity: nextQty,
-        }).unwrap();
+  const adjustQuantity = useCallback(
+    async (item: CartItem, nextQty: number) => {
+      try {
+        if (nextQty <= 0) {
+          await removeCartItem({ variantId: item.variantId, storeId: item.storeId }).unwrap();
+        } else {
+          await updateCartQty({
+            variantId: item.variantId,
+            storeId: item.storeId,
+            quantity: nextQty,
+          }).unwrap();
+        }
+      } catch (err) {
+        showToast(extractApiErrorMessage(err, 'Could not update cart quantity.'), 'error');
       }
-    } catch (err) {
-      showToast(extractApiErrorMessage(err, 'Could not update cart quantity.'), 'error');
-    }
-  };
+    },
+    [removeCartItem, showToast, updateCartQty],
+  );
 
-  const handleSaveForLater = async (item: CartItem) => {
-    dispatch(saveItemForLater(item));
-    try {
-      await removeCartItem({ variantId: item.variantId, storeId: item.storeId }).unwrap();
-      showToast('Saved item for later', 'info');
-    } catch (err) {
-      showToast(extractApiErrorMessage(err, 'Failed to move item.'), 'error');
-    }
-  };
+  const handleRemoveItem = useCallback(
+    (item: CartItem) => {
+      void adjustQuantity(item, 0);
+    },
+    [adjustQuantity],
+  );
 
-  const handleMoveToWishlist = async (item: CartItem) => {
-    dispatch(toggleLocalWishlist({ productId: item.productId, variantId: item.variantId }));
-    try {
-      await toggleWishlist({ productId: item.productId, variantId: item.variantId }).unwrap();
-      await removeCartItem({ variantId: item.variantId, storeId: item.storeId }).unwrap();
-      showToast('Moved to Wishlist', 'success');
-    } catch (err) {
-      showToast(extractApiErrorMessage(err, 'Could not move item to wishlist.'), 'error');
-    }
-  };
+  const handleAdjustItemQty = useCallback(
+    (item: CartItem, nextQty: number) => {
+      void adjustQuantity(item, nextQty);
+    },
+    [adjustQuantity],
+  );
 
-  const handleRestoreSaved = async (item: CartItem) => {
+  const handleSaveForLater = useCallback(
+    async (item: CartItem) => {
+      dispatch(saveItemForLater(item));
+      try {
+        await removeCartItem({ variantId: item.variantId, storeId: item.storeId }).unwrap();
+      } catch (err) {
+        showToast(extractApiErrorMessage(err, 'Failed to move item.'), 'error');
+      }
+    },
+    [dispatch, removeCartItem, showToast],
+  );
+
+  const handleMoveToWishlist = useCallback(
+    async (item: CartItem) => {
+      dispatch(toggleLocalWishlist({ productId: item.productId, variantId: item.variantId }));
+      try {
+        await toggleWishlist({ productId: item.productId, variantId: item.variantId }).unwrap();
+        await removeCartItem({ variantId: item.variantId, storeId: item.storeId }).unwrap();
+      } catch (err) {
+        showToast(extractApiErrorMessage(err, 'Could not move item to wishlist.'), 'error');
+      }
+    },
+    [dispatch, removeCartItem, showToast, toggleWishlist],
+  );
+
+  const handleRestoreSaved = useCallback(
+    async (item: CartItem) => {
+      try {
+        await addToCart(item).unwrap();
+        dispatch(removeSavedForLater(getCartItemKey(item)));
+      } catch (err) {
+        showToast(extractApiErrorMessage(err, 'Could not add item back to cart.'), 'error');
+      }
+    },
+    [addToCart, dispatch, showToast],
+  );
+
+  const handleManualRefresh = useCallback(async () => {
+    setManualRefreshing(true);
     try {
-      await addToCart(item).unwrap();
-      dispatch(removeSavedForLater(getCartItemKey(item)));
-      showToast('Moved back to Cart', 'success');
-    } catch (err) {
-      showToast(extractApiErrorMessage(err, 'Could not add item back to cart.'), 'error');
+      await cartQuery.refetch();
+    } finally {
+      setManualRefreshing(false);
     }
-  };
+  }, [cartQuery]);
 
   const handleApplyCoupon = () => {
     const trimmed = couponInput.trim().toUpperCase();
@@ -330,7 +375,7 @@ export function ShoppingCartView({ showBack = true }: ShoppingCartViewProps) {
           <EmptyStateView
             icon={<ShoppingCart size={26} color={colors.primary} />}
             title="Sign in to view your cart"
-            message="Samik_App syncs your multi-seller cart and live checkout quote securely with your account."
+            message="Samik syncs your multi-seller cart and live checkout quote securely with your account."
             actionLabel="Sign In"
             onAction={() => router.push({ pathname: '/auth/login', params: { redirect: '/cart' } })}
           />
@@ -355,8 +400,13 @@ export function ShoppingCartView({ showBack = true }: ShoppingCartViewProps) {
     : 0;
   const productDiscount = quoteData ? Number(quoteData.breakdown.productDiscount || 0) : 0;
   const couponDiscount = quoteData ? Number(quoteData.breakdown.couponDiscount || 0) : 0;
+  const quoteMatchesCurrentCart = Boolean(quoteData && quotedSignature === cartSignature);
+  const quoteDelta = quoteData
+    ? fallbackSubtotal - Number(quoteData.breakdown.productSubtotal || 0)
+    : 0;
+  const displaySubtotal = fallbackSubtotal;
   const checkoutDisplayTotal = quoteData
-    ? Number(quoteData.breakdown.finalPayableAmount)
+    ? Math.max(0, Number(quoteData.breakdown.finalPayableAmount) + (quoteMatchesCurrentCart ? 0 : quoteDelta))
     : fallbackSubtotal;
 
   const shippingHeadline = quoteError
@@ -424,8 +474,8 @@ export function ShoppingCartView({ showBack = true }: ShoppingCartViewProps) {
             showsVerticalScrollIndicator={false}
             refreshControl={
               <RefreshControl
-                refreshing={cartQuery.isFetching}
-                onRefresh={() => void cartQuery.refetch()}
+                refreshing={manualRefreshing}
+                onRefresh={() => void handleManualRefresh()}
                 tintColor={colors.primary}
               />
             }
@@ -494,11 +544,10 @@ export function ShoppingCartView({ showBack = true }: ShoppingCartViewProps) {
                   item={item}
                   storeName={storeName}
                   brandNameMap={brandNameMap}
-                  disabled={updatingCart}
-                  onAdjustQty={(nextQty) => void adjustQuantity(item, nextQty)}
-                  onRemove={() => void adjustQuantity(item, 0)}
-                  onSaveForLater={() => void handleSaveForLater(item)}
-                  onMoveToWishlist={() => void handleMoveToWishlist(item)}
+                  onAdjustQty={handleAdjustItemQty}
+                  onRemove={handleRemoveItem}
+                  onSaveForLater={handleSaveForLater}
+                  onMoveToWishlist={handleMoveToWishlist}
                 />
               );
             })}
@@ -644,7 +693,7 @@ export function ShoppingCartView({ showBack = true }: ShoppingCartViewProps) {
                 <>
                   <QuoteLine
                     label="Subtotal"
-                    value={formatNPR(quoteData.breakdown.productSubtotal)}
+                    value={formatNPR(displaySubtotal)}
                   />
                   {productDiscount > 0 ? (
                     <QuoteLine
@@ -674,7 +723,7 @@ export function ShoppingCartView({ showBack = true }: ShoppingCartViewProps) {
                   <View style={styles.totalRow}>
                     <Text style={[styles.totalLabel, { color: colors.text }]}>Total</Text>
                     <Text style={[styles.totalValue, { color: colors.text }]}>
-                      {formatNPR(quoteData.breakdown.finalPayableAmount)}
+                      {formatNPR(checkoutDisplayTotal)}
                     </Text>
                   </View>
 
@@ -703,10 +752,7 @@ export function ShoppingCartView({ showBack = true }: ShoppingCartViewProps) {
             </View>
 
             {savedForLater.length > 0 ? (
-              <SavedForLaterSection
-                items={savedForLater}
-                onRestore={(item) => void handleRestoreSaved(item)}
-              />
+              <SavedForLaterSection items={savedForLater} onRestore={handleRestoreSaved} />
             ) : null}
           </ScrollView>
 
@@ -771,24 +817,27 @@ interface CartItemCardProps {
   item: CartItem;
   storeName?: string;
   brandNameMap: Map<string, string>;
-  disabled: boolean;
-  onAdjustQty: (nextQty: number) => void;
-  onRemove: () => void;
-  onSaveForLater: () => void;
-  onMoveToWishlist: () => void;
+  onAdjustQty: (item: CartItem, nextQty: number) => void;
+  onRemove: (item: CartItem) => void;
+  onSaveForLater: (item: CartItem) => void;
+  onMoveToWishlist: (item: CartItem) => void;
 }
 
-function CartItemCard({
+const CartItemCard = memo(function CartItemCard({
   item,
   storeName,
   brandNameMap,
-  disabled,
   onAdjustQty,
   onRemove,
   onSaveForLater,
   onMoveToWishlist,
 }: CartItemCardProps) {
   const { colors, radii, shadows } = useThemeTokens();
+  const qtyRef = useRef(item.quantity);
+  useEffect(() => {
+    qtyRef.current = item.quantity;
+  }, [item.quantity]);
+
   const detailQuery = useGetPublicProductDetailQuery(item.productId);
 
   const product = detailQuery.data?.product;
@@ -824,7 +873,9 @@ function CartItemCard({
               source={{ uri: imageUrl }}
               style={styles.thumbImage}
               contentFit="contain"
-              transition={180}
+              cachePolicy="memory-disk"
+              recyclingKey={item.variantId}
+              transition={0}
             />
           ) : (
             <Package size={26} color={colors.textMuted} strokeWidth={1.6} />
@@ -863,8 +914,7 @@ function CartItemCard({
       <View style={styles.itemActionsRow}>
         <View style={styles.squareActionCluster}>
           <Pressable
-            onPress={onRemove}
-            disabled={disabled}
+            onPress={() => onRemove(item)}
             hitSlop={6}
             accessibilityLabel={`Remove ${item.productTitle}`}
             style={[
@@ -875,8 +925,7 @@ function CartItemCard({
             <Trash2 size={15} color={colors.textSecondary} strokeWidth={1.85} />
           </Pressable>
           <Pressable
-            onPress={onSaveForLater}
-            disabled={disabled}
+            onPress={() => onSaveForLater(item)}
             hitSlop={6}
             accessibilityLabel={`Save ${item.productTitle} for later`}
             style={[
@@ -887,8 +936,7 @@ function CartItemCard({
             <Bookmark size={15} color={colors.textSecondary} strokeWidth={1.85} />
           </Pressable>
           <Pressable
-            onPress={onMoveToWishlist}
-            disabled={disabled}
+            onPress={() => onMoveToWishlist(item)}
             hitSlop={6}
             accessibilityLabel={`Move ${item.productTitle} to wishlist`}
             style={[
@@ -911,8 +959,11 @@ function CartItemCard({
           ]}
         >
           <Pressable
-            onPress={() => onAdjustQty(item.quantity - 1)}
-            disabled={disabled}
+            onPress={() => {
+              const nextQty = Math.max(0, qtyRef.current - 1);
+              qtyRef.current = nextQty;
+              onAdjustQty(item, nextQty);
+            }}
             hitSlop={6}
             accessibilityLabel="Decrease quantity"
             style={styles.stepperBtn}
@@ -923,8 +974,11 @@ function CartItemCard({
             <Text style={[styles.stepperValueText, { color: colors.text }]}>{item.quantity}</Text>
           </View>
           <Pressable
-            onPress={() => onAdjustQty(item.quantity + 1)}
-            disabled={disabled}
+            onPress={() => {
+              const nextQty = qtyRef.current + 1;
+              qtyRef.current = nextQty;
+              onAdjustQty(item, nextQty);
+            }}
             hitSlop={6}
             accessibilityLabel="Increase quantity"
             style={styles.stepperBtn}
@@ -935,9 +989,9 @@ function CartItemCard({
       </View>
     </View>
   );
-}
+});
 
-function SavedForLaterSection({
+const SavedForLaterSection = memo(function SavedForLaterSection({
   items,
   onRestore,
 }: {
@@ -980,9 +1034,9 @@ function SavedForLaterSection({
       ))}
     </View>
   );
-}
+});
 
-function QuoteLine({
+const QuoteLine = memo(function QuoteLine({
   label,
   value,
   valueColor,
@@ -1000,7 +1054,7 @@ function QuoteLine({
       </Text>
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   root: {

@@ -11,12 +11,13 @@ import {
   Tag,
   Zap,
 } from 'lucide-react-native';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Dimensions,
   FlatList,
   NativeScrollEvent,
   NativeSyntheticEvent,
+  Platform,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -85,7 +86,12 @@ export default function HomeScreen() {
   const ratingQuery = useGetPublicProductsQuery({ page: 1, limit: 16, sort: 'rating' });
   const newestQuery = useGetPublicProductsQuery({ page: 1, limit: 16, sort: 'newest' });
   const discoverFeed = usePaginatedProducts({ limit: 10, sort: 'popular' });
-  const cartQuery = useGetCartQuery(undefined, { skip: !isAuthenticated });
+  const { cartCount } = useGetCartQuery(undefined, {
+    skip: !isAuthenticated,
+    selectFromResult: ({ data }) => ({
+      cartCount: flattenCartItems(data).reduce((sum, item) => sum + item.quantity, 0),
+    }),
+  });
   const notifQuery = useGetMyNotificationsQuery(undefined, { skip: !isAuthenticated });
 
   const rootCategories = useMemo(
@@ -147,7 +153,6 @@ export default function HomeScreen() {
     return recentIds.map((id) => map.get(id)).filter((x): x is ProductItem => Boolean(x));
   }, [recentIds, popularProducts, topRatedProducts, newestProducts]);
 
-  const cartCount = flattenCartItems(cartQuery.data).reduce((sum, item) => sum + item.quantity, 0);
   const unreadNotificationsCount = useMemo(() => {
     const fetched = (notifQuery.data || []).filter((n) => !n.isRead).length;
     const liveOnly = liveNotifications.filter(
@@ -345,6 +350,9 @@ export default function HomeScreen() {
               offset: BANNER_INTERVAL * index,
               index,
             })}
+            initialNumToRender={2}
+            maxToRenderPerBatch={2}
+            windowSize={3}
             renderItem={({ item }) => (
               <Pressable onPress={item.onPress} style={{ width: BANNER_WIDTH }}>
                 <LinearGradient
@@ -358,6 +366,7 @@ export default function HomeScreen() {
                       source={{ uri: item.bannerImageUrl }}
                       style={[StyleSheet.absoluteFill, { opacity: 0.24 }]}
                       contentFit="cover"
+                      cachePolicy="memory-disk"
                     />
                   ) : null}
                   {/* Yellow geometric stripes matching screenshot */}
@@ -520,6 +529,16 @@ export default function HomeScreen() {
     </View>
   );
 
+  const discoverKeyExtractor = useCallback((item: ProductItem) => item._id, []);
+  const renderDiscoverItem = useCallback(
+    ({ item }: { item: ProductItem }) => (
+      <View style={styles.discoverGridCol}>
+        <ProductCard product={item} mode="grid" />
+      </View>
+    ),
+    [],
+  );
+
   return (
     <View style={[styles.root, { backgroundColor: colors.background }]}>
       {/* Crisp White Brand Header + Right-Aligned Bell/Cart + Deliver-to + Search */}
@@ -630,8 +649,13 @@ export default function HomeScreen() {
 
       <FlatList
         data={discoverFeed.items}
-        keyExtractor={(item) => item._id}
+        keyExtractor={discoverKeyExtractor}
         numColumns={2}
+        initialNumToRender={6}
+        maxToRenderPerBatch={6}
+        windowSize={7}
+        updateCellsBatchingPeriod={40}
+        removeClippedSubviews={Platform.OS === 'android'}
         columnWrapperStyle={styles.discoverGridRow}
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
@@ -656,11 +680,7 @@ export default function HomeScreen() {
             itemLabel="products"
           />
         }
-        renderItem={({ item }) => (
-          <View style={styles.discoverGridCol}>
-            <ProductCard product={item} mode="grid" />
-          </View>
-        )}
+        renderItem={renderDiscoverItem}
       />
 
       <LocationSelectorSheet

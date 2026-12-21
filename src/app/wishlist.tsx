@@ -1,8 +1,8 @@
 import { Image } from 'expo-image';
 import { router } from 'expo-router';
 import { Heart, ShoppingBag, ShoppingCart, Trash2 } from 'lucide-react-native';
-import React from 'react';
-import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { memo, useCallback } from 'react';
+import { FlatList, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useAppDispatch, useAppSelector } from '@/store/hooks';
 import { ShopixoButton } from '@/components/buttons/ShopixoButton';
 import { ScreenHeader } from '@/components/common/ScreenHeader';
@@ -11,14 +11,14 @@ import { useToast } from '@/components/common/ToastHost';
 import { ShimmerBox } from '@/components/skeletons/ShimmerBox';
 import { selectIsAuthenticated } from '@/features/auth/authSelectors';
 import { useAddCartItemMutation } from '@/features/cart/cartApi';
-import { useGetPublicProductDetailQuery, useGetPublicStoresQuery } from '@/features/catalog/catalogApi';
+import { useGetPublicProductDetailQuery, useLazyGetPublicStoresQuery } from '@/features/catalog/catalogApi';
 import { useRemoveWishlistItemMutation } from '@/features/wishlist/wishlistApi';
 import { removeLocalWishlistItem } from '@/features/wishlist/wishlistSlice';
 import { useDeliveryLocation } from '@/hooks/useDeliveryLocation';
 import { useThemeTokens } from '@/theme/ThemeProvider';
 import { calcDiscountPercentage, extractApiErrorMessage, formatNPR } from '@/utils/formatters';
 
-function WishlistRow({
+const WishlistRow = memo(function WishlistRow({
   productId,
   preferredVariantId,
 }: {
@@ -32,7 +32,7 @@ function WishlistRow({
   const isAuthenticated = useAppSelector(selectIsAuthenticated);
 
   const detailQuery = useGetPublicProductDetailQuery(productId);
-  const storesQuery = useGetPublicStoresQuery({ page: 1, limit: 50 });
+  const [fetchStores] = useLazyGetPublicStoresQuery();
   const [addToCart, { isLoading: adding }] = useAddCartItemMutation();
   const [removeWishlistItem] = useRemoveWishlistItemMutation();
 
@@ -45,7 +45,6 @@ function WishlistRow({
         // non-blocking
       }
     }
-    showToast('Removed from Wishlist', 'info');
   };
 
   if (detailQuery.isLoading) {
@@ -108,7 +107,6 @@ function WishlistRow({
 
   const handleMoveToCart = async () => {
     if (!isAuthenticated) {
-      showToast('Sign in to move wishlist items into your cart.', 'info');
       router.push({ pathname: '/auth/login', params: { redirect: '/wishlist' } });
       return;
     }
@@ -116,10 +114,11 @@ function WishlistRow({
       showToast('This product is currently out of stock.', 'error');
       return;
     }
-    const matchingStore = (storesQuery.data?.items || []).find(
-      (s) => s._id === product.storeId || s.vendorId === product.vendorId,
-    );
     try {
+      const storesRes = await fetchStores({ page: 1, limit: 50 }, true).unwrap().catch(() => undefined);
+      const matchingStore = (storesRes?.items || []).find(
+        (s) => s._id === product.storeId || s.vendorId === product.vendorId,
+      );
       await addToCart({
         productId: product._id,
         variantId: chosenVariant._id,
@@ -138,7 +137,6 @@ function WishlistRow({
       }).unwrap();
       dispatch(removeLocalWishlistItem(product._id));
       await removeWishlistItem(product._id).catch(() => undefined);
-      showToast('Moved to Shopping Cart!', 'success');
     } catch (err) {
       showToast(extractApiErrorMessage(err, 'Could not add item to cart.'), 'error');
     }
@@ -155,7 +153,13 @@ function WishlistRow({
     >
       <View style={[styles.thumbBox, { backgroundColor: colors.surfaceMuted, borderRadius: radii.sm }]}>
         {product.mainImageUrl ? (
-          <Image source={{ uri: product.mainImageUrl }} style={styles.thumbImg} contentFit="cover" />
+          <Image
+            source={{ uri: product.mainImageUrl }}
+            style={styles.thumbImg}
+            contentFit="cover"
+            cachePolicy="memory-disk"
+            recyclingKey={product._id}
+          />
         ) : (
           <ShoppingBag size={26} color={colors.textMuted} />
         )}
@@ -208,12 +212,20 @@ function WishlistRow({
       </View>
     </Pressable>
   );
-}
+});
 
 export default function WishlistScreen() {
   const { colors } = useThemeTokens();
   const isAuthenticated = useAppSelector(selectIsAuthenticated);
   const { productIds, variantMap } = useAppSelector((s) => s.wishlist);
+
+  const keyExtractor = useCallback((id: string) => id, []);
+  const renderWishlistItem = useCallback(
+    ({ item }: { item: string }) => (
+      <WishlistRow productId={item} preferredVariantId={variantMap[item]} />
+    ),
+    [variantMap],
+  );
 
   return (
     <View style={[styles.root, { backgroundColor: colors.background }]}>
@@ -241,11 +253,13 @@ export default function WishlistScreen() {
       ) : (
         <FlatList
           data={productIds}
-          keyExtractor={(id) => id}
+          keyExtractor={keyExtractor}
+          renderItem={renderWishlistItem}
+          initialNumToRender={8}
+          maxToRenderPerBatch={6}
+          windowSize={7}
+          removeClippedSubviews={Platform.OS === 'android'}
           contentContainerStyle={styles.listContent}
-          renderItem={({ item }) => (
-            <WishlistRow productId={item} preferredVariantId={variantMap[item]} />
-          )}
         />
       )}
     </View>

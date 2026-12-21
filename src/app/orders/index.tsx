@@ -1,7 +1,7 @@
 import { router } from 'expo-router';
 import { ChevronRight, Package, RotateCcw } from 'lucide-react-native';
-import React, { useMemo, useState } from 'react';
-import { FlatList, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import React, { memo, useCallback, useMemo, useState } from 'react';
+import { FlatList, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useAppSelector } from '@/store/hooks';
 import { ShopixoButton } from '@/components/buttons/ShopixoButton';
 import { ScreenHeader } from '@/components/common/ScreenHeader';
@@ -56,8 +56,94 @@ function matchesTab(order: OrderRecord, tab: OrderFilterTab): boolean {
   return true;
 }
 
-export default function OrdersScreen() {
+const OrderRowCard = memo(function OrderRowCard({ order }: { order: OrderRecord }) {
   const { colors, radii, shadows } = useThemeTokens();
+  const allItems = order.suborders?.flatMap((s) => s.items || []) || [];
+  const totalQty = allItems.reduce((sum, i) => sum + (i.quantity || 1), 0);
+  const firstItem = allItems[0];
+  const latestPayment = order.payments?.[0];
+  const leadSuborder = order.suborders?.[0];
+  const effStatus = leadSuborder?.status || order.status;
+
+  return (
+    <Pressable
+      onPress={() => router.push({ pathname: '/orders/[id]', params: { id: order.id } })}
+      style={[
+        styles.orderCard,
+        shadows.card,
+        { backgroundColor: colors.surface, borderColor: colors.border, borderRadius: radii.md },
+      ]}
+    >
+      <View style={styles.cardTop}>
+        <View>
+          <Text style={[styles.orderNum, { color: colors.text }]}>
+            #{order.orderNumber}
+          </Text>
+          <Text style={[styles.orderDate, { color: colors.textMuted }]}>
+            Placed {formatShortDate(order.placedAt || order.createdAt)} ·{' '}
+            {order.suborders?.length || 1}{' '}
+            {(order.suborders?.length || 1) > 1 ? 'sellers' : 'seller'}
+          </Text>
+        </View>
+        <BadgePill label={formatStatusLabel(effStatus)} tone={getStatusTone(effStatus)} />
+      </View>
+
+      <View style={[styles.itemBox, { backgroundColor: colors.surfaceMuted, borderRadius: radii.sm }]}>
+        <View style={[styles.itemIcon, { backgroundColor: colors.primarySoft }]}>
+          <Package size={18} color={colors.primary} />
+        </View>
+        <View style={{ flex: 1, gap: 2 }}>
+          <Text style={[styles.itemTitle, { color: colors.text }]} numberOfLines={1}>
+            {firstItem?.productTitle || 'Order Package'}
+          </Text>
+          <Text style={{ color: colors.textSecondary, fontSize: 12 }}>
+            {totalQty} item{totalQty === 1 ? '' : 's'}
+            {allItems.length > 1 ? ` · +${allItems.length - 1} more line items` : ''}
+          </Text>
+        </View>
+        <Text style={[styles.totalAmt, { color: colors.text }]}>
+          {formatNPR(order.finalPayableAmount, order.currency || 'NPR')}
+        </Text>
+      </View>
+
+      <View style={styles.cardBottom}>
+        <Text style={{ color: colors.textMuted, fontSize: 11.5 }}>
+          {order.paymentMethod} · Payment:{' '}
+          <Text style={{ fontWeight: '700', color: colors.textSecondary }}>
+            {formatStatusLabel(latestPayment?.status || order.paymentStatus || order.status)}
+          </Text>
+        </Text>
+        <View style={styles.detailsRow}>
+          <Text style={{ color: colors.primary, fontSize: 12.5, fontWeight: '800' }}>
+            Details &amp; Track
+          </Text>
+          <ChevronRight size={15} color={colors.primary} />
+        </View>
+      </View>
+
+      {order.status === 'PENDING_PAYMENT' && order.paymentMethod !== 'COD' ? (
+        <ShopixoButton
+          title={`Complete ${order.paymentMethod} Payment`}
+          variant="accent"
+          size="sm"
+          onPress={() =>
+            router.push({
+              pathname: '/checkout/payment',
+              params: {
+                orderId: order.id,
+                provider: String(order.paymentMethod),
+                paymentId: latestPayment?.id || '',
+              },
+            })
+          }
+        />
+      ) : null}
+    </Pressable>
+  );
+});
+
+export default function OrdersScreen() {
+  const { colors, radii } = useThemeTokens();
   const isAuthenticated = useAppSelector(selectIsAuthenticated);
   const [selectedTab, setSelectedTab] = useState<OrderFilterTab>('All');
 
@@ -68,6 +154,12 @@ export default function OrdersScreen() {
     const list = ordersQuery.data || [];
     return list.filter((order) => matchesTab(order, selectedTab));
   }, [ordersQuery.data, selectedTab]);
+
+  const orderKeyExtractor = useCallback((item: OrderRecord) => item.id, []);
+  const renderOrderItem = useCallback(
+    ({ item }: { item: OrderRecord }) => <OrderRowCard order={item} />,
+    [],
+  );
 
   if (!isAuthenticated) {
     return (
@@ -173,7 +265,12 @@ export default function OrdersScreen() {
       ) : (
         <FlatList
           data={filteredOrders}
-          keyExtractor={(item) => item.id}
+          keyExtractor={orderKeyExtractor}
+          renderItem={renderOrderItem}
+          initialNumToRender={8}
+          maxToRenderPerBatch={6}
+          windowSize={7}
+          removeClippedSubviews={Platform.OS === 'android'}
           refreshControl={
             <RefreshControl
               refreshing={ordersQuery.isFetching}
@@ -185,96 +282,6 @@ export default function OrdersScreen() {
             />
           }
           contentContainerStyle={styles.listContent}
-          renderItem={({ item: order }) => {
-            const allItems = order.suborders?.flatMap((s) => s.items || []) || [];
-            const firstItem = allItems[0];
-            const totalQty = allItems.reduce((sum, i) => sum + (i.quantity || 1), 0);
-            const leadSuborder = order.suborders?.[0];
-            const effStatus = leadSuborder?.status || order.status;
-            const latestPayment = order.payments?.[0];
-
-            return (
-              <Pressable
-                onPress={() =>
-                  router.push({ pathname: '/orders/[id]', params: { id: order.id } })
-                }
-                style={[
-                  styles.orderCard,
-                  shadows.card,
-                  {
-                    backgroundColor: colors.surface,
-                    borderColor: colors.border,
-                    borderRadius: radii.md,
-                  },
-                ]}
-              >
-                <View style={styles.cardTop}>
-                  <View>
-                    <Text style={[styles.orderNum, { color: colors.text }]}>
-                      #{order.orderNumber}
-                    </Text>
-                    <Text style={[styles.orderDate, { color: colors.textMuted }]}>
-                      Placed {formatShortDate(order.placedAt || order.createdAt)} ·{' '}
-                      {order.suborders?.length || 1}{' '}
-                      {(order.suborders?.length || 1) > 1 ? 'sellers' : 'seller'}
-                    </Text>
-                  </View>
-                  <BadgePill label={formatStatusLabel(effStatus)} tone={getStatusTone(effStatus)} />
-                </View>
-
-                <View style={[styles.itemBox, { backgroundColor: colors.surfaceMuted, borderRadius: radii.sm }]}>
-                  <View style={[styles.itemIcon, { backgroundColor: colors.primarySoft }]}>
-                    <Package size={18} color={colors.primary} />
-                  </View>
-                  <View style={{ flex: 1, gap: 2 }}>
-                    <Text style={[styles.itemTitle, { color: colors.text }]} numberOfLines={1}>
-                      {firstItem?.productTitle || 'Order Package'}
-                    </Text>
-                    <Text style={{ color: colors.textSecondary, fontSize: 12 }}>
-                      {totalQty} item{totalQty === 1 ? '' : 's'}
-                      {allItems.length > 1 ? ` · +${allItems.length - 1} more line items` : ''}
-                    </Text>
-                  </View>
-                  <Text style={[styles.totalAmt, { color: colors.text }]}>
-                    {formatNPR(order.finalPayableAmount, order.currency || 'NPR')}
-                  </Text>
-                </View>
-
-                <View style={styles.cardBottom}>
-                  <Text style={{ color: colors.textMuted, fontSize: 11.5 }}>
-                    {order.paymentMethod} · Payment:{' '}
-                    <Text style={{ fontWeight: '700', color: colors.textSecondary }}>
-                      {formatStatusLabel(latestPayment?.status || order.paymentStatus || order.status)}
-                    </Text>
-                  </Text>
-                  <View style={styles.detailsRow}>
-                    <Text style={{ color: colors.primary, fontSize: 12.5, fontWeight: '800' }}>
-                      Details &amp; Track
-                    </Text>
-                    <ChevronRight size={15} color={colors.primary} />
-                  </View>
-                </View>
-
-                {order.status === 'PENDING_PAYMENT' && order.paymentMethod !== 'COD' ? (
-                  <ShopixoButton
-                    title={`Complete ${order.paymentMethod} Payment`}
-                    variant="accent"
-                    size="sm"
-                    onPress={() =>
-                      router.push({
-                        pathname: '/checkout/payment',
-                        params: {
-                          orderId: order.id,
-                          provider: String(order.paymentMethod),
-                          paymentId: latestPayment?.id || '',
-                        },
-                      })
-                    }
-                  />
-                ) : null}
-              </Pressable>
-            );
-          }}
         />
       )}
     </View>

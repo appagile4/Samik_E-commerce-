@@ -55,7 +55,7 @@ export function ShopixoSplashView({ visible }: { visible: boolean }) {
               contentFit="contain"
             />
           </Animated.View>
-          <Text style={styles.brand}>SAMIK_APP</Text>
+          <Text style={styles.brand}>SAMIK</Text>
           <Text style={styles.tagline}>Smart Shopping Across Nepal</Text>
         </View>
       </LinearGradient>

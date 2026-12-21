@@ -83,7 +83,7 @@ export default function OnboardingScreen() {
       <View style={[styles.topBar, { paddingTop: insets.top + 10 }]}>
         <View style={styles.brandRow}>
           <Sparkles size={16} color={colors.primary} />
-          <Text style={[styles.brandName, { color: colors.text }]}>Samik_App</Text>
+          <Text style={[styles.brandName, { color: colors.text }]}>Samik</Text>
         </View>
         <Pressable onPress={finishOnboarding} hitSlop={10}>
           <Text style={[styles.skipText, { color: colors.textSecondary }]}>Skip</Text>
@@ -98,6 +98,14 @@ export default function OnboardingScreen() {
         pagingEnabled
         showsHorizontalScrollIndicator={false}
         onMomentumScrollEnd={onScrollEnd}
+        getItemLayout={(_data, index) => ({
+          length: SCREEN_WIDTH,
+          offset: SCREEN_WIDTH * index,
+          index,
+        })}
+        initialNumToRender={1}
+        maxToRenderPerBatch={2}
+        windowSize={3}
         renderItem={({ item }) => {
           const Icon = item.Icon;
           return (

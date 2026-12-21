@@ -1,8 +1,8 @@
 import * as Haptics from 'expo-haptics';
 import { Image } from 'expo-image';
 import { router } from 'expo-router';
-import { Check, Heart, ShoppingBag, Star } from 'lucide-react-native';
-import React, { memo, useMemo, useState } from 'react';
+import { Heart, Minus, Plus, ShoppingBag, Star } from 'lucide-react-native';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, {
   useAnimatedStyle,
@@ -13,11 +13,17 @@ import Animated, {
 import { useAppDispatch, useAppSelector } from '@/store/hooks';
 import { useToast } from '@/components/common/ToastHost';
 import { selectIsAuthenticated } from '@/features/auth/authSelectors';
-import { useAddCartItemMutation } from '@/features/cart/cartApi';
+import {
+  flattenCartItems,
+  useAddCartItemMutation,
+  useGetCartQuery,
+  useRemoveCartItemMutation,
+  useUpdateCartItemQtyMutation,
+} from '@/features/cart/cartApi';
 import {
   useGetPublicBrandsQuery,
-  useGetPublicStoresQuery,
   useLazyGetPublicProductDetailQuery,
+  useLazyGetPublicStoresQuery,
 } from '@/features/catalog/catalogApi';
 import { useToggleServerWishlistMutation } from '@/features/wishlist/wishlistApi';
 import { toggleLocalWishlist } from '@/features/wishlist/wishlistSlice';
@@ -52,14 +58,36 @@ function ProductCardBase({
   const isAuthenticated = useAppSelector(selectIsAuthenticated);
   const wishlisted = useAppSelector((s) => s.wishlist.productIds.includes(product._id));
 
-  const brandsQuery = useGetPublicBrandsQuery();
-  const storesQuery = useGetPublicStoresQuery({ page: 1, limit: 50 });
+  const { brandName: catalogBrandName } = useGetPublicBrandsQuery(undefined, {
+    selectFromResult: ({ data }) => ({
+      brandName: product.brandId
+        ? data?.find((x) => x._id === product.brandId)?.name
+        : undefined,
+    }),
+  });
+  const [fetchStores] = useLazyGetPublicStoresQuery();
   const [fetchDetail] = useLazyGetPublicProductDetailQuery();
   const [addToCart] = useAddCartItemMutation();
+  const [updateCartQty] = useUpdateCartItemQtyMutation();
+  const [removeCartItem] = useRemoveCartItemMutation();
   const [toggleServerWishlist] = useToggleServerWishlistMutation();
 
+  const { cartItem, cartQty } = useGetCartQuery(undefined, {
+    skip: !isAuthenticated,
+    selectFromResult: ({ data }) => {
+      const matching = flattenCartItems(data).filter((item) => item.productId === product._id);
+      return {
+        cartItem: matching[0],
+        cartQty: matching.reduce((sum, item) => sum + item.quantity, 0),
+      };
+    },
+  });
+
   const [quickAdding, setQuickAdding] = useState(false);
-  const [justAdded, setJustAdded] = useState(false);
+  const cartQtyRef = useRef(0);
+  useEffect(() => {
+    cartQtyRef.current = cartItem?.quantity ?? 0;
+  }, [cartItem?.quantity]);
 
   const cardScale = useSharedValue(1);
   const heartScale = useSharedValue(1);
@@ -74,12 +102,9 @@ function ProductCardBase({
 
   const resolvedBrandName = useMemo(() => {
     if (brandLabel) return brandLabel;
-    if (product.brandId && brandsQuery.data) {
-      const b = brandsQuery.data.find((x) => x._id === product.brandId);
-      if (b?.name) return b.name;
-    }
+    if (catalogBrandName) return catalogBrandName;
     return 'Samik Verified';
-  }, [brandLabel, product.brandId, brandsQuery.data]);
+  }, [brandLabel, catalogBrandName]);
 
   const sellingPrice =
     product.discountPrice && product.discountPrice > 0 && product.discountPrice < product.basePrice
@@ -115,19 +140,15 @@ function ProductCardBase({
     if (isAuthenticated) {
       try {
         await toggleServerWishlist({ productId: product._id }).unwrap();
-        showToast(wishlisted ? 'Removed from Wishlist' : 'Saved to Wishlist', 'success');
       } catch {
         // Non-blocking UI feedback
       }
-    } else {
-      showToast(wishlisted ? 'Removed from Wishlist' : 'Saved to Wishlist', 'info');
     }
   };
 
-  const handleQuickAdd = async () => {
+  const handleQuickAdd = useCallback(async () => {
     if (quickAdding) return;
     if (!isAuthenticated) {
-      showToast('Sign in to add items to your cart.', 'info');
       router.push({ pathname: '/auth/login', params: { redirect: `/products/${product._id}` } });
       return;
     }
@@ -144,14 +165,9 @@ function ProductCardBase({
         return;
       }
 
-      if (activeVariants.length > 1) {
-        showToast('Select size or option on product page.', 'info');
-        handleOpenProduct();
-        return;
-      }
-
       const variant = activeVariants[0];
-      const store = (storesQuery.data?.items || []).find(
+      const storesResult = await fetchStores({ page: 1, limit: 50 }, true).unwrap().catch(() => undefined);
+      const store = (storesResult?.items || []).find(
         (s) => s._id === detail.product.storeId || s.vendorId === detail.product.vendorId,
       );
       const unitSelling =
@@ -169,7 +185,7 @@ function ProductCardBase({
         productTitle: detail.product.name,
         variantLabel: variant.variantName || 'Default',
         sku: variant.sku || detail.product.sku || detail.product._id,
-        quantity: 1,
+        quantity: Math.max(1, detail.product.minPurchaseQty || 1),
         unitMrp,
         unitSellingPrice: unitSelling,
         taxRatePct: detail.product.taxClassification === 'EXEMPT' ? 0 : 13,
@@ -180,14 +196,102 @@ function ProductCardBase({
       if (Platform.OS !== 'web') {
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       }
-      setJustAdded(true);
-      showToast('Added to Cart', 'success');
-      setTimeout(() => setJustAdded(false), 1600);
     } catch (err) {
       showToast(extractApiErrorMessage(err, 'Could not add item to cart.'), 'error');
     } finally {
       setQuickAdding(false);
     }
+  }, [
+    addToCart,
+    fetchDetail,
+    fetchStores,
+    isAuthenticated,
+    location.lat,
+    location.lng,
+    product._id,
+    product.basePrice,
+    quickAdding,
+    sellingPrice,
+    showToast,
+  ]);
+
+  const handleStepQuantity = useCallback(
+    async (delta: -1 | 1) => {
+      if (!cartItem || quickAdding) return;
+      const nextQty = cartQtyRef.current + delta;
+      cartQtyRef.current = Math.max(0, nextQty);
+      if (Platform.OS !== 'web') {
+        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      }
+      try {
+        if (nextQty <= 0) {
+          await removeCartItem({
+            variantId: cartItem.variantId,
+            storeId: cartItem.storeId,
+          }).unwrap();
+        } else {
+          await updateCartQty({
+            variantId: cartItem.variantId,
+            storeId: cartItem.storeId,
+            quantity: nextQty,
+          }).unwrap();
+        }
+      } catch (err) {
+        showToast(extractApiErrorMessage(err, 'Could not update cart quantity.'), 'error');
+      }
+    },
+    [cartItem, quickAdding, removeCartItem, showToast, updateCartQty],
+  );
+
+  const renderCartControl = () => {
+    if (cartQty > 0 && cartItem) {
+      return (
+        <View style={[styles.stepperPill, { backgroundColor: colors.primary }]}>
+          <Pressable
+            onPress={(e) => {
+              e?.stopPropagation?.();
+              void handleStepQuantity(-1);
+            }}
+            style={styles.stepperSideBtn}
+            hitSlop={6}
+            accessibilityLabel={`Decrease ${product.name} quantity`}
+          >
+            <Minus size={12} color="#FFFFFF" strokeWidth={2.8} />
+          </Pressable>
+          <Text style={styles.stepperQtyText}>{cartQty}</Text>
+          <Pressable
+            onPress={(e) => {
+              e?.stopPropagation?.();
+              void handleStepQuantity(1);
+            }}
+            style={styles.stepperSideBtn}
+            hitSlop={6}
+            accessibilityLabel={`Increase ${product.name} quantity`}
+          >
+            <Plus size={12} color="#FFFFFF" strokeWidth={2.8} />
+          </Pressable>
+        </View>
+      );
+    }
+
+    return (
+      <Pressable
+        onPress={(e) => {
+          e?.stopPropagation?.();
+          void handleQuickAdd();
+        }}
+        disabled={quickAdding}
+        style={[styles.addBtn, { backgroundColor: colors.primary }]}
+        hitSlop={6}
+        accessibilityLabel={`Add ${product.name} to cart`}
+      >
+        {quickAdding ? (
+          <ActivityIndicator size="small" color="#FFFFFF" />
+        ) : (
+          <Text style={styles.addBtnText}>+ Add</Text>
+        )}
+      </Pressable>
+    );
   };
 
   if (mode === 'list') {
@@ -212,7 +316,14 @@ function ProductCardBase({
       >
         <View style={[styles.listImgWrap, { backgroundColor: colors.surfaceMuted, borderRadius: radii.sm }]}>
           {imageUri ? (
-            <Image source={{ uri: imageUri }} style={styles.fillImg} contentFit="contain" transition={200} />
+            <Image
+              source={{ uri: imageUri }}
+              style={styles.fillImg}
+              contentFit="contain"
+              cachePolicy="memory-disk"
+              recyclingKey={product._id}
+              transition={200}
+            />
           ) : (
             <ShoppingBag size={28} color={colors.textMuted} />
           )}
@@ -224,7 +335,13 @@ function ProductCardBase({
               {resolvedBrandName}
               {isSponsored ? ' · Sponsored' : ''}
             </Text>
-            <Pressable onPress={() => void handleToggleWishlist()} hitSlop={8}>
+            <Pressable
+              onPress={(e) => {
+                e?.stopPropagation?.();
+                void handleToggleWishlist();
+              }}
+              hitSlop={8}
+            >
               <Animated.View style={heartAnim}>
                 <Heart
                   size={17}
@@ -263,26 +380,7 @@ function ProductCardBase({
               ) : null}
             </View>
 
-            <Pressable
-              onPress={() => void handleQuickAdd()}
-              disabled={quickAdding}
-              style={[
-                styles.addBtn,
-                { backgroundColor: justAdded ? colors.success : colors.primary },
-              ]}
-              hitSlop={6}
-            >
-              {quickAdding ? (
-                <ActivityIndicator size="small" color="#FFFFFF" />
-              ) : justAdded ? (
-                <View style={styles.addBtnInner}>
-                  <Check size={12} color="#FFFFFF" strokeWidth={2.8} />
-                  <Text style={styles.addBtnText}>Added</Text>
-                </View>
-              ) : (
-                <Text style={styles.addBtnText}>+ Add</Text>
-              )}
-            </Pressable>
+            {renderCartControl()}
           </View>
         </View>
       </AnimatedPressable>
@@ -341,13 +439,23 @@ function ProductCardBase({
         ]}
       >
         {imageUri ? (
-          <Image source={{ uri: imageUri }} style={styles.studioImg} contentFit="contain" transition={200} />
+          <Image
+            source={{ uri: imageUri }}
+            style={styles.studioImg}
+            contentFit="contain"
+            cachePolicy="memory-disk"
+            recyclingKey={product._id}
+            transition={200}
+          />
         ) : (
           <ShoppingBag size={28} color={colors.textMuted} />
         )}
 
         <Pressable
-          onPress={() => void handleToggleWishlist()}
+          onPress={(e) => {
+            e?.stopPropagation?.();
+            void handleToggleWishlist();
+          }}
           style={[styles.heartBtn, isDealGrid && styles.dealHeartPos]}
           hitSlop={8}
           accessibilityLabel="Toggle Wishlist"
@@ -423,27 +531,7 @@ function ProductCardBase({
             </Text>
           )}
 
-          <Pressable
-            onPress={() => void handleQuickAdd()}
-            disabled={quickAdding}
-            style={[
-              styles.addBtn,
-              { backgroundColor: justAdded ? colors.success : colors.primary },
-            ]}
-            hitSlop={6}
-            accessibilityLabel={`Add ${product.name} to cart`}
-          >
-            {quickAdding ? (
-              <ActivityIndicator size="small" color="#FFFFFF" />
-            ) : justAdded ? (
-              <View style={styles.addBtnInner}>
-                <Check size={12} color="#FFFFFF" strokeWidth={2.8} />
-                <Text style={styles.addBtnText}>Added</Text>
-              </View>
-            ) : (
-              <Text style={styles.addBtnText}>+ Add</Text>
-            )}
-          </Pressable>
+          {renderCartControl()}
         </View>
       </View>
     </AnimatedPressable>
@@ -599,15 +687,33 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  addBtnInner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 3,
-  },
   addBtnText: {
     color: '#FFFFFF',
     fontSize: 11.5,
     fontWeight: '700',
+  },
+  stepperPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    borderRadius: 999,
+    height: 26,
+    minWidth: 74,
+    paddingHorizontal: 3,
+  },
+  stepperSideBtn: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stepperQtyText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '800',
+    minWidth: 18,
+    textAlign: 'center',
   },
   listCard: {
     flexDirection: 'row',

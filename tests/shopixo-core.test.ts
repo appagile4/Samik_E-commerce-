@@ -17,7 +17,13 @@ import cartUiReducer, {
   setAppliedCouponCode,
   toggleItemSelected,
 } from '@/features/cart/cartSlice';
-import { buildAdjustedCartItems, flattenCartItems } from '@/features/cart/cartApi';
+import {
+  applyOptimisticAddItem,
+  applyOptimisticQtyUpdate,
+  applyOptimisticRemoveItem,
+  buildAdjustedCartItems,
+  flattenCartItems,
+} from '@/features/cart/cartApi';
 import checkoutReducer, {
   resetCheckout,
   setCheckoutCouponCode,
@@ -319,4 +325,59 @@ test('strict mobile RBAC rejects non-CUSTOMER accounts and guards selectIsAuthen
   });
   store.dispatch(setCredentials({ accessToken: valid.accessToken, user: valid.user }));
   assert.equal(selectIsAuthenticated(store.getState() as never), true);
+});
+
+test('optimistic cart cache helpers update quantities and remove empty vendor groups cleanly', () => {
+  const draft: CartResponse = {
+    customerId: 'cust-1',
+    appliedCouponCode: null,
+    vendorGroups: [],
+  };
+
+  applyOptimisticAddItem(draft, {
+    productId: 'prod-1',
+    variantId: 'var-1',
+    vendorId: 'vend-1',
+    storeId: 'store-1',
+    categoryId: 'cat-1',
+    productTitle: 'Smart Watch',
+    variantLabel: 'Black',
+    sku: 'SKU-1',
+    quantity: 1,
+    unitMrp: 4500,
+    unitSellingPrice: 3999,
+    taxRatePct: 13,
+    storeLat: 27.7,
+    storeLng: 85.3,
+  });
+
+  assert.equal(draft.vendorGroups.length, 1);
+  assert.equal(draft.vendorGroups[0].items[0].quantity, 1);
+
+  applyOptimisticQtyUpdate(draft, { variantId: 'var-1', storeId: 'store-1', quantity: 3 });
+  assert.equal(draft.vendorGroups[0].items[0].quantity, 3);
+
+  applyOptimisticQtyUpdate(draft, { variantId: 'var-1', storeId: 'store-1', quantity: 0 });
+  assert.equal(draft.vendorGroups.length, 0);
+
+  applyOptimisticAddItem(draft, {
+    productId: 'prod-2',
+    variantId: 'var-2',
+    vendorId: 'vend-2',
+    storeId: 'store-2',
+    categoryId: 'cat-2',
+    productTitle: 'Laptop Sleeve',
+    variantLabel: 'Gray',
+    sku: 'SKU-2',
+    quantity: 2,
+    unitMrp: 1800,
+    unitSellingPrice: 1499,
+    taxRatePct: 13,
+    storeLat: 27.71,
+    storeLng: 85.31,
+  });
+  assert.equal(flattenCartItems(draft).length, 1);
+
+  applyOptimisticRemoveItem(draft, { variantId: 'var-2', storeId: 'store-2' });
+  assert.equal(draft.vendorGroups.length, 0);
 });

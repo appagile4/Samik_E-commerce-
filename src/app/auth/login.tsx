@@ -73,9 +73,9 @@ export default function CustomerLoginScreen() {
       await loginWithPassword({
         email: cleanedEmail,
         password,
-        deviceInfo: `Samik_App Mobile (${Platform.OS})`,
+        deviceInfo: `Samik Mobile (${Platform.OS})`,
       }).unwrap();
-      showToast('Welcome back to Samik_App!', 'success');
+      showToast('Welcome back to Samik!', 'success');
       navigateAfterAuth();
     } catch (err) {
       setFormError(extractApiErrorMessage(err, 'Invalid email or password.'));
@@ -111,7 +111,7 @@ export default function CustomerLoginScreen() {
         email: cleanedEmail,
         otp: otp.trim(),
         purpose: 'EMAIL_AUTH',
-        deviceInfo: `Samik_App Mobile (${Platform.OS})`,
+        deviceInfo: `Samik Mobile (${Platform.OS})`,
       }).unwrap();
 
       if ('status' in res && res.status === 'AUTHENTICATED') {
@@ -134,7 +134,7 @@ export default function CustomerLoginScreen() {
 
   return (
     <View style={[styles.root, { backgroundColor: colors.background }]}>
-      <ScreenHeader title="Sign In to Samik_App" subtitle="Customer Shopping Account" />
+      <ScreenHeader title="Sign In to Samik" subtitle="Customer Shopping Account" />
 
       <KeyboardAvoidingView
         style={{ flex: 1 }}
@@ -325,7 +325,7 @@ export default function CustomerLoginScreen() {
 
             <View style={[styles.dividerRow]}>
               <View style={[styles.dividerLine, { backgroundColor: colors.border }]} />
-              <Text style={[styles.dividerText, { color: colors.textMuted }]}>NEW TO SAMIK_APP?</Text>
+              <Text style={[styles.dividerText, { color: colors.textMuted }]}>NEW TO SAMIK?</Text>
               <View style={[styles.dividerLine, { backgroundColor: colors.border }]} />
             </View>
 
