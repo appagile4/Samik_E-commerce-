@@ -584,6 +584,51 @@ export function DeliveriesRidersSection() {
   const [deliveriesPage, setDeliveriesPage] = useState(1);
   const [partnersPage, setPartnersPage] = useState(1);
   const [warehousesPage, setWarehousesPage] = useState(1);
+  const [opsMsg, setOpsMsg] = useState<string | null>(null);
+  const [cfgForm, setCfgForm] = useState<{
+    defaultPackingMinutes: number;
+    offerCountdownSeconds: number;
+    maxAssignmentMinutes: number;
+    gpsFreshnessMaxSeconds: number;
+    maxConcurrentDeliveriesPerPartner: number;
+    maxActiveOffersPerPartner: number;
+    customerHandoverWindowMinutes: number;
+    recalculateOnPackingDelay: boolean;
+  } | null>(null);
+
+  const opsConfigQuery = useQuery({
+    queryKey: ['admin-logistics-ops-config'],
+    queryFn: () =>
+      apiRequest<{
+        defaultPackingMinutes: number;
+        offerCountdownSeconds: number;
+        maxAssignmentMinutes: number;
+        gpsFreshnessMaxSeconds: number;
+        maxConcurrentDeliveriesPerPartner: number;
+        maxActiveOffersPerPartner: number;
+        customerHandoverWindowMinutes: number;
+        recalculateOnPackingDelay: boolean;
+      }>('/admin/logistics/config'),
+  });
+
+  const predictiveDashQuery = useQuery({
+    queryKey: ['admin-predictive-dashboard'],
+    queryFn: () =>
+      apiRequest<{
+        summary?: {
+          awaitingAssignmentCount?: number;
+          activeOffersCount?: number;
+          availablePartnersCount?: number;
+          busyPartnersCount?: number;
+          delayedPickupsCount?: number;
+          pendingConfirmationsCount?: number;
+          completedHandoversCount?: number;
+        };
+      }>('/admin/logistics/predictive-dashboard'),
+    refetchInterval: 15000,
+  });
+
+  const effectiveCfg = cfgForm ?? opsConfigQuery.data;
 
   const deliveriesQuery = useQuery({
     queryKey: ['admin-deliveries', deliveriesPage],
@@ -597,6 +642,9 @@ export function DeliveriesRidersSection() {
           distanceKm: number;
           codAmountToCollect: string;
           assignedPartnerId: string | null;
+          handoverStatus?: string | null;
+          waitingAtSellerMinutes?: number | null;
+          preparationStatus?: string | null;
         }>;
         meta?: PaginationMeta;
       }>(`/admin/deliveries?page=${deliveriesPage}&limit=${PAGE_SIZE}`),
@@ -647,6 +695,45 @@ export function DeliveriesRidersSection() {
         }),
       });
       await queryClient.invalidateQueries({ queryKey: ['admin-delivery-partners'] });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const saveOpsConfig = async () => {
+    if (!effectiveCfg) return;
+    setBusyId('ops-config');
+    setOpsMsg(null);
+    try {
+      await apiRequest('/admin/logistics/config', {
+        method: 'PUT',
+        body: JSON.stringify(effectiveCfg),
+      });
+      setCfgForm(null);
+      setOpsMsg('Predictive dispatch & handover policy updated.');
+      await queryClient.invalidateQueries({ queryKey: ['admin-logistics-ops-config'] });
+    } catch (err) {
+      setOpsMsg(err instanceof ApiClientError ? err.message : 'Unable to save dispatch config');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const triggerHandoverFallback = async (deliveryId: string) => {
+    setBusyId(deliveryId);
+    setOpsMsg(null);
+    try {
+      await apiRequest(`/admin/logistics/deliveries/${deliveryId}/handover-fallback`, {
+        method: 'POST',
+        body: JSON.stringify({ reason: 'Super Admin fallback close after verification' }),
+      });
+      setOpsMsg('Handover fallback verification closed.');
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['admin-deliveries'] }),
+        queryClient.invalidateQueries({ queryKey: ['admin-predictive-dashboard'] }),
+      ]);
+    } catch (err) {
+      setOpsMsg(err instanceof ApiClientError ? err.message : 'Unable to fallback close handover');
     } finally {
       setBusyId(null);
     }
@@ -725,6 +812,124 @@ export function DeliveriesRidersSection() {
       </Card>
 
       <Card>
+        <CardHeader
+          title="Predictive Dispatch Engine & Operations Config"
+          subtitle="Live matching metrics, packing SLA buffers, 15-min timeout protection & single-offer enforcement"
+          action={<Settings2 className="h-5 w-5 text-[#0049C9]" />}
+        />
+        <CardBody className="space-y-4">
+          {opsMsg && (
+            <div className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-900">
+              {opsMsg}
+            </div>
+          )}
+          <div className="grid gap-3 sm:grid-cols-4 text-xs">
+            <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+              <p className="text-[#64748B]">Searching / Active Offers</p>
+              <p className="text-lg font-extrabold text-[#0F172A]">
+                {(predictiveDashQuery.data?.summary?.awaitingAssignmentCount ?? 0) +
+                  (predictiveDashQuery.data?.summary?.activeOffersCount ?? 0)}
+              </p>
+            </div>
+            <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+              <p className="text-[#64748B]">Online Idle / Busy Riders</p>
+              <p className="text-lg font-extrabold text-[#0F172A]">
+                {predictiveDashQuery.data?.summary?.availablePartnersCount ?? 0} /{' '}
+                {predictiveDashQuery.data?.summary?.busyPartnersCount ?? 0}
+              </p>
+            </div>
+            <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+              <p className="text-[#64748B]">Confirmed Handovers</p>
+              <p className="text-lg font-extrabold text-emerald-700">
+                {predictiveDashQuery.data?.summary?.completedHandoversCount ?? 0}
+              </p>
+            </div>
+            <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+              <p className="text-[#64748B]">Delayed Pickups / Pending Confirm</p>
+              <p className="text-lg font-extrabold text-rose-700">
+                {predictiveDashQuery.data?.summary?.delayedPickupsCount ?? 0} /{' '}
+                {predictiveDashQuery.data?.summary?.pendingConfirmationsCount ?? 0}
+              </p>
+            </div>
+          </div>
+
+          {effectiveCfg && (
+            <div className="space-y-3 border-t border-[#E2E8F0] pt-3">
+              <div className="grid gap-3 sm:grid-cols-4">
+                <Input
+                  label="Default Packing (min)"
+                  type="number"
+                  value={String(effectiveCfg.defaultPackingMinutes)}
+                  onChange={(e) =>
+                    setCfgForm({
+                      ...effectiveCfg,
+                      defaultPackingMinutes: Number(e.target.value) || 15,
+                    })
+                  }
+                />
+                <Input
+                  label="Offer Window (sec)"
+                  type="number"
+                  value={String(effectiveCfg.offerCountdownSeconds)}
+                  onChange={(e) =>
+                    setCfgForm({
+                      ...effectiveCfg,
+                      offerCountdownSeconds: Number(e.target.value) || 45,
+                    })
+                  }
+                />
+                <Input
+                  label="Max Assignment Window (min)"
+                  type="number"
+                  value={String(effectiveCfg.maxAssignmentMinutes)}
+                  onChange={(e) =>
+                    setCfgForm({
+                      ...effectiveCfg,
+                      maxAssignmentMinutes: Number(e.target.value) || 15,
+                    })
+                  }
+                />
+                <Input
+                  label="Max Concurrent Active / Rider"
+                  type="number"
+                  value={String(effectiveCfg.maxConcurrentDeliveriesPerPartner)}
+                  onChange={(e) =>
+                    setCfgForm({
+                      ...effectiveCfg,
+                      maxConcurrentDeliveriesPerPartner: Math.max(1, Number(e.target.value) || 1),
+                    })
+                  }
+                />
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <label className="flex items-center gap-2 text-xs font-semibold text-[#0F172A] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={effectiveCfg.recalculateOnPackingDelay}
+                    onChange={(e) =>
+                      setCfgForm({
+                        ...effectiveCfg,
+                        recalculateOnPackingDelay: e.target.checked,
+                      })
+                    }
+                    className="h-4 w-4 accent-[#0049C9]"
+                  />
+                  Auto-recalculate rider dispatch on seller packing delays
+                </label>
+                <Button
+                  size="sm"
+                  loading={busyId === 'ops-config'}
+                  onClick={() => void saveOpsConfig()}
+                >
+                  Save Predictive Config
+                </Button>
+              </div>
+            </div>
+          )}
+        </CardBody>
+      </Card>
+
+      <Card>
         <CardHeader title="Active Delivery Dispatches" />
         <DataTable
           data={deliveriesQuery.data?.items ?? []}
@@ -734,7 +939,46 @@ export function DeliveriesRidersSection() {
             { key: 'sub', header: 'Suborder', render: (r) => <span className="font-mono text-xs">{r.suborderId}</span> },
             { key: 'dist', header: 'Distance', render: (r) => <span className="text-xs">{r.distanceKm} km</span> },
             { key: 'cod', header: 'COD Due', align: 'right', render: (r) => formatNpr(r.codAmountToCollect) },
-            { key: 'st', header: 'State', render: (r) => <Badge tone="blue">{r.status}</Badge> },
+            {
+              key: 'st',
+              header: 'State & Handover',
+              render: (r) => (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Badge tone="blue">{r.status}</Badge>
+                  {r.handoverStatus && (
+                    <Badge
+                      tone={
+                        r.handoverStatus === 'CUSTOMER_CONFIRMED_RECEIVED'
+                          ? 'emerald'
+                          : r.handoverStatus === 'ISSUE_REPORTED'
+                            ? 'danger'
+                            : 'neutral'
+                      }
+                    >
+                      {r.handoverStatus}
+                    </Badge>
+                  )}
+                </div>
+              ),
+            },
+            {
+              key: 'ops',
+              header: 'Handover Ops',
+              render: (r) =>
+                (r.status === 'DELIVERED' || r.status === 'REACHED_CUSTOMER') &&
+                r.handoverStatus !== 'CUSTOMER_CONFIRMED_RECEIVED' ? (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    loading={busyId === r._id}
+                    onClick={() => void triggerHandoverFallback(r._id)}
+                  >
+                    Verify Fallback
+                  </Button>
+                ) : (
+                  <span className="text-[11px] text-[#64748B]">—</span>
+                ),
+            },
           ]}
         />
         <div className="px-4 pb-4">

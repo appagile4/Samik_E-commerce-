@@ -2,9 +2,13 @@
 
 import React, { useState } from 'react';
 import Link from 'next/link';
-import { Phone, Truck, Warehouse } from 'lucide-react';
+import { KeyRound, Phone, Truck, Warehouse } from 'lucide-react';
 import { SellerPortalShell } from '@/components/seller/SellerPortalShell';
 import { SellerStatusBadge, formatDateTime } from '@/components/seller/SellerUiHelpers';
+import {
+  VerifyPickupOtpModal,
+  type VerifyPickupOtpTarget,
+} from '@/components/seller/VerifyPickupOtpModal';
 import { Button } from '@/components/ui/Button';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { Skeleton } from '@/components/ui/Skeleton';
@@ -19,7 +23,8 @@ const SHIPMENT_FILTERS = [
   'CREATED',
   'ASSIGNMENT_OFFERED',
   'ASSIGNED',
-  'PICKED_UP',
+  'ARRIVING_AT_PICKUP',
+  'REACHED_PICKUP',
   'OUT_FOR_DELIVERY',
   'DELIVERED',
   'FAILED',
@@ -27,7 +32,9 @@ const SHIPMENT_FILTERS = [
 
 export default function SellerShipmentsPage() {
   const [status, setStatus] = useState<string>('ALL');
-  const shipmentsQuery = useGetSellerShipmentsQuery(status);
+  const [pickupTarget, setPickupTarget] = useState<VerifyPickupOtpTarget | null>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+  const shipmentsQuery = useGetSellerShipmentsQuery(status, { pollingInterval: 10000 });
   const warehousesQuery = useGetSellerWarehousesQuery();
 
   const shipments = shipmentsQuery.data ?? [];
@@ -46,6 +53,11 @@ export default function SellerShipmentsPage() {
       }
     >
       <div className="space-y-5">
+        {msg && (
+          <div className="rounded-xl border border-[#BCE5DF] bg-[#EFFAF8] px-4 py-3 text-xs font-semibold text-[#0F766E]">
+            {msg}
+          </div>
+        )}
         <div className="flex flex-wrap gap-1.5 rounded-2xl border border-[#E2E8F0] bg-white p-3.5">
           {SHIPMENT_FILTERS.map((f) => (
             <button
@@ -116,7 +128,7 @@ export default function SellerShipmentsPage() {
                   )}
                 </div>
 
-                <div className="text-xs space-y-1">
+                <div className="text-xs space-y-2">
                   <p className="font-bold text-[#0F172A]">Latest Checkpoint</p>
                   {s.statusHistory?.length ? (
                     <p className="text-[#475569]">
@@ -126,12 +138,39 @@ export default function SellerShipmentsPage() {
                   ) : (
                     <p className="text-[#64748B]">Dispatch queued</p>
                   )}
+                  {!s.pickupOtpVerifiedBySeller &&
+                    s.assignedPartnerId &&
+                    ['ASSIGNED', 'ACCEPTED', 'ARRIVING_AT_PICKUP', 'REACHED_PICKUP'].includes(
+                      s.status,
+                    ) && (
+                      <div className="pt-1">
+                        <Button
+                          size="sm"
+                          onClick={() =>
+                            setPickupTarget({
+                              suborderId: s.suborderId,
+                              label: `Suborder ${s.suborderId.slice(0, 8)}...`,
+                              shipment: s,
+                            })
+                          }
+                        >
+                          <KeyRound className="h-3.5 w-3.5" />
+                          Verify Pickup OTP
+                        </Button>
+                      </div>
+                    )}
                 </div>
               </div>
             ))}
           </div>
         )}
       </div>
+
+      <VerifyPickupOtpModal
+        target={pickupTarget}
+        onClose={() => setPickupTarget(null)}
+        onVerified={(message) => setMsg(message)}
+      />
     </SellerPortalShell>
   );
 }

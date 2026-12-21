@@ -9,7 +9,7 @@ import { useAppContext } from '@/components/providers/AppProviders';
 import { Button } from '@/components/ui/Button';
 import { Card, CardBody, CardHeader } from '@/components/ui/Card';
 import { Input } from '@/components/ui/Input';
-import { apiRequest, ApiClientError } from '@/lib/api-client';
+import { API_BASE_URL, apiRequest, ApiClientError } from '@/lib/api-client';
 import { buildPortalUnauthorizedMessage, isCustomerRole } from '@/lib/rbac';
 import type { AuthUser } from '@/lib/types';
 
@@ -33,7 +33,15 @@ interface GoogleAccountsWindow {
   };
 }
 
-const GOOGLE_CLIENT_ID = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID || '';
+function sanitizeGoogleClientId(rawValue: string | undefined): string {
+  const cleaned = (rawValue || '').trim();
+  if (!cleaned || /^your-google/i.test(cleaned) || !cleaned.endsWith('.apps.googleusercontent.com')) {
+    return '';
+  }
+  return cleaned;
+}
+
+const GOOGLE_CLIENT_ID = sanitizeGoogleClientId(process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID);
 
 function CustomerAuthContent() {
   const router = useRouter();
@@ -59,6 +67,7 @@ function CustomerAuthContent() {
   // Google Sign-In state
   const googleButtonRef = useRef<HTMLDivElement | null>(null);
   const [gsiReady, setGsiReady] = useState(false);
+  const [gsiFallback, setGsiFallback] = useState(!GOOGLE_CLIENT_ID);
 
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(
@@ -206,8 +215,25 @@ function CustomerAuthContent() {
     [routeAfterAuth, router, setSession],
   );
 
+  const startBackendGoogleOAuth = useCallback(() => {
+    setLoading(true);
+    setErrorMsg(null);
+    window.location.assign(`${API_BASE_URL}/auth/google`);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || gsiReady) return;
+    const gWin = window as unknown as GoogleAccountsWindow;
+    if (gWin.google?.accounts?.id) {
+      setGsiReady(true);
+    }
+  }, [gsiReady]);
+
   useEffect(() => {
     if (authChannel !== 'ROOT' || !GOOGLE_CLIENT_ID || !googleButtonRef.current) {
+      if (!GOOGLE_CLIENT_ID) {
+        setGsiFallback(true);
+      }
       return;
     }
     const gWin = window as unknown as GoogleAccountsWindow;
@@ -239,12 +265,26 @@ function CustomerAuthContent() {
 
     renderGoogleBtn();
 
+    // If Google Identity Services rejects the origin or fails to mount its interactive iframe,
+    // fall back to the backend OAuth Authorization Code flow so "Continue with Google" remains usable.
+    const verifyTimer = window.setTimeout(() => {
+      const hasInteractiveIframe = Boolean(
+        container.querySelector('iframe[src*="accounts.google.com"]'),
+      );
+      if (!hasInteractiveIframe) {
+        setGsiFallback(true);
+      }
+    }, 900);
+
+    let ro: ResizeObserver | undefined;
     if (typeof ResizeObserver !== 'undefined') {
-      const ro = new ResizeObserver(() => renderGoogleBtn());
+      ro = new ResizeObserver(() => renderGoogleBtn());
       ro.observe(container);
-      return () => ro.disconnect();
     }
-    return undefined;
+    return () => {
+      window.clearTimeout(verifyTimer);
+      ro?.disconnect();
+    };
   }, [authChannel, gsiReady, submitGoogleCredential]);
 
   useEffect(() => {
@@ -254,10 +294,11 @@ function CustomerAuthContent() {
     const googleError = params.get('google_error');
     if (!googleCode && !googleError) return;
 
+    const cleanPath = window.location.pathname || '/auth';
     const timer = setTimeout(() => {
       if (googleError) {
         setErrorMsg(googleError);
-        router.replace('/auth');
+        window.history.replaceState({}, '', cleanPath);
         return;
       }
       if (googleCode) {
@@ -295,6 +336,7 @@ function CustomerAuthContent() {
         src="https://accounts.google.com/gsi/client"
         strategy="afterInteractive"
         onLoad={() => setGsiReady(true)}
+        onError={() => setGsiFallback(true)}
       />
       <Card>
         <CardHeader
@@ -321,11 +363,49 @@ function CustomerAuthContent() {
           {/* Primary Two Options */}
           {authChannel === 'ROOT' && (
             <div className="mx-auto w-full max-w-[400px] space-y-3">
-              {GOOGLE_CLIENT_ID && (
+              {GOOGLE_CLIENT_ID && !gsiFallback && (
                 <div
                   ref={googleButtonRef}
+                  onClickCapture={(e) => {
+                    const hasInteractiveIframe = Boolean(
+                      e.currentTarget.querySelector('iframe[src*="accounts.google.com"]'),
+                    );
+                    if (!hasInteractiveIframe) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      startBackendGoogleOAuth();
+                    }
+                  }}
                   className="flex min-h-[40px] w-full items-center justify-center"
                 />
+              )}
+              {gsiFallback && (
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={startBackendGoogleOAuth}
+                  className="flex min-h-[42px] w-full items-center justify-center gap-2.5 rounded border border-[#dadce0] bg-white px-4 py-2 text-sm font-semibold text-[#3c4043] shadow-xs transition hover:bg-[#f8faff] disabled:opacity-60"
+                >
+                  <svg viewBox="0 0 24 24" className="h-4 w-4 shrink-0" aria-hidden="true">
+                    <path
+                      fill="#4285F4"
+                      d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
+                    />
+                    <path
+                      fill="#34A853"
+                      d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"
+                    />
+                    <path
+                      fill="#FBBC05"
+                      d="M5.27 14.29c-.24-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z"
+                    />
+                    <path
+                      fill="#EA4335"
+                      d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
+                    />
+                  </svg>
+                  <span>{loading ? 'Redirecting to Google...' : 'Continue with Google'}</span>
+                </button>
               )}
               <Button
                 variant="primary"

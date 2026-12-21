@@ -15,7 +15,13 @@ import { Input } from '@/components/ui/Input';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { apiRequest, ApiClientError } from '@/lib/api-client';
 import type { CheckoutQuoteResponse, CustomerAddress } from '@/lib/types';
-import { formatNpr, NEPAL_PROVINCES } from '@/lib/utils';
+import { formatNpr, resolveDeliveryHubFromPinCode } from '@/lib/utils';
+import {
+  formatAddressTypeLabel,
+  normalizeAddressTypeOption,
+  SimpleDeliveryAddressFields,
+  type SimpleAddressFormValue,
+} from '@/components/address/SimpleDeliveryAddressFields';
 
 import {
   useGetActiveGatewaysQuery,
@@ -46,20 +52,30 @@ function CheckoutPageContent() {
   const [couponCode, setCouponCode] = useState('');
   const [appliedCoupon, setAppliedCoupon] = useState('');
 
-  // Nepal shipping address fields (pre-populated with selected hub GPS coordinates)
-  const [fullName, setFullName] = useState(user?.fullName || '');
-  const [phone, setPhone] = useState(user?.phone || '+9779801234567');
-  const [province, setProvince] = useState<string>('Bagmati');
-  const [district, setDistrict] = useState<string>(deliveryZone.district);
-  const [municipality, setMunicipality] = useState('Kathmandu Metropolitan City');
-  const [wardNumber, setWardNumber] = useState(10);
-  const [street, setStreet] = useState('New Baneshwor Marg');
-  const [landmark, setLandmark] = useState('');
-  const [latitude, setLatitude] = useState(deliveryZone.lat);
-  const [longitude, setLongitude] = useState(deliveryZone.lng);
+  const [addressForm, setAddressForm] = useState<SimpleAddressFormValue>(() => ({
+    fullName: user?.fullName || '',
+    phone: user?.phone || '',
+    street: '',
+    pinCode: '',
+    landmark: '',
+    addressType: 'HOME',
+  }));
+  const [selectedSavedCoords, setSelectedSavedCoords] = useState<{
+    province?: string;
+    district?: string;
+    municipality?: string;
+    wardNumber?: number;
+    latitude?: number;
+    longitude?: number;
+  } | null>(null);
 
   const [placing, setPlacing] = useState(false);
   const [orderError, setOrderError] = useState<string | null>(null);
+
+  const activeHub = resolveDeliveryHubFromPinCode(addressForm.pinCode, deliveryZone);
+  const quoteLat = selectedSavedCoords?.latitude ?? activeHub.lat;
+  const quoteLng = selectedSavedCoords?.longitude ?? activeHub.lng;
+  const quoteDistrict = selectedSavedCoords?.district ?? activeHub.district;
 
   const addressesQuery = useQuery({
     queryKey: ['addresses', user?.id],
@@ -68,14 +84,14 @@ function CheckoutPageContent() {
   });
 
   const quoteQuery = useQuery({
-    queryKey: ['checkout-quote', user?.id, latitude, longitude, district, appliedCoupon, paymentMethod],
+    queryKey: ['checkout-quote', user?.id, quoteLat, quoteLng, quoteDistrict, appliedCoupon, paymentMethod],
     queryFn: () =>
       apiRequest<CheckoutQuoteResponse>('/checkout/quote', {
         method: 'POST',
         body: JSON.stringify({
-          customerLat: Number(latitude),
-          customerLng: Number(longitude),
-          deliveryZone: district,
+          customerLat: Number(quoteLat),
+          customerLng: Number(quoteLng),
+          deliveryZone: quoteDistrict,
           couponCode: appliedCoupon || undefined,
           paymentMethod: paymentMethod === 'COD' ? 'ESEWA' : paymentMethod,
         }),
@@ -110,16 +126,19 @@ function CheckoutPageContent() {
           paymentMethod,
           couponCode: appliedCoupon || undefined,
           shippingAddress: {
-            fullName,
-            phone,
-            province,
-            district,
-            municipality,
-            wardNumber: Number(wardNumber),
-            street,
-            landmark: landmark || undefined,
-            latitude: Number(latitude),
-            longitude: Number(longitude),
+            fullName: addressForm.fullName.trim(),
+            phone: addressForm.phone.trim(),
+            street: addressForm.street.trim(),
+            pinCode: addressForm.pinCode.trim(),
+            landmark: addressForm.landmark.trim() || undefined,
+            addressType: addressForm.addressType,
+            label: addressForm.addressType,
+            province: selectedSavedCoords?.province || activeHub.province,
+            district: selectedSavedCoords?.district || activeHub.district,
+            municipality: selectedSavedCoords?.municipality || `PIN ${addressForm.pinCode.trim()}`,
+            wardNumber: selectedSavedCoords?.wardNumber ?? 1,
+            latitude: Number(quoteLat),
+            longitude: Number(quoteLng),
           },
         }),
       });
@@ -170,29 +189,49 @@ function CheckoutPageContent() {
           {/* Saved Addresses Quick Fill */}
           {(addressesQuery.data?.length ?? 0) > 0 && (
             <Card>
-              <CardHeader title="Saved Nepal Addresses" />
+              <CardHeader title="Saved Addresses" />
               <CardBody className="grid gap-3 sm:grid-cols-2">
                 {addressesQuery.data!.map((addr) => (
                   <button
                     key={addr._id}
                     type="button"
                     onClick={() => {
-                      setFullName(addr.fullName);
-                      setPhone(addr.phone);
-                      setProvince(addr.province);
-                      setDistrict(addr.district);
-                      setMunicipality(addr.municipality);
-                      setWardNumber(addr.wardNumber);
-                      setStreet(addr.street);
-                      setLandmark(addr.landmark || '');
-                      setLatitude(addr.latitude);
-                      setLongitude(addr.longitude);
+                      const resolvedPin =
+                        addr.pinCode ||
+                        addr.houseNumber?.replace(/^PIN\s+/i, '') ||
+                        '';
+                      setAddressForm({
+                        fullName: addr.fullName,
+                        phone: addr.phone,
+                        street: addr.street,
+                        pinCode: resolvedPin,
+                        landmark: addr.landmark || '',
+                        addressType: normalizeAddressTypeOption(
+                          addr.label || addr.addressType,
+                        ),
+                      });
+                      setSelectedSavedCoords(
+                        typeof addr.latitude === 'number' && typeof addr.longitude === 'number'
+                          ? {
+                              province: addr.province,
+                              district: addr.district,
+                              municipality: addr.municipality,
+                              wardNumber: addr.wardNumber,
+                              latitude: addr.latitude,
+                              longitude: addr.longitude,
+                            }
+                          : null,
+                      );
                     }}
                     className="rounded-md border border-[var(--border-hairline)] p-3 text-left text-xs hover:border-[var(--brand-crimson)]"
                   >
-                    <p className="font-bold">{addr.fullName} ({addr.label})</p>
+                    <p className="font-bold">
+                      {addr.fullName} ({formatAddressTypeLabel(addr.label || addr.addressType)})
+                    </p>
                     <p className="mt-1 text-[var(--ink-secondary)]">
-                      {addr.street}, Ward {addr.wardNumber}, {addr.municipality}, {addr.district}
+                      {addr.street}
+                      {addr.pinCode ? ` · Pincode ${addr.pinCode}` : ''}
+                      {addr.landmark ? ` (Near ${addr.landmark})` : ''}
                     </p>
                   </button>
                 ))}
@@ -200,91 +239,22 @@ function CheckoutPageContent() {
             </Card>
           )}
 
-          {/* Nepal Delivery Address Form */}
+          {/* Delivery Address Form */}
           <Card>
             <CardHeader
-              title="Delivery Address (Nepal)"
-              subtitle="Used for road-distance calculation and hyperlocal dispatch"
+              title="Delivery Address"
+              subtitle="Enter your name, mobile number, address, pincode, landmark & address type"
               action={<MapPin className="h-4 w-4 text-[var(--brand-crimson)]" />}
             />
             <CardBody className="grid gap-4 sm:grid-cols-2">
-              <Input
-                label="Recipient Full Name"
-                value={fullName}
-                onChange={(e) => setFullName(e.target.value)}
-                required
-              />
-              <Input
-                label="Nepal Phone (+977)"
-                value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                required
-              />
-
-              <div className="space-y-1.5">
-                <label className="block text-xs font-semibold uppercase tracking-wide text-[var(--ink-secondary)]">
-                  Province
-                </label>
-                <select
-                  value={province}
-                  onChange={(e) => setProvince(e.target.value)}
-                  className="h-10 w-full rounded-md border border-[var(--border-hairline)] bg-white px-3 text-sm"
-                >
-                  {NEPAL_PROVINCES.map((p) => (
-                    <option key={p} value={p}>
-                      {p}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <Input
-                label="District"
-                value={district}
-                onChange={(e) => setDistrict(e.target.value)}
-                required
-              />
-              <Input
-                label="Municipality / Rural Municipality"
-                value={municipality}
-                onChange={(e) => setMunicipality(e.target.value)}
-                required
-              />
-              <Input
-                label="Ward Number"
-                type="number"
-                min={1}
-                max={35}
-                value={wardNumber}
-                onChange={(e) => setWardNumber(Number(e.target.value))}
-                required
-              />
-              <Input
-                label="Street / Tole"
-                value={street}
-                onChange={(e) => setStreet(e.target.value)}
-                required
-              />
-              <Input
-                label="Landmark (Optional)"
-                value={landmark}
-                onChange={(e) => setLandmark(e.target.value)}
-              />
-              <Input
-                label="GPS Latitude"
-                type="number"
-                step="0.0001"
-                value={latitude}
-                onChange={(e) => setLatitude(Number(e.target.value))}
-                required
-              />
-              <Input
-                label="GPS Longitude"
-                type="number"
-                step="0.0001"
-                value={longitude}
-                onChange={(e) => setLongitude(Number(e.target.value))}
-                required
+              <SimpleDeliveryAddressFields
+                value={addressForm}
+                onChange={(patch) => {
+                  if (patch.pinCode !== undefined) {
+                    setSelectedSavedCoords(null);
+                  }
+                  setAddressForm((prev) => ({ ...prev, ...patch }));
+                }}
               />
             </CardBody>
           </Card>

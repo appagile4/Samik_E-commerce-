@@ -12,9 +12,11 @@ import { Modal } from '@/components/ui/Modal';
 import { NEPAL_PROVINCES } from '@/lib/utils';
 import {
   useCreateStoreBranchMutation,
+  useGetSellerPackingSettingsQuery,
   useGetSellerStoreQuery,
   useGetSellerWarehousesQuery,
   useSaveSellerWarehouseMutation,
+  useUpdateSellerPackingSettingsMutation,
 } from '@/store/sellerApi';
 import { useUpdateSellerStoreMutation } from '@/store/sellerApi';
 
@@ -22,9 +24,22 @@ export default function SellerStorePage() {
   const { user } = useAppContext();
   const storeQuery = useGetSellerStoreQuery();
   const warehousesQuery = useGetSellerWarehousesQuery();
+  const packingQuery = useGetSellerPackingSettingsQuery();
   const [updateStore, { isLoading: savingStore }] = useUpdateSellerStoreMutation();
+  const [updatePackingSettings, { isLoading: savingPacking }] =
+    useUpdateSellerPackingSettingsMutation();
   const [createBranch, { isLoading: creatingBranch }] = useCreateStoreBranchMutation();
   const [saveWarehouse, { isLoading: savingWarehouse }] = useSaveSellerWarehouseMutation();
+
+  const [defaultPackingMinutesDraft, setDefaultPackingMinutes] = useState<number | null>(null);
+  const [busyDayModeDraft, setBusyDayMode] = useState<boolean | null>(null);
+  const [busyDayExtraMinutesDraft, setBusyDayExtraMinutes] = useState<number | null>(null);
+
+  const defaultPackingMinutes =
+    defaultPackingMinutesDraft ?? packingQuery.data?.defaultPackingMinutes ?? 15;
+  const busyDayMode = busyDayModeDraft ?? Boolean(packingQuery.data?.busyDayMode);
+  const busyDayExtraMinutes =
+    busyDayExtraMinutesDraft ?? packingQuery.data?.busyDayExtraMinutes ?? 10;
 
   const primaryStore = storeQuery.data?.primaryStore;
   const vendor = storeQuery.data?.vendor;
@@ -250,8 +265,64 @@ export default function SellerStorePage() {
             </Button>
           </form>
 
-          {/* Store Branches & Warehouses */}
+          {/* Store Branches, Warehouses & Packing Configuration */}
           <div className="space-y-5">
+            <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5 space-y-3">
+              <h3 className="flex items-center gap-2 text-sm font-extrabold text-[#0F172A]">
+                <Clock className="h-4 w-4 text-[#0049C9]" /> Smart Predictive Packing Settings
+              </h3>
+              <p className="text-xs text-[#64748B]">
+                Samik Logistics dispatches riders timed cleanly to finish travel right when your parcel is ready for pickup.
+              </p>
+              <div className="grid grid-cols-2 gap-3">
+                <Input
+                  label="Default Packing (min)"
+                  type="number"
+                  min={2}
+                  max={180}
+                  value={String(defaultPackingMinutes)}
+                  onChange={(e) => setDefaultPackingMinutes(Number(e.target.value) || 15)}
+                />
+                <Input
+                  label="Busy-Day Buffer (min)"
+                  type="number"
+                  min={0}
+                  max={90}
+                  value={String(busyDayExtraMinutes)}
+                  onChange={(e) => setBusyDayExtraMinutes(Number(e.target.value) || 0)}
+                />
+              </div>
+              <label className="flex items-center justify-between rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2.5 text-xs font-semibold cursor-pointer">
+                <span>Busy-Day Mode (adds buffer to dispatch ready ETA)</span>
+                <input
+                  type="checkbox"
+                  checked={busyDayMode}
+                  onChange={(e) => setBusyDayMode(e.target.checked)}
+                  className="h-4 w-4 accent-[#0049C9]"
+                />
+              </label>
+              <Button
+                type="button"
+                size="sm"
+                loading={savingPacking}
+                onClick={async () => {
+                  setFeedback(null);
+                  setErrMsg(null);
+                  try {
+                    await updatePackingSettings({
+                      defaultPackingMinutes: Math.max(2, defaultPackingMinutes),
+                      busyDayMode,
+                      busyDayExtraMinutes: Math.max(0, busyDayExtraMinutes),
+                    }).unwrap();
+                    setFeedback('Predictive packing time configuration saved.');
+                  } catch (err) {
+                    setErrMsg(extractRtkError(err, 'Unable to update packing settings'));
+                  }
+                }}
+              >
+                Save Packing Settings
+              </Button>
+            </div>
             <div className="rounded-2xl border border-[#E2E8F0] bg-white p-5 space-y-3">
               <h3 className="flex items-center gap-2 text-sm font-extrabold text-[#0F172A]">
                 <MapPin className="h-4 w-4 text-[#0049C9]" /> Active Store Locations (

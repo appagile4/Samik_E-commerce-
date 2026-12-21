@@ -114,17 +114,19 @@ export interface CustomerAddress {
   _id: string;
   fullName: string;
   phone: string;
-  province: string;
-  district: string;
-  municipality: string;
-  wardNumber: number;
+  province?: string;
+  district?: string;
+  municipality?: string;
+  wardNumber?: number;
   street: string;
+  pinCode?: string | null;
   houseNumber?: string;
   landmark?: string;
-  latitude: number;
-  longitude: number;
+  latitude?: number;
+  longitude?: number;
   deliveryInstructions?: string;
-  label: 'HOME' | 'OFFICE' | 'OTHER';
+  label: 'HOME' | 'WORK' | 'OFFICE' | 'OTHER';
+  addressType?: 'HOME' | 'WORK' | 'OFFICE' | 'OTHER';
   isDefault: boolean;
 }
 

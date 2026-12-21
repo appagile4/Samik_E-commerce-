@@ -3,7 +3,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bell, BellRing, CheckCheck, Send } from 'lucide-react';
+import { Archive, Bell, BellRing, CheckCheck, Search, SlidersHorizontal } from 'lucide-react';
 import { RoleRouteGuard } from '@/components/auth/RoleRouteGuard';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
@@ -21,16 +21,39 @@ interface CustomerNotificationItem {
   eventId?: string;
   title: string;
   body: string;
+  category?: string;
   channel?: string;
+  actionUrl?: string;
   isRead: boolean;
   metadata?: Record<string, unknown>;
   createdAt: string;
 }
 
+interface CustomerNotificationPreferences {
+  categoryPreferences?: Record<string, boolean>;
+  channelPreferences?: Record<string, boolean>;
+  marketingConsent?: boolean;
+}
+
+const NOTIF_CATEGORIES = [
+  { key: 'ALL', label: 'All' },
+  { key: 'ORDER_UPDATE', label: 'Orders' },
+  { key: 'PAYMENT_UPDATE', label: 'Payments' },
+  { key: 'DELIVERY_UPDATE', label: 'Delivery' },
+  { key: 'RETURN_UPDATE', label: 'Returns' },
+  { key: 'REFUND_UPDATE', label: 'Refunds' },
+  { key: 'SUPPORT_UPDATE', label: 'Support' },
+  { key: 'PROMOTIONAL_OFFER', label: 'Offers' },
+  { key: 'SECURITY_ALERT', label: 'Security' },
+] as const;
+
 function StorefrontNotificationsContent() {
   const { user, notifications: liveNotifications } = useAppContext();
   const queryClient = useQueryClient();
   const [filter, setFilter] = useState<'ALL' | 'UNREAD'>('ALL');
+  const [category, setCategory] = useState<string>('ALL');
+  const [searchTerm, setSearchTerm] = useState('');
+  const [prefsOpen, setPrefsOpen] = useState(false);
   const [pushSubscribed, setPushSubscribed] = useState(false);
   const [pushBanner, setPushBanner] = useState<string | null>(null);
   const [pushBusy, setPushBusy] = useState(false);
@@ -39,15 +62,48 @@ function StorefrontNotificationsContent() {
     void isBrowserPushSubscribed().then(setPushSubscribed);
   }, []);
 
-  const notifQuery = useQuery<CustomerNotificationItem[]>({
-    queryKey: ['customer-notifications', user?.id],
-    queryFn: () => apiRequest<CustomerNotificationItem[]>('/notifications/me'),
+  const notifQuery = useQuery<{ items: CustomerNotificationItem[]; unreadCount?: number } | CustomerNotificationItem[]>({
+    queryKey: ['customer-notifications', user?.id, category, filter, searchTerm],
+    queryFn: () => {
+      const sp = new URLSearchParams();
+      if (category !== 'ALL') sp.set('category', category);
+      if (filter === 'UNREAD') sp.set('status', 'UNREAD');
+      if (searchTerm.trim()) sp.set('search', searchTerm.trim());
+      sp.set('limit', '50');
+      return apiRequest<{ items: CustomerNotificationItem[]; unreadCount?: number }>(`/notifications?${sp.toString()}`);
+    },
     enabled: Boolean(user?.id),
+  });
+
+  const prefsQuery = useQuery<CustomerNotificationPreferences>({
+    queryKey: ['customer-notification-prefs', user?.id],
+    queryFn: () => apiRequest<CustomerNotificationPreferences>('/notifications/preferences'),
+    enabled: Boolean(user?.id) && prefsOpen,
+  });
+
+  const updatePrefsMutation = useMutation({
+    mutationFn: (payload: CustomerNotificationPreferences) =>
+      apiRequest<CustomerNotificationPreferences>('/notifications/preferences', {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }),
+    onSuccess: () => {
+      setPushBanner('Notification preferences saved.');
+      void queryClient.invalidateQueries({ queryKey: ['customer-notification-prefs'] });
+    },
   });
 
   const markReadMutation = useMutation({
     mutationFn: (id: string) =>
       apiRequest<CustomerNotificationItem>(`/notifications/${id}/read`, { method: 'PATCH' }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['customer-notifications'] });
+    },
+  });
+
+  const archiveMutation = useMutation({
+    mutationFn: (id: string) =>
+      apiRequest<unknown>(`/notifications/${id}/archive`, { method: 'PATCH' }),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['customer-notifications'] });
     },
@@ -60,23 +116,14 @@ function StorefrontNotificationsContent() {
     },
   });
 
-  const sendTestMutation = useMutation({
-    mutationFn: () =>
-      apiRequest<CustomerNotificationItem>('/notifications/test', {
-        method: 'POST',
-        body: JSON.stringify({
-          title: 'Shopixo Web Push Test',
-          body: 'Live notifications across Socket.IO, Inbox & Browser Push are working!',
-        }),
-      }),
-    onSuccess: () => {
-      setPushBanner('Test notification dispatched to your inbox & registered push channels.');
-      void queryClient.invalidateQueries({ queryKey: ['customer-notifications'] });
-    },
-  });
+  const rawServerList = useMemo(() => {
+    const raw = notifQuery.data;
+    if (!raw) return [];
+    return Array.isArray(raw) ? raw : raw.items ?? [];
+  }, [notifQuery.data]);
 
   const mergedItems = useMemo(() => {
-    const serverItems = notifQuery.data ?? [];
+    const serverItems = rawServerList;
     const seen = new Set(serverItems.map((n) => n._id));
     const liveExtras: CustomerNotificationItem[] = liveNotifications
       .filter((n) => n._id && !seen.has(n._id))
@@ -91,9 +138,9 @@ function StorefrontNotificationsContent() {
       }));
     const all = [...liveExtras, ...serverItems];
     return filter === 'UNREAD' ? all.filter((n) => !n.isRead) : all;
-  }, [notifQuery.data, liveNotifications, filter, user?.id]);
+  }, [rawServerList, liveNotifications, filter, user?.id]);
 
-  const unreadCount = (notifQuery.data ?? []).filter((n) => !n.isRead).length;
+  const unreadCount = rawServerList.filter((n) => !n.isRead).length;
 
   const handleEnableBrowserPush = async () => {
     setPushBusy(true);
@@ -151,15 +198,6 @@ function StorefrontNotificationsContent() {
             </Button>
           )}
           <Button
-            variant="outline"
-            size="sm"
-            loading={sendTestMutation.isPending}
-            onClick={() => sendTestMutation.mutate()}
-          >
-            <Send className="h-3.5 w-3.5" />
-            Send Test Alert
-          </Button>
-          <Button
             variant="secondary"
             size="sm"
             disabled={unreadCount === 0}
@@ -169,8 +207,64 @@ function StorefrontNotificationsContent() {
             <CheckCheck className="h-3.5 w-3.5" />
             Mark All Read
           </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setPrefsOpen((v) => !v)}
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            Preferences
+          </Button>
         </div>
       </div>
+
+      {prefsOpen && prefsQuery.data && (
+        <div className="rounded-xl border border-[#E2E8F0] bg-white p-5 shadow-sm space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-bold text-[#0F172A]">Notification Preferences</h2>
+            <span className="text-[11px] text-[#64748B]">Updates sync across Website &amp; Samik App</span>
+          </div>
+          <div className="grid gap-2 sm:grid-cols-3 text-xs">
+            {(
+              [
+                ['ORDER_UPDATE', 'Orders & Dispatch'],
+                ['PAYMENT_UPDATE', 'Payments & Refunds'],
+                ['DELIVERY_UPDATE', 'Live Rider Tracking'],
+                ['RETURN_UPDATE', 'Returns & Exchanges'],
+                ['SUPPORT_UPDATE', 'Support Tickets'],
+                ['PROMOTIONAL_OFFER', 'Offers & Flash Sales'],
+              ] as const
+            ).map(([catKey, label]) => {
+              const checked = prefsQuery.data?.categoryPreferences?.[catKey] !== false;
+              return (
+                <label
+                  key={catKey}
+                  className="flex items-center justify-between rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 cursor-pointer"
+                >
+                  <span className="font-semibold text-[#0F172A]">{label}</span>
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={(e) => {
+                      const nextCats = {
+                        ...(prefsQuery.data?.categoryPreferences || {}),
+                        [catKey]: e.target.checked,
+                      };
+                      updatePrefsMutation.mutate({
+                        categoryPreferences: nextCats,
+                        ...(catKey === 'PROMOTIONAL_OFFER'
+                          ? { promotionalEnabled: e.target.checked }
+                          : {}),
+                      });
+                    }}
+                    className="h-4 w-4 accent-[#0049C9]"
+                  />
+                </label>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {pushBanner && (
         <div className="rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-xs font-medium text-blue-900">
@@ -178,21 +272,48 @@ function StorefrontNotificationsContent() {
         </div>
       )}
 
-      <div className="flex items-center gap-2">
-        {(['ALL', 'UNREAD'] as const).map((tab) => (
-          <button
-            key={tab}
-            type="button"
-            onClick={() => setFilter(tab)}
-            className={`rounded-full px-4 py-1.5 text-xs font-bold cursor-pointer ${
-              filter === tab
-                ? 'bg-[#0049C9] text-white'
-                : 'bg-[#F1F5F9] text-[#475569] hover:bg-[#E2E8F0]'
-            }`}
-          >
-            {tab === 'ALL' ? 'All Notifications' : `Unread (${unreadCount})`}
-          </button>
-        ))}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(['ALL', 'UNREAD'] as const).map((tab) => (
+            <button
+              key={tab}
+              type="button"
+              onClick={() => setFilter(tab)}
+              className={`rounded-full px-3.5 py-1.5 text-xs font-bold cursor-pointer ${
+                filter === tab
+                  ? 'bg-[#0049C9] text-white'
+                  : 'bg-[#F1F5F9] text-[#475569] hover:bg-[#E2E8F0]'
+              }`}
+            >
+              {tab === 'ALL' ? 'All Alerts' : `Unread (${unreadCount})`}
+            </button>
+          ))}
+          {NOTIF_CATEGORIES.map((c) => (
+            <button
+              key={c.key}
+              type="button"
+              onClick={() => setCategory(c.key)}
+              className={`rounded-full px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                category === c.key
+                  ? 'bg-[#0F172A] text-white'
+                  : 'bg-white border border-[#E2E8F0] text-[#475569] hover:bg-[#F8FAFC]'
+              }`}
+            >
+              {c.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex items-center rounded-lg border border-[#E2E8F0] bg-white px-3">
+          <Search className="h-3.5 w-3.5 text-[#64748B]" />
+          <input
+            type="search"
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            placeholder="Search alerts..."
+            className="h-8 w-44 bg-transparent px-2 text-xs focus:outline-none"
+          />
+        </div>
       </div>
 
       {notifQuery.isLoading ? (
@@ -240,7 +361,15 @@ function StorefrontNotificationsContent() {
                 <div className="flex items-center gap-2">
                   {targetHref && (
                     <Link href={targetHref}>
-                      <Button variant="outline" size="sm">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          void apiRequest(`/notifications/${n._id}/click`, { method: 'POST' }).catch(
+                            () => undefined,
+                          );
+                        }}
+                      >
                         View Details
                       </Button>
                     </Link>
@@ -254,6 +383,14 @@ function StorefrontNotificationsContent() {
                       Mark Read
                     </Button>
                   )}
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    title="Archive notification"
+                    onClick={() => archiveMutation.mutate(n._id)}
+                  >
+                    <Archive className="h-3.5 w-3.5" />
+                  </Button>
                 </div>
               </div>
             );

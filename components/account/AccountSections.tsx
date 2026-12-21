@@ -28,8 +28,20 @@ import { Input } from '@/components/ui/Input';
 import { Modal } from '@/components/ui/Modal';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { apiRequest, ApiClientError } from '@/lib/api-client';
+import {
+  formatAddressTypeLabel,
+  SimpleDeliveryAddressFields,
+  type SimpleAddressFormValue,
+} from '@/components/address/SimpleDeliveryAddressFields';
+import {
+  formatPaymentSummary,
+  formatShortOrderDate,
+  getOrderStatusMeta,
+  getSuborderStatusMeta,
+  OrderStatusTracker,
+} from '@/components/orders/OrderStatusTracker';
 import type { AuthUser, CustomerAddress } from '@/lib/types';
-import { formatNpr, NEPAL_PROVINCES } from '@/lib/utils';
+import { formatNpr, resolveDeliveryHubFromPinCode } from '@/lib/utils';
 import { useWishlist } from '@/lib/wishlist';
 
 export interface CustomerProfileData {
@@ -61,6 +73,11 @@ export interface OrderRecordItem {
     status: string;
     payableAmount: string;
     distanceKm: string;
+    createdAt?: string | null;
+    acceptedAt?: string | null;
+    readyForPickupAt?: string | null;
+    dispatchedAt?: string | null;
+    deliveredAt?: string | null;
     items: Array<{ id: string; productTitle: string; variantLabel: string; quantity: number }>;
   }>;
 }
@@ -270,7 +287,7 @@ export function ProfileEditorSection({
 
 export function AccountOrdersSection({ userId }: { userId: string }) {
   const queryClient = useQueryClient();
-  const [statusFilter, setStatusFilter] = useState<'ALL' | 'PLACED' | 'DELIVERED' | 'CANCELLED'>('ALL');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'PLACED' | 'SHIPPED' | 'DELIVERED' | 'CANCELLED'>('ALL');
   const [returnTarget, setReturnTarget] = useState<{ suborderId: string; amount: string } | null>(
     null,
   );
@@ -288,13 +305,20 @@ export function AccountOrdersSection({ userId }: { userId: string }) {
   const filteredOrders =
     statusFilter === 'ALL'
       ? allOrders
-      : allOrders.filter((o) => o.status === statusFilter || o.suborders.some((s) => s.status === statusFilter));
+      : allOrders.filter((o) => {
+          if (statusFilter === 'SHIPPED') {
+            return o.suborders.some((s) =>
+              ['READY_FOR_PICKUP', 'DISPATCHED'].includes(s.status),
+            );
+          }
+          return o.status === statusFilter || o.suborders.some((s) => s.status === statusFilter);
+        });
 
   return (
     <Card>
       <CardHeader
         title="My Orders"
-        subtitle="Track status across every vendor shipment, cancel eligible items, or request returns"
+        subtitle="Track shipping progress, cancel eligible orders, or request a return"
         action={
           <Link href="/orders" className="text-xs font-semibold text-[#0049C9] hover:underline">
             Full Orders View ↗
@@ -314,14 +338,22 @@ export function AccountOrdersSection({ userId }: { userId: string }) {
           </div>
         )}
         <div className="flex flex-wrap gap-2">
-          {(['ALL', 'PLACED', 'DELIVERED', 'CANCELLED'] as const).map((st) => (
+          {(
+            [
+              { key: 'ALL', label: 'All Orders' },
+              { key: 'PLACED', label: 'Placed' },
+              { key: 'SHIPPED', label: 'Shipped & Out for Delivery' },
+              { key: 'DELIVERED', label: 'Delivered' },
+              { key: 'CANCELLED', label: 'Cancelled' },
+            ] as const
+          ).map((tab) => (
             <Button
-              key={st}
+              key={tab.key}
               size="sm"
-              variant={statusFilter === st ? 'primary' : 'outline'}
-              onClick={() => setStatusFilter(st)}
+              variant={statusFilter === tab.key ? 'primary' : 'outline'}
+              onClick={() => setStatusFilter(tab.key)}
             >
-              {st}
+              {tab.label}
             </Button>
           ))}
         </div>
@@ -330,11 +362,8 @@ export function AccountOrdersSection({ userId }: { userId: string }) {
           <Skeleton className="h-44 w-full" />
         ) : ordersQuery.isError ? (
           <div className="rounded-lg border border-amber-200 bg-amber-50 p-5 text-xs text-amber-900 space-y-2">
-            <p className="font-bold">Orders ledger temporarily unavailable</p>
-            <p>
-              Orders require PostgreSQL (`order-service`). Once PostgreSQL credentials & Prisma
-              migrations are active, your complete order timeline appears here.
-            </p>
+            <p className="font-bold">Unable to load your orders right now</p>
+            <p>Please check your connection and try again.</p>
             <div className="pt-1 flex gap-2">
               <Button size="sm" variant="outline" onClick={() => void ordersQuery.refetch()}>
                 Retry
@@ -354,105 +383,121 @@ export function AccountOrdersSection({ userId }: { userId: string }) {
           />
         ) : (
           <div className="space-y-4">
-            {filteredOrders.map((order) => (
-              <div
-                key={order.id}
-                className="rounded-lg border border-[var(--border-hairline)] bg-white overflow-hidden"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2 bg-[#F8FAFC] px-4 py-3 border-b border-[var(--border-hairline)]">
-                  <div className="text-xs">
-                    <span className="font-mono font-bold text-[#0F172A]">{order.orderNumber}</span>
-                    <span className="ml-2 text-[var(--ink-muted)]">
-                      Placed {new Date(order.createdAt).toLocaleDateString()} · {order.paymentMethod} (
-                      {order.paymentStatus})
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <Badge tone={order.status === 'DELIVERED' ? 'emerald' : 'blue'}>
-                      {order.status}
-                    </Badge>
-                    <span className="text-sm font-bold tabular-nums">
-                      {formatNpr(order.finalPayableAmount)}
-                    </span>
-                  </div>
-                </div>
-
-                <div className="divide-y divide-[var(--border-hairline)]">
-                  {order.suborders.map((sub) => (
-                    <div
-                      key={sub.id}
-                      className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs"
-                    >
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono font-semibold">{sub.suborderNumber}</span>
-                          <Badge
-                            tone={
-                              sub.status === 'DELIVERED'
-                                ? 'emerald'
-                                : sub.status === 'CANCELLED'
-                                  ? 'danger'
-                                  : 'amber'
-                            }
-                          >
-                            {sub.status}
-                          </Badge>
-                        </div>
-                        <p className="mt-1 text-[var(--ink-secondary)]">
-                          {sub.items.map((i) => `${i.productTitle} x${i.quantity}`).join(', ')}
-                        </p>
-                      </div>
-
-                      <div className="flex items-center gap-2">
-                        <span className="font-bold tabular-nums">{formatNpr(sub.payableAmount)}</span>
-                        {['PLACED', 'ACCEPTED', 'PROCESSING'].includes(sub.status) && (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            loading={actionBusy === sub.id}
-                            onClick={async () => {
-                              setActionBusy(sub.id);
-                              setActionMsg(null);
-                              try {
-                                await apiRequest(`/orders/${order.id}/cancel`, {
-                                  method: 'POST',
-                                  body: JSON.stringify({
-                                    suborderId: sub.id,
-                                    reason: 'Cancelled by customer',
-                                  }),
-                                });
-                                await queryClient.invalidateQueries({ queryKey: ['orders'] });
-                                setActionMsg({ type: 'ok', text: `Cancelled shipment ${sub.suborderNumber}.` });
-                              } catch (err) {
-                                setActionMsg({
-                                  type: 'err',
-                                  text: err instanceof ApiClientError ? err.message : 'Unable to cancel order',
-                                });
-                              } finally {
-                                setActionBusy(null);
-                              }
-                            }}
-                          >
-                            Cancel
-                          </Button>
-                        )}
-                        {sub.status === 'DELIVERED' && (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() =>
-                              setReturnTarget({ suborderId: sub.id, amount: sub.payableAmount })
-                            }
-                          >
-                            Return
-                          </Button>
-                        )}
-                      </div>
+            {filteredOrders.map((order) => {
+              const orderMeta = getOrderStatusMeta(order.status);
+              const placedDate = formatShortOrderDate(order.createdAt);
+              return (
+                <div
+                  key={order.id}
+                  className="rounded-lg border border-[var(--border-hairline)] bg-white overflow-hidden"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 bg-[#F8FAFC] px-4 py-3 border-b border-[var(--border-hairline)]">
+                    <div className="text-xs">
+                      <span className="font-bold text-[#0F172A]">Order #{order.orderNumber}</span>
+                      <span className="ml-2 text-[var(--ink-muted)]">
+                        {placedDate ? `Placed on ${placedDate} · ` : ''}
+                        {formatPaymentSummary(order.paymentMethod, order.paymentStatus)}
+                      </span>
                     </div>
-                  ))}
+                    <div className="flex items-center gap-2">
+                      <Badge tone={orderMeta.tone}>{orderMeta.label}</Badge>
+                      <span className="text-sm font-bold tabular-nums">
+                        {formatNpr(order.finalPayableAmount)}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="divide-y divide-[var(--border-hairline)]">
+                    {order.suborders.map((sub, subIdx) => {
+                      const subMeta = getSuborderStatusMeta(sub.status);
+                      return (
+                        <div key={sub.id} className="space-y-2.5 px-4 py-3.5 text-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-3">
+                            <div>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-bold text-[#0F172A]">
+                                  {order.suborders.length > 1
+                                    ? `Package ${subIdx + 1} of ${order.suborders.length}`
+                                    : 'Delivery Progress'}
+                                </span>
+                                <span className="font-mono text-[11px] text-[var(--ink-muted)]">
+                                  #{sub.suborderNumber}
+                                </span>
+                                <Badge tone={subMeta.tone}>{subMeta.label}</Badge>
+                              </div>
+                              <p className="mt-1 text-[var(--ink-secondary)]">
+                                {sub.items.map((i) => `${i.productTitle} x${i.quantity}`).join(', ')}
+                              </p>
+                            </div>
+
+                            <div className="flex items-center gap-2">
+                              <span className="font-bold tabular-nums">{formatNpr(sub.payableAmount)}</span>
+                              {['PLACED', 'ACCEPTED', 'PROCESSING'].includes(sub.status) && (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  loading={actionBusy === sub.id}
+                                  onClick={async () => {
+                                    setActionBusy(sub.id);
+                                    setActionMsg(null);
+                                    try {
+                                      await apiRequest(`/orders/${order.id}/cancel`, {
+                                        method: 'POST',
+                                        body: JSON.stringify({
+                                          suborderId: sub.id,
+                                          reason: 'Cancelled by customer',
+                                        }),
+                                      });
+                                      await queryClient.invalidateQueries({ queryKey: ['orders'] });
+                                      setActionMsg({
+                                        type: 'ok',
+                                        text: `Your order #${sub.suborderNumber} has been cancelled.`,
+                                      });
+                                    } catch (err) {
+                                      setActionMsg({
+                                        type: 'err',
+                                        text: err instanceof ApiClientError ? err.message : 'Unable to cancel order',
+                                      });
+                                    } finally {
+                                      setActionBusy(null);
+                                    }
+                                  }}
+                                >
+                                  Cancel Order
+                                </Button>
+                              )}
+                              {sub.status === 'DELIVERED' && (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() =>
+                                    setReturnTarget({ suborderId: sub.id, amount: sub.payableAmount })
+                                  }
+                                >
+                                  Return
+                                </Button>
+                              )}
+                            </div>
+                          </div>
+
+                          <OrderStatusTracker
+                            compact
+                            status={sub.status}
+                            timestamps={{
+                              createdAt: sub.createdAt ?? order.createdAt,
+                              acceptedAt: sub.acceptedAt,
+                              readyForPickupAt: sub.readyForPickupAt,
+                              dispatchedAt: sub.dispatchedAt,
+                              deliveredAt: sub.deliveredAt,
+                            }}
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
 
@@ -512,16 +557,16 @@ export function AccountOrdersSection({ userId }: { userId: string }) {
 
 export function AccountAddressesSection({ user }: { user: AuthUser }) {
   const queryClient = useQueryClient();
+  const { deliveryZone } = useAppContext();
   const [showAddForm, setShowAddForm] = useState(false);
-  const [fullName, setFullName] = useState(user.fullName || '');
-  const [phone, setPhone] = useState(user.phone || '+9779801234567');
-  const [province, setProvince] = useState<string>('Bagmati');
-  const [district, setDistrict] = useState('Kathmandu');
-  const [municipality, setMunicipality] = useState('Kathmandu Metropolitan City');
-  const [wardNumber, setWardNumber] = useState(10);
-  const [street, setStreet] = useState('');
-  const [landmark, setLandmark] = useState('');
-  const [label, setLabel] = useState<'HOME' | 'OFFICE' | 'OTHER'>('HOME');
+  const [addressForm, setAddressForm] = useState<SimpleAddressFormValue>({
+    fullName: user.fullName || '',
+    phone: user.phone || '',
+    street: '',
+    pinCode: '',
+    landmark: '',
+    addressType: 'HOME',
+  });
   const [isDefault, setIsDefault] = useState(false);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -536,25 +581,33 @@ export function AccountAddressesSection({ user }: { user: AuthUser }) {
     setBusy(true);
     setErrorMsg(null);
     try {
+      const hub = resolveDeliveryHubFromPinCode(addressForm.pinCode, deliveryZone);
       await apiRequest('/addresses', {
         method: 'POST',
         body: JSON.stringify({
-          fullName: fullName.trim(),
-          phone: phone.trim(),
-          province,
-          district: district.trim(),
-          municipality: municipality.trim(),
-          wardNumber: Number(wardNumber),
-          street: street.trim(),
-          landmark: landmark.trim() || undefined,
-          label,
+          fullName: addressForm.fullName.trim(),
+          phone: addressForm.phone.trim(),
+          street: addressForm.street.trim(),
+          pinCode: addressForm.pinCode.trim(),
+          landmark: addressForm.landmark.trim() || undefined,
+          label: addressForm.addressType,
+          addressType: addressForm.addressType,
+          province: hub.province,
+          district: hub.district,
+          municipality: `PIN ${addressForm.pinCode.trim()}`,
+          wardNumber: 1,
+          latitude: hub.lat,
+          longitude: hub.lng,
           isDefault,
-          latitude: 27.7172,
-          longitude: 85.324,
         }),
       });
-      setStreet('');
-      setLandmark('');
+      setAddressForm((prev) => ({
+        ...prev,
+        street: '',
+        pinCode: '',
+        landmark: '',
+        addressType: 'HOME',
+      }));
       setShowAddForm(false);
       await queryClient.invalidateQueries({ queryKey: ['addresses'] });
     } catch (err) {
@@ -568,7 +621,7 @@ export function AccountAddressesSection({ user }: { user: AuthUser }) {
     <Card>
       <CardHeader
         title="Manage Delivery Addresses"
-        subtitle="Saved Nepal delivery addresses used at Samik Shopping Checkout"
+        subtitle="Saved delivery addresses used at Samik Shopping Checkout"
         action={
           <Button size="sm" onClick={() => setShowAddForm((v) => !v)}>
             <Plus className="h-3.5 w-3.5" /> {showAddForm ? 'Close Form' : 'Add New Address'}
@@ -587,38 +640,11 @@ export function AccountAddressesSection({ user }: { user: AuthUser }) {
             onSubmit={handleCreateAddress}
             className="grid gap-3 rounded-lg border border-[#BED4FA] bg-[#E8F0FE]/40 p-4 sm:grid-cols-2"
           >
-            <Input label="Recipient Full Name" value={fullName} onChange={(e) => setFullName(e.target.value)} required />
-            <Input label="Nepal Phone (+977)" value={phone} onChange={(e) => setPhone(e.target.value)} required />
-            <div className="space-y-1.5">
-              <label className="block text-xs font-semibold uppercase tracking-wide text-[var(--ink-secondary)]">
-                Province
-              </label>
-              <select
-                value={province}
-                onChange={(e) => setProvince(e.target.value)}
-                className="h-10 w-full rounded-md border border-[var(--border-hairline)] bg-white px-3 text-sm"
-              >
-                {NEPAL_PROVINCES.map((p) => (
-                  <option key={p} value={p}>
-                    {p} Province
-                  </option>
-                ))}
-              </select>
-            </div>
-            <Input label="District" value={district} onChange={(e) => setDistrict(e.target.value)} required />
-            <Input label="Municipality" value={municipality} onChange={(e) => setMunicipality(e.target.value)} required />
-            <Input label="Ward Number" type="number" min={1} max={35} value={wardNumber} onChange={(e) => setWardNumber(Number(e.target.value))} required />
-            <Input label="Street / Tole" value={street} onChange={(e) => setStreet(e.target.value)} required />
-            <Input label="Landmark (Optional)" value={landmark} onChange={(e) => setLandmark(e.target.value)} />
-            <div className="flex items-center gap-4 text-xs">
-              {(['HOME', 'OFFICE', 'OTHER'] as const).map((lbl) => (
-                <label key={lbl} className="flex items-center gap-1.5 font-semibold">
-                  <input type="radio" checked={label === lbl} onChange={() => setLabel(lbl)} />
-                  {lbl}
-                </label>
-              ))}
-            </div>
-            <label className="flex items-center gap-2 text-xs font-semibold">
+            <SimpleDeliveryAddressFields
+              value={addressForm}
+              onChange={(patch) => setAddressForm((prev) => ({ ...prev, ...patch }))}
+            />
+            <label className="sm:col-span-2 flex items-center gap-2 text-xs font-semibold">
               <input type="checkbox" checked={isDefault} onChange={(e) => setIsDefault(e.target.checked)} />
               Set as default delivery address
             </label>
@@ -639,7 +665,7 @@ export function AccountAddressesSection({ user }: { user: AuthUser }) {
           <EmptyState
             icon={MapPin}
             title="No saved addresses yet"
-            description="Add a Nepal delivery address for faster checkout and COD eligibility calculation."
+            description="Add a delivery address for faster checkout."
           />
         ) : (
           <div className="space-y-3">
@@ -650,13 +676,14 @@ export function AccountAddressesSection({ user }: { user: AuthUser }) {
               >
                 <div className="space-y-1">
                   <div className="flex items-center gap-2">
-                    <Badge tone="neutral">{a.label || 'HOME'}</Badge>
+                    <Badge tone="neutral">{formatAddressTypeLabel(a.label || a.addressType)}</Badge>
                     <span className="font-bold text-sm text-[#0F172A]">{a.fullName}</span>
                     <span className="font-mono text-[var(--ink-secondary)]">{a.phone}</span>
                     {a.isDefault && <Badge tone="emerald">Default</Badge>}
                   </div>
                   <p className="text-[var(--ink-secondary)]">
-                    {a.street}, Ward {a.wardNumber}, {a.municipality}, {a.district}, {a.province}
+                    {a.street}
+                    {a.pinCode ? ` · Pincode ${a.pinCode}` : ''}
                     {a.landmark ? ` (Near ${a.landmark})` : ''}
                   </p>
                 </div>

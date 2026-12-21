@@ -3,7 +3,7 @@
 import React, { Suspense, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { CreditCard, Package, RefreshCcw, RotateCcw } from 'lucide-react';
+import { AlertTriangle, CreditCard, Package, RefreshCcw, RotateCcw, ShieldCheck, Truck } from 'lucide-react';
 import { RoleRouteGuard } from '@/components/auth/RoleRouteGuard';
 import { useAppContext } from '@/components/providers/AppProviders';
 import { Badge } from '@/components/ui/Badge';
@@ -20,6 +20,13 @@ import {
   useGetReturnPoliciesQuery,
   useSubmitReturnRequestMutation,
 } from '@/store/platformApi';
+import {
+  formatPaymentSummary,
+  formatShortOrderDate,
+  getOrderStatusMeta,
+  getSuborderStatusMeta,
+  OrderStatusTracker,
+} from '@/components/orders/OrderStatusTracker';
 import { apiRequest, ApiClientError } from '@/lib/api-client';
 import { formatNpr } from '@/lib/utils';
 
@@ -38,6 +45,11 @@ interface OrderRecord {
     status: string;
     payableAmount: string;
     distanceKm: string;
+    createdAt?: string | null;
+    acceptedAt?: string | null;
+    readyForPickupAt?: string | null;
+    dispatchedAt?: string | null;
+    deliveredAt?: string | null;
     items: Array<{
       id: string;
       productTitle: string;
@@ -49,6 +61,136 @@ interface OrderRecord {
   }>;
 }
 
+interface CustomerSuborderTrackingItem {
+  deliveryId?: string;
+  deliveryNumber?: string;
+  suborderId: string;
+  status: string;
+  preparationStatus?: string;
+  estimatedPackingMinutes?: number;
+  packingReadyAt?: string;
+  packingDelayReason?: string;
+  partnerDisplayName?: string;
+  partnerVehicleType?: string;
+  partnerEstimatedArrivalAt?: string;
+  handoverStatus?: string;
+  customerConfirmedAt?: string;
+  handoverConfirmedAt?: string;
+  handoverIssueReason?: string;
+  canConfirmHandover?: boolean;
+  liveLocation?: { lat?: number; lng?: number; latitude?: number; longitude?: number } | null;
+}
+
+function StorefrontOrderTrackingRow({
+  suborderId,
+  orderId,
+  subStatus,
+  tracking,
+  onConfirm,
+  onOpenIssue,
+  confirming,
+}: {
+  suborderId: string;
+  orderId: string;
+  subStatus: string;
+  tracking?: CustomerSuborderTrackingItem;
+  onConfirm: (orderId: string, suborderId: string) => void;
+  onOpenIssue: (orderId: string, suborderId: string) => void;
+  confirming: boolean;
+}) {
+  const status = (tracking?.status || subStatus || '').toUpperCase();
+  const canConfirm =
+    (status === 'DELIVERED' || status === 'REACHED_CUSTOMER' || subStatus === 'DELIVERED') &&
+    tracking?.handoverStatus !== 'CUSTOMER_CONFIRMED_RECEIVED' &&
+    tracking?.handoverStatus !== 'ISSUE_REPORTED';
+
+  return (
+    <div className="space-y-2">
+      {tracking && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-[#E2E8F0] bg-white px-3 py-2 text-[11px] text-[#475569]">
+          <div className="flex flex-wrap items-center gap-2">
+            <Truck className="h-3.5 w-3.5 text-[#0049C9]" />
+            <span className="font-semibold text-[#0F172A]">
+              Dispatch: {tracking.status.replace(/_/g, ' ')}
+            </span>
+            {tracking.preparationStatus && (
+              <span>· Prep: {tracking.preparationStatus.replace(/_/g, ' ')}</span>
+            )}
+            {tracking.packingReadyAt && (
+              <span>· Ready ~{new Date(tracking.packingReadyAt).toLocaleTimeString()}</span>
+            )}
+          </div>
+          {tracking.partnerDisplayName && (
+            <span>
+              Rider: <strong>{tracking.partnerDisplayName}</strong>
+              {tracking.partnerEstimatedArrivalAt
+                ? ` · ETA ${new Date(tracking.partnerEstimatedArrivalAt).toLocaleTimeString()}`
+                : ''}
+            </span>
+          )}
+        </div>
+      )}
+
+      {tracking?.handoverStatus === 'CUSTOMER_CONFIRMED_RECEIVED' ? (
+        <div className="inline-flex items-center gap-1.5 rounded border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800">
+          <ShieldCheck className="h-3.5 w-3.5" />
+          Confirmed: Package safely received
+        </div>
+      ) : tracking?.handoverStatus === 'ISSUE_REPORTED' ? (
+        <div className="inline-flex items-center gap-1.5 rounded border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-800">
+          <AlertTriangle className="h-3.5 w-3.5" />
+          Problem Reported ({tracking.handoverIssueReason || 'Support notified'})
+        </div>
+      ) : canConfirm ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            size="sm"
+            loading={confirming}
+            onClick={() => onConfirm(orderId, suborderId)}
+          >
+            <ShieldCheck className="h-3.5 w-3.5" /> Confirm Product Received
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => onOpenIssue(orderId, suborderId)}
+          >
+            <AlertTriangle className="h-3.5 w-3.5 text-rose-600" /> Report a Problem
+          </Button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function StorefrontOrderLiveCardWrapper({
+  order,
+  children,
+}: {
+  order: OrderRecord;
+  children: (trackingMap: Map<string, CustomerSuborderTrackingItem>) => React.ReactNode;
+}) {
+  const trackingQuery = useQuery({
+    queryKey: ['customer-order-tracking', order.id],
+    queryFn: () =>
+      apiRequest<{
+        orderId: string;
+        shipments?: CustomerSuborderTrackingItem[];
+        suborders?: CustomerSuborderTrackingItem[];
+      }>(
+        `/deliveries/customer/orders/${order.id}/tracking`,
+      ),
+    refetchInterval: order.status === 'DELIVERED' || order.status === 'CANCELLED' ? false : 15000,
+    retry: false,
+  });
+
+  const trackingMap = new Map<string, CustomerSuborderTrackingItem>();
+  for (const s of trackingQuery.data?.shipments || trackingQuery.data?.suborders || []) {
+    if (s.suborderId) trackingMap.set(s.suborderId, s);
+  }
+  return <>{children(trackingMap)}</>;
+}
+
 function OrdersContent() {
   const router = useRouter();
   const { user } = useAppContext();
@@ -56,6 +198,15 @@ function OrdersContent() {
   const params = useSearchParams();
   const createdOrderNum = params.get('created');
   const paymentNotice = params.get('payment_notice');
+
+  const [handoverIssueTarget, setHandoverIssueTarget] = useState<{
+    orderId: string;
+    suborderId: string;
+  } | null>(null);
+  const [handoverIssueReason, setHandoverIssueReason] = useState('DAMAGED_ITEM');
+  const [handoverIssueDesc, setHandoverIssueDesc] = useState('');
+  const [confirmingSuborderId, setConfirmingSuborderId] = useState<string | null>(null);
+  const [reportingIssueBusy, setReportingIssueBusy] = useState(false);
 
   const [returnTarget, setReturnTarget] = useState<{
     suborderId: string;
@@ -112,9 +263,9 @@ function OrdersContent() {
     <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6 space-y-6">
       <div className="border-b border-[var(--border-hairline)] pb-4 flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold">My Orders, Payments &amp; Returns</h1>
+          <h1 className="text-2xl font-bold">My Orders</h1>
           <p className="text-xs text-[var(--ink-secondary)]">
-            Return window: {activePolicy?.returnWindowDays ?? 7} days from delivery · Backend-validated refunds, replacements &amp; exchanges
+            Track order status, shipping progress, payments, and easy {activePolicy?.returnWindowDays ?? 7}-day returns
           </p>
         </div>
         <Button variant="outline" size="sm" onClick={() => router.push('/products')}>
@@ -123,8 +274,13 @@ function OrdersContent() {
       </div>
 
       {createdOrderNum && (
-        <div className="rounded-md border border-[#bce5df] bg-[var(--trust-emerald-soft)] p-4 text-sm font-semibold text-[var(--trust-emerald)]">
-          Order {createdOrderNum} created successfully. Each seller fulfillment branch is tracked independently below.
+        <div className="rounded-md border border-[#bce5df] bg-[var(--trust-emerald-soft)] p-4 text-sm text-[var(--trust-emerald)]">
+          <p className="font-semibold">
+            Thank you! Your order <span className="font-bold">#{createdOrderNum}</span> has been placed.
+          </p>
+          <p className="mt-0.5 text-xs font-normal opacity-90">
+            Track your live order progress and delivery updates below.
+          </p>
         </div>
       )}
 
@@ -164,15 +320,19 @@ function OrdersContent() {
               order.paymentMethod !== 'COD' &&
               order.paymentStatus !== 'PAID' &&
               order.status !== 'CANCELLED';
+            const orderMeta = getOrderStatusMeta(order.status);
+            const placedDate = formatShortOrderDate(order.createdAt);
 
             return (
-              <Card key={order.id}>
+              <StorefrontOrderLiveCardWrapper key={order.id} order={order}>
+                {(trackingMap) => (
+                  <Card>
                 <CardHeader
-                  title={`Order ${order.orderNumber}`}
-                  subtitle={`${order.paymentMethod} · Payment ${order.paymentStatus}`}
+                  title={`Order #${order.orderNumber}`}
+                  subtitle={`${placedDate ? `Placed on ${placedDate} · ` : ''}${formatPaymentSummary(order.paymentMethod, order.paymentStatus)}`}
                   action={
                     <div className="flex flex-wrap items-center gap-2">
-                      <Badge tone="neutral">{order.status}</Badge>
+                      <Badge tone={orderMeta.tone}>{orderMeta.label}</Badge>
                       <span className="text-sm font-bold tabular-nums">
                         {formatNpr(order.finalPayableAmount)}
                       </span>
@@ -202,110 +362,165 @@ function OrdersContent() {
                             }
                           }}
                         >
-                          <CreditCard className="h-3.5 w-3.5" /> Pay / Retry
+                          <CreditCard className="h-3.5 w-3.5" /> Pay Now
                         </Button>
                       )}
                     </div>
                   }
                 />
                 <CardBody className="space-y-3">
-                  {order.suborders.map((sub) => (
-                    <div
-                      key={sub.id}
-                      className="space-y-2 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-canvas)] p-3.5"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono text-xs font-bold">{sub.suborderNumber}</span>
-                          <Badge tone={sub.status === 'DELIVERED' ? 'emerald' : 'amber'}>
-                            {sub.status}
-                          </Badge>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs font-bold tabular-nums">
-                            {formatNpr(sub.payableAmount)}
-                          </span>
-                          {['PLACED', 'ACCEPTED', 'PROCESSING'].includes(sub.status) && (
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              onClick={async () => {
-                                await apiRequest(`/orders/${order.id}/cancel`, {
-                                  method: 'POST',
-                                  body: JSON.stringify({
-                                    suborderId: sub.id,
-                                    reason: 'Cancelled by customer',
-                                  }),
-                                });
-                                await queryClient.invalidateQueries({ queryKey: ['orders'] });
-                              }}
-                            >
-                              Cancel
-                            </Button>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="space-y-1.5 pt-1">
-                        {sub.items.map((item) => (
-                          <div
-                            key={item.id}
-                            className="flex flex-wrap items-center justify-between gap-2 rounded bg-white px-3 py-2 text-xs border border-[var(--border-hairline)]"
-                          >
-                            <div>
-                              <span className="font-semibold text-[var(--ink-primary)]">
-                                {item.productTitle}
-                              </span>
-                              <span className="ml-2 text-[var(--ink-secondary)]">
-                                {item.variantLabel} × {item.quantity} ({formatNpr(item.unitSellingPrice)})
-                              </span>
-                            </div>
-                            {sub.status === 'DELIVERED' && (
-                              <div className="flex gap-1.5">
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  onClick={() => {
-                                    setResolutionType('REFUND');
-                                    setReturnQty(item.quantity);
-                                    setReturnTarget({
+                  {order.suborders.map((sub, subIdx) => {
+                    const subMeta = getSuborderStatusMeta(sub.status);
+                    const shipmentLabel =
+                      order.suborders.length > 1
+                        ? `Package ${subIdx + 1} of ${order.suborders.length}`
+                        : 'Delivery Progress';
+                    return (
+                      <div
+                        key={sub.id}
+                        className="space-y-3 rounded-md border border-[var(--border-hairline)] bg-[var(--surface-canvas)] p-3.5"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-xs font-bold text-[var(--ink-primary)]">
+                              {shipmentLabel}
+                            </span>
+                            <span className="font-mono text-[11px] text-[var(--ink-muted)]">
+                              #{sub.suborderNumber}
+                            </span>
+                            <Badge tone={subMeta.tone}>{subMeta.label}</Badge>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs font-bold tabular-nums">
+                              {formatNpr(sub.payableAmount)}
+                            </span>
+                            {['PLACED', 'ACCEPTED', 'PROCESSING'].includes(sub.status) && (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={async () => {
+                                  await apiRequest(`/orders/${order.id}/cancel`, {
+                                    method: 'POST',
+                                    body: JSON.stringify({
                                       suborderId: sub.id,
-                                      orderItemId: item.id,
-                                      itemTitle: item.productTitle,
-                                      maxQty: item.quantity,
-                                      unitPrice: Number(item.unitSellingPrice || sub.payableAmount),
-                                    });
-                                  }}
-                                >
-                                  <RotateCcw className="h-3 w-3" /> Return / Refund
-                                </Button>
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  onClick={() => {
-                                    setResolutionType('REPLACEMENT');
-                                    setReturnQty(1);
-                                    setTargetVariantId(item.variantId);
-                                    setReturnTarget({
-                                      suborderId: sub.id,
-                                      orderItemId: item.id,
-                                      itemTitle: item.productTitle,
-                                      maxQty: item.quantity,
-                                      unitPrice: Number(item.unitSellingPrice || sub.payableAmount),
-                                    });
-                                  }}
-                                >
-                                  <RefreshCcw className="h-3 w-3" /> Replace / Exchange
-                                </Button>
-                              </div>
+                                      reason: 'Cancelled by customer',
+                                    }),
+                                  });
+                                  await queryClient.invalidateQueries({ queryKey: ['orders'] });
+                                }}
+                              >
+                                Cancel Order
+                              </Button>
                             )}
                           </div>
-                        ))}
+                        </div>
+
+                        <OrderStatusTracker
+                          status={sub.status}
+                          timestamps={{
+                            createdAt: sub.createdAt ?? order.createdAt,
+                            acceptedAt: sub.acceptedAt,
+                            readyForPickupAt: sub.readyForPickupAt,
+                            dispatchedAt: sub.dispatchedAt,
+                            deliveredAt: sub.deliveredAt,
+                          }}
+                        />
+
+                        <StorefrontOrderTrackingRow
+                          suborderId={sub.id}
+                          orderId={order.id}
+                          subStatus={sub.status}
+                          tracking={trackingMap.get(sub.id)}
+                          confirming={confirmingSuborderId === sub.id}
+                          onConfirm={async (ordId, subId) => {
+                            setConfirmingSuborderId(subId);
+                            try {
+                              await apiRequest(`/deliveries/customer/suborders/${subId}/confirm-handover`, {
+                                method: 'POST',
+                                body: JSON.stringify({ confirmationMethod: 'IN_APP_BUTTON' }),
+                              });
+                              setReturnFeedback('Delivery receipt confirmed! Thank you.');
+                              await queryClient.invalidateQueries({
+                                queryKey: ['customer-order-tracking', ordId],
+                              });
+                            } catch (err) {
+                              setReturnFeedback(
+                                err instanceof ApiClientError ? err.message : 'Unable to confirm receipt',
+                              );
+                            } finally {
+                              setConfirmingSuborderId(null);
+                            }
+                          }}
+                          onOpenIssue={(ordId, subId) => {
+                            setHandoverIssueTarget({ orderId: ordId, suborderId: subId });
+                            setHandoverIssueReason('DAMAGED_ITEM');
+                            setHandoverIssueDesc('');
+                          }}
+                        />
+
+                        <div className="space-y-1.5">
+                          {sub.items.map((item) => (
+                            <div
+                              key={item.id}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded bg-white px-3 py-2 text-xs border border-[var(--border-hairline)]"
+                            >
+                              <div>
+                                <span className="font-semibold text-[var(--ink-primary)]">
+                                  {item.productTitle}
+                                </span>
+                                <span className="ml-2 text-[var(--ink-secondary)]">
+                                  {item.variantLabel} × {item.quantity} ({formatNpr(item.unitSellingPrice)})
+                                </span>
+                              </div>
+                              {sub.status === 'DELIVERED' && (
+                                <div className="flex gap-1.5">
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={() => {
+                                      setResolutionType('REFUND');
+                                      setReturnQty(item.quantity);
+                                      setReturnTarget({
+                                        suborderId: sub.id,
+                                        orderItemId: item.id,
+                                        itemTitle: item.productTitle,
+                                        maxQty: item.quantity,
+                                        unitPrice: Number(item.unitSellingPrice || sub.payableAmount),
+                                      });
+                                    }}
+                                  >
+                                    <RotateCcw className="h-3 w-3" /> Return / Refund
+                                  </Button>
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={() => {
+                                      setResolutionType('REPLACEMENT');
+                                      setReturnQty(1);
+                                      setTargetVariantId(item.variantId);
+                                      setReturnTarget({
+                                        suborderId: sub.id,
+                                        orderItemId: item.id,
+                                        itemTitle: item.productTitle,
+                                        maxQty: item.quantity,
+                                        unitPrice: Number(item.unitSellingPrice || sub.payableAmount),
+                                      });
+                                    }}
+                                  >
+                                    <RefreshCcw className="h-3 w-3" /> Replace / Exchange
+                                  </Button>
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </CardBody>
               </Card>
+                )}
+              </StorefrontOrderLiveCardWrapper>
             );
           })}
         </div>
@@ -315,8 +530,8 @@ function OrdersContent() {
       {(myReturnsQuery.data?.returns?.length ?? 0) > 0 && (
         <Card>
           <CardHeader
-            title="My Returns, Warehouse QC &amp; Replacements"
-            subtitle="Live tracking for reverse pickup, inspection results &amp; refunds"
+            title="My Returns &amp; Replacements"
+            subtitle="Track pickup, quality check, and refund status"
           />
           <CardBody className="space-y-3">
             {myReturnsQuery.data!.returns.map((ret) => {
@@ -331,6 +546,11 @@ function OrdersContent() {
                 pickupSlot?: string | null;
                 createdAt: string;
               };
+              const readableText = (raw: string) =>
+                raw
+                  .replace(/_/g, ' ')
+                  .toLowerCase()
+                  .replace(/\b\w/g, (c) => c.toUpperCase());
               return (
                 <div
                   key={r.id}
@@ -338,14 +558,18 @@ function OrdersContent() {
                 >
                   <div>
                     <div className="flex items-center gap-2">
-                      <span className="font-mono font-bold">{r.resolutionType}</span>
+                      <span className="font-bold text-[var(--ink-primary)]">
+                        {readableText(r.resolutionType)}
+                      </span>
                       <Badge tone={r.status === 'REFUNDED' ? 'emerald' : r.status === 'REJECTED' ? 'danger' : 'amber'}>
-                        {r.status}
+                        {readableText(r.status)}
                       </Badge>
-                      {r.inspectionStatus && <Badge tone="neutral">QC: {r.inspectionStatus}</Badge>}
+                      {r.inspectionStatus && (
+                        <Badge tone="neutral">Quality Check: {readableText(r.inspectionStatus)}</Badge>
+                      )}
                     </div>
                     <p className="mt-1 text-[var(--ink-secondary)]">
-                      Reason: {r.reason} · Pickup Slot: {r.pickupSlot || 'Pending'}
+                      Reason: {readableText(r.reason)} · Pickup: {r.pickupSlot || 'To be scheduled'}
                     </p>
                   </div>
                   <div className="text-right font-bold tabular-nums">
@@ -489,6 +713,78 @@ function OrdersContent() {
             }}
           >
             Confirm &amp; Submit {resolutionType}
+          </Button>
+        </div>
+      </Modal>
+
+      <Modal
+        open={Boolean(handoverIssueTarget)}
+        onClose={() => setHandoverIssueTarget(null)}
+        title="Report Delivery Handover Problem"
+      >
+        <div className="space-y-4">
+          <div className="space-y-1.5">
+            <label className="block text-xs font-semibold uppercase tracking-wide text-[var(--ink-secondary)]">
+              Issue Category
+            </label>
+            <select
+              value={handoverIssueReason}
+              onChange={(e) => setHandoverIssueReason(e.target.value)}
+              className="h-10 w-full rounded-md border border-[var(--border-hairline)] bg-white px-3 text-sm"
+            >
+              <option value="DAMAGED_ITEM">Package / Item Damaged</option>
+              <option value="WRONG_ITEM">Wrong Item Delivered</option>
+              <option value="MISSING_ITEMS">Missing Item in Parcel</option>
+              <option value="NOT_RECEIVED">Marked Delivered But Not Received</option>
+              <option value="RIDER_BEHAVIOUR">Rider Conduct / Dispute</option>
+            </select>
+          </div>
+          <textarea
+            value={handoverIssueDesc}
+            onChange={(e) => setHandoverIssueDesc(e.target.value)}
+            rows={3}
+            placeholder="Describe what happened so Customer Support & Dispatch can help..."
+            className="w-full rounded-md border border-[var(--border-hairline)] p-3 text-sm"
+          />
+          <Button
+            fullWidth
+            variant="danger"
+            loading={reportingIssueBusy}
+            disabled={handoverIssueDesc.trim().length < 5}
+            onClick={async () => {
+              if (!handoverIssueTarget) return;
+              setReportingIssueBusy(true);
+              try {
+                const res = await apiRequest<{ ticketNumber?: string }>(
+                  `/deliveries/customer/suborders/${handoverIssueTarget.suborderId}/report-handover-issue`,
+                  {
+                    method: 'POST',
+                    body: JSON.stringify({
+                      reason: handoverIssueReason,
+                      description: handoverIssueDesc.trim(),
+                    }),
+                  },
+                );
+                const ordId = handoverIssueTarget.orderId;
+                setHandoverIssueTarget(null);
+                setReturnFeedback(
+                  res?.ticketNumber
+                    ? `Delivery problem reported (Support Ticket #${res.ticketNumber}).`
+                    : 'Delivery problem reported to Customer Support.',
+                );
+                await queryClient.invalidateQueries({
+                  queryKey: ['customer-order-tracking', ordId],
+                });
+              } catch (err) {
+                setReturnFeedback(
+                  err instanceof ApiClientError ? err.message : 'Unable to submit delivery problem',
+                );
+              } finally {
+                setReportingIssueBusy(false);
+              }
+            }}
+          >
+            Submit Problem &amp; Open Support Ticket
           </Button>
         </div>
       </Modal>

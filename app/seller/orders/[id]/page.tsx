@@ -3,32 +3,45 @@
 import React, { Suspense, useState } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import { ArrowLeft, CheckCircle2, MapPin, Printer, Truck, XCircle } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, Clock, KeyRound, MapPin, Printer, Truck, XCircle } from 'lucide-react';
 import { SellerPortalShell } from '@/components/seller/SellerPortalShell';
 import {
   SellerStatusBadge,
   extractRtkError,
   formatDateTime,
 } from '@/components/seller/SellerUiHelpers';
+import { VerifyPickupOtpModal } from '@/components/seller/VerifyPickupOtpModal';
 import { Button } from '@/components/ui/Button';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { formatNpr } from '@/lib/utils';
 import {
   useGetSellerOrderDetailQuery,
+  useGetSellerShipmentsQuery,
   useTransitionOrderStatusMutation,
+  useUpdateOrderPackingEstimateMutation,
 } from '@/store/sellerApi';
 
 function SellerOrderDetailContent() {
   const params = useParams<{ id: string }>();
   const suborderId = params?.id;
   const detailQuery = useGetSellerOrderDetailQuery(suborderId, { skip: !suborderId });
+  const shipmentsQuery = useGetSellerShipmentsQuery(undefined, {
+    skip: !suborderId,
+    pollingInterval: 10000,
+  });
   const [transitionOrder, { isLoading: updating }] = useTransitionOrderStatusMutation();
+  const [updatePackingEstimate, { isLoading: savingPacking }] =
+    useUpdateOrderPackingEstimateMutation();
 
   const [reason, setReason] = useState('');
+  const [packingMinutesInput, setPackingMinutesInput] = useState(15);
+  const [packingDelayNote, setPackingDelayNote] = useState('');
+  const [pickupModalOpen, setPickupModalOpen] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [errMsg, setErrMsg] = useState<string | null>(null);
 
   const ord = detailQuery.data;
+  const matchedShipment = shipmentsQuery.data?.find((s) => s.suborderId === ord?.id) ?? null;
 
   const handleStep = async (next: string) => {
     setErrMsg(null);
@@ -107,6 +120,11 @@ function SellerOrderDetailContent() {
               {ord.status === 'PROCESSING' && (
                 <Button size="sm" loading={updating} onClick={() => handleStep('READY_FOR_PICKUP')}>
                   <Truck className="h-4 w-4" /> Mark Ready for Pickup
+                </Button>
+              )}
+              {ord.status === 'READY_FOR_PICKUP' && (
+                <Button size="sm" onClick={() => setPickupModalOpen(true)}>
+                  <KeyRound className="h-4 w-4" /> Verify Pickup OTP &amp; Hand Over
                 </Button>
               )}
               {['PLACED', 'ACCEPTED', 'PROCESSING'].includes(ord.status) && (
@@ -255,6 +273,118 @@ function SellerOrderDetailContent() {
               </div>
             </div>
           </div>
+
+          {matchedShipment && (
+            <div className="rounded-2xl border border-[#E2E8F0] bg-white p-4 text-xs flex flex-wrap items-center justify-between gap-4">
+              <div className="space-y-1">
+                <p className="font-extrabold text-[#0F172A] flex items-center gap-1.5">
+                  <Clock className="h-3.5 w-3.5 text-[#0049C9]" />
+                  Smart Logistics Sync · Dispatch {matchedShipment.status.replace(/_/g, ' ')}
+                </p>
+                <p className="text-[#475569]">
+                  Prep: <strong>{matchedShipment.preparationStatus || ord.status}</strong>
+                  {matchedShipment.packingReadyAt
+                    ? ` · Ready ~${formatDateTime(matchedShipment.packingReadyAt)}`
+                    : ''}
+                  {matchedShipment.assignedPartner
+                    ? ` · Rider: ${matchedShipment.assignedPartner.fullName}${
+                        matchedShipment.partnerEstimatedArrivalAt
+                          ? ` (ETA ${formatDateTime(matchedShipment.partnerEstimatedArrivalAt)})`
+                          : ''
+                      }`
+                    : ''}
+                  {typeof matchedShipment.waitingAtSellerMinutes === 'number' &&
+                  matchedShipment.waitingAtSellerMinutes > 0
+                    ? ` · Rider waiting ${matchedShipment.waitingAtSellerMinutes}m`
+                    : ''}
+                </p>
+                {matchedShipment.handoverStatus === 'CUSTOMER_CONFIRMED_RECEIVED' && (
+                  <p className="font-bold text-emerald-700">
+                    Customer Confirmed — Package Safely Received
+                  </p>
+                )}
+              </div>
+
+              {['ACCEPTED', 'PROCESSING'].includes(ord.status) && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="number"
+                    min={0}
+                    max={180}
+                    value={packingMinutesInput}
+                    onChange={(e) => setPackingMinutesInput(Number(e.target.value) || 0)}
+                    className="h-8 w-20 rounded-lg border border-[#E2E8F0] px-2 text-xs"
+                    title="Remaining packing minutes"
+                  />
+                  <input
+                    value={packingDelayNote}
+                    onChange={(e) => setPackingDelayNote(e.target.value)}
+                    placeholder="Optional delay reason..."
+                    className="h-8 w-44 rounded-lg border border-[#E2E8F0] px-2.5 text-xs"
+                  />
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    loading={savingPacking}
+                    onClick={async () => {
+                      setErrMsg(null);
+                      setMsg(null);
+                      try {
+                        await updatePackingEstimate({
+                          suborderId: ord.id,
+                          packingDurationMin: Math.max(0, packingMinutesInput),
+                          preparationStatus: 'DELAYED',
+                          reason: packingDelayNote.trim() || undefined,
+                        }).unwrap();
+                        setMsg('Packing ETA updated and predictive assignment synchronized.');
+                      } catch (err) {
+                        setErrMsg(extractRtkError(err));
+                      }
+                    }}
+                  >
+                    Update Packing ETA
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {ord.status === 'READY_FOR_PICKUP' && (
+            <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#BFDBFE] bg-[#EFF6FF] p-4 text-xs">
+              <div className="space-y-1">
+                <p className="font-extrabold text-[#1E3A8A]">
+                  Pickup Handover Verification Required
+                </p>
+                <p className="text-[#1D4ED8]">
+                  {matchedShipment?.status === 'REACHED_PICKUP' && matchedShipment.assignedPartner
+                    ? `${matchedShipment.assignedPartner.fullName} has arrived at your pickup location. Ask them for the 6-digit Pickup OTP shown on their Samik Rider app.`
+                    : matchedShipment?.assignedPartner
+                      ? `Assigned Partner: ${matchedShipment.assignedPartner.fullName} (${matchedShipment.assignedPartner.phone}). When they arrive, ask for their 6-digit Pickup OTP to confirm handover.`
+                      : 'Waiting for a Delivery Partner to accept pickup. Once arrived, enter the 6-digit Pickup OTP provided by the rider.'}
+                </p>
+              </div>
+              <Button size="sm" onClick={() => setPickupModalOpen(true)}>
+                <KeyRound className="h-4 w-4" /> Enter Pickup OTP
+              </Button>
+            </div>
+          )}
+
+          <VerifyPickupOtpModal
+            target={
+              pickupModalOpen
+                ? {
+                    suborderId: ord.id,
+                    label: ord.suborderNumber,
+                    shipment: matchedShipment,
+                  }
+                : null
+            }
+            onClose={() => setPickupModalOpen(false)}
+            onVerified={(message) => {
+              setErrMsg(null);
+              setMsg(message);
+            }}
+          />
         </div>
       )}
     </SellerPortalShell>

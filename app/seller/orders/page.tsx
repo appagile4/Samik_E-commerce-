@@ -4,8 +4,10 @@ import React, { useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
   CheckCircle2,
+  Clock,
   Download,
   Eye,
+  KeyRound,
   Package,
   Search,
   Truck,
@@ -18,6 +20,10 @@ import {
   extractRtkError,
   formatDateTime,
 } from '@/components/seller/SellerUiHelpers';
+import {
+  VerifyPickupOtpModal,
+  type VerifyPickupOtpTarget,
+} from '@/components/seller/VerifyPickupOtpModal';
 import { Button } from '@/components/ui/Button';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { Modal } from '@/components/ui/Modal';
@@ -25,7 +31,9 @@ import { Skeleton } from '@/components/ui/Skeleton';
 import { cn, formatNpr } from '@/lib/utils';
 import {
   useGetSellerOrdersQuery,
+  useGetSellerShipmentsQuery,
   useTransitionOrderStatusMutation,
+  useUpdateOrderPackingEstimateMutation,
   type SellerSuborderRecord,
 } from '@/store/sellerApi';
 
@@ -46,12 +54,27 @@ export default function SellerOrdersPage() {
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [searchTerm, setSearchTerm] = useState('');
   const [cancelTarget, setCancelTarget] = useState<SellerSuborderRecord | null>(null);
+  const [pickupOtpTarget, setPickupOtpTarget] = useState<VerifyPickupOtpTarget | null>(null);
+  const [packingTarget, setPackingTarget] = useState<SellerSuborderRecord | null>(null);
+  const [packingMin, setPackingMin] = useState(15);
+  const [packingPrepStatus, setPackingPrepStatus] = useState<
+    'CONFIRMED' | 'PACKING' | 'DELAYED' | 'READY_FOR_PICKUP'
+  >('DELAYED');
+  const [packingReason, setPackingReason] = useState('');
   const [cancelReason, setCancelReason] = useState('');
   const [msg, setMsg] = useState<string | null>(null);
   const [errMsg, setErrMsg] = useState<string | null>(null);
 
   const ordersQuery = useGetSellerOrdersQuery(statusFilter);
+  const shipmentsQuery = useGetSellerShipmentsQuery(undefined, { pollingInterval: 10000 });
   const [transitionOrder, { isLoading: updating }] = useTransitionOrderStatusMutation();
+  const [updatePackingEstimate, { isLoading: savingPackingEta }] =
+    useUpdateOrderPackingEstimateMutation();
+
+  const shipmentBySuborderId = useMemo(
+    () => new Map((shipmentsQuery.data ?? []).map((s) => [s.suborderId, s])),
+    [shipmentsQuery.data],
+  );
 
   const orders = useMemo(() => ordersQuery.data ?? [], [ordersQuery.data]);
 
@@ -208,6 +231,8 @@ export default function SellerOrdersPage() {
                 <tbody className="divide-y divide-[#F1F5F9]">
                   {filtered.map((ord) => {
                     const nextAct = nextActionForStatus(ord.status);
+                    const shipment = shipmentBySuborderId.get(ord.id) ?? null;
+                    const canVerifyPickup = ord.status === 'READY_FOR_PICKUP';
                     const canCancel = ['PLACED', 'ACCEPTED', 'PROCESSING', 'READY_FOR_PICKUP'].includes(
                       ord.status,
                     );
@@ -256,9 +281,65 @@ export default function SellerOrdersPage() {
                         </td>
                         <td className="px-4 py-3">
                           <SellerStatusBadge status={ord.status} />
+                          {shipment && (
+                            <p className="mt-1 text-[10px] font-semibold text-[#0F766E]">
+                              {shipment.status === 'REACHED_PICKUP'
+                                ? `Rider at pickup (${shipment.waitingAtSellerMinutes ?? 0}m wait) · Ask OTP`
+                                : shipment.assignedPartner
+                                  ? `Rider: ${shipment.assignedPartner.fullName}${
+                                      shipment.partnerEstimatedArrivalAt
+                                        ? ` · ETA ${new Date(shipment.partnerEstimatedArrivalAt).toLocaleTimeString()}`
+                                        : ''
+                                    }`
+                                  : ord.status === 'READY_FOR_PICKUP' || ord.status === 'PROCESSING'
+                                    ? 'Smart dispatch matching rider...'
+                                    : null}
+                            </p>
+                          )}
+                          {shipment?.packingReadyAt &&
+                            ['ACCEPTED', 'PROCESSING', 'READY_FOR_PICKUP'].includes(ord.status) && (
+                              <p className="text-[10px] text-[#475569]">
+                                Ready ETA: {new Date(shipment.packingReadyAt).toLocaleTimeString()}
+                              </p>
+                            )}
+                          {shipment?.handoverStatus === 'CUSTOMER_CONFIRMED_RECEIVED' && (
+                            <p className="mt-0.5 text-[10px] font-bold text-emerald-700">
+                              Customer confirmed receipt
+                            </p>
+                          )}
                         </td>
                         <td className="px-4 py-3">
                           <div className="flex items-center justify-end gap-1.5">
+                            {['ACCEPTED', 'PROCESSING'].includes(ord.status) && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                title="Adjust Packing ETA / Delay"
+                                onClick={() => {
+                                  setPackingTarget(ord);
+                                  setPackingMin(shipment?.estimatedPackingMinutes || 15);
+                                  setPackingPrepStatus('DELAYED');
+                                  setPackingReason('');
+                                }}
+                              >
+                                <Clock className="h-3.5 w-3.5" /> ETA
+                              </Button>
+                            )}
+                            {canVerifyPickup && (
+                              <Button
+                                size="sm"
+                                onClick={() =>
+                                  setPickupOtpTarget({
+                                    suborderId: ord.id,
+                                    label: ord.suborderNumber,
+                                    shipment,
+                                  })
+                                }
+                              >
+                                <KeyRound className="h-3.5 w-3.5" />
+                                Verify Pickup OTP
+                              </Button>
+                            )}
                             {nextAct && (
                               <Button
                                 size="sm"
@@ -331,6 +412,93 @@ export default function SellerOrdersPage() {
                 onClick={() => handleTransition(cancelTarget.id, 'CANCELLED', cancelReason)}
               >
                 Confirm Cancellation
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      <VerifyPickupOtpModal
+        target={pickupOtpTarget}
+        onClose={() => setPickupOtpTarget(null)}
+        onVerified={(message) => {
+          setErrMsg(null);
+          setMsg(message);
+        }}
+      />
+
+      <Modal
+        open={Boolean(packingTarget)}
+        onClose={() => setPackingTarget(null)}
+        title={`Update Packing ETA · ${packingTarget?.suborderNumber || ''}`}
+      >
+        {packingTarget && (
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-[#0F172A]">
+                  Remaining Packing (min)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={180}
+                  value={packingMin}
+                  onChange={(e) => setPackingMin(Number(e.target.value) || 0)}
+                  className="h-9 w-full rounded-lg border border-[#E2E8F0] px-2.5 text-xs"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-[#0F172A]">
+                  Preparation Status
+                </label>
+                <select
+                  value={packingPrepStatus}
+                  onChange={(e) =>
+                    setPackingPrepStatus(
+                      e.target.value as 'CONFIRMED' | 'PACKING' | 'DELAYED' | 'READY_FOR_PICKUP',
+                    )
+                  }
+                  className="h-9 w-full rounded-lg border border-[#E2E8F0] px-2.5 text-xs"
+                >
+                  <option value="PACKING">Packing in Progress</option>
+                  <option value="DELAYED">Packing Delayed</option>
+                  <option value="READY_FOR_PICKUP">Ready for Pickup</option>
+                </select>
+              </div>
+            </div>
+            <textarea
+              rows={2}
+              value={packingReason}
+              onChange={(e) => setPackingReason(e.target.value)}
+              placeholder="Optional reason (e.g. high order volume, fragile wrapping)..."
+              className="w-full rounded-lg border border-[#E2E8F0] p-2.5 text-xs"
+            />
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" size="sm" onClick={() => setPackingTarget(null)}>
+                Cancel
+              </Button>
+              <Button
+                size="sm"
+                loading={savingPackingEta}
+                onClick={async () => {
+                  setErrMsg(null);
+                  setMsg(null);
+                  try {
+                    await updatePackingEstimate({
+                      suborderId: packingTarget.id,
+                      packingDurationMin: Math.max(0, packingMin),
+                      preparationStatus: packingPrepStatus,
+                      reason: packingReason.trim() || undefined,
+                    }).unwrap();
+                    setPackingTarget(null);
+                    setMsg('Packing time updated and predictive dispatch synchronized.');
+                  } catch (err) {
+                    setErrMsg(extractRtkError(err));
+                  }
+                }}
+              >
+                Update Ready Time
               </Button>
             </div>
           </div>

@@ -390,6 +390,16 @@ export interface SellerShipmentRecord {
   distanceKm: number;
   codAmountToCollect: string;
   status: string;
+  pickupOtpVerifiedBySeller?: boolean;
+  pickedUpAt?: string | null;
+  arrivedAtPickupAt?: string | null;
+  preparationStatus?: string;
+  estimatedPackingMinutes?: number;
+  packingReadyAt?: string | null;
+  packingDelayReason?: string | null;
+  partnerEstimatedArrivalAt?: string | null;
+  waitingAtSellerMinutes?: number | null;
+  handoverStatus?: string | null;
   assignedPartnerId?: string | null;
   assignedPartner?: {
     _id: string;
@@ -401,6 +411,15 @@ export interface SellerShipmentRecord {
   statusHistory: Array<{ from: string | null; to: string; actorId: string; at: string }>;
   completedAt?: string | null;
   createdAt?: string;
+}
+
+export interface SellerPackingProfile {
+  sellerId?: string;
+  defaultPackingMinutes: number;
+  busyDayMode: boolean;
+  busyDayExtraMinutes: number;
+  categoryPackingMinutes: Record<string, number>;
+  productPackingMinutes: Record<string, number>;
 }
 
 export interface SellerWarehouseRecord {
@@ -820,6 +839,55 @@ export const sellerApi = createApi({
           : '/deliveries/seller/my',
       providesTags: ['SellerShipments'],
     }),
+    verifySellerPickupOtp: builder.mutation<
+      {
+        verified: boolean;
+        deliveryId: string;
+        suborderId: string;
+        status: string;
+        pickedUpAt: string;
+        pickupOtpVerifiedBySeller: boolean;
+      },
+      { suborderId: string; otp: string; note?: string }
+    >({
+      query: ({ suborderId, otp, note }) => ({
+        url: `/deliveries/seller/suborders/${suborderId}/verify-pickup-otp`,
+        method: 'POST',
+        body: { otp, ...(note ? { note } : {}) },
+      }),
+      invalidatesTags: ['SellerOrders', 'SellerShipments', 'SellerAnalytics'],
+    }),
+    getSellerPackingSettings: builder.query<SellerPackingProfile, void>({
+      query: () => '/logistics/seller/packing-settings',
+      providesTags: ['SellerStore'],
+    }),
+    updateSellerPackingSettings: builder.mutation<
+      SellerPackingProfile,
+      Partial<SellerPackingProfile>
+    >({
+      query: (body) => ({
+        url: '/logistics/seller/packing-settings',
+        method: 'PUT',
+        body,
+      }),
+      invalidatesTags: ['SellerStore'],
+    }),
+    updateOrderPackingEstimate: builder.mutation<
+      { updated: boolean; suborderId: string; packingReadyAt?: string },
+      {
+        suborderId: string;
+        packingDurationMin: number;
+        preparationStatus?: 'CONFIRMED' | 'PACKING' | 'DELAYED' | 'READY_FOR_PICKUP';
+        reason?: string;
+      }
+    >({
+      query: ({ suborderId, ...body }) => ({
+        url: `/deliveries/seller/suborders/${suborderId}/packing-estimate`,
+        method: 'PATCH',
+        body,
+      }),
+      invalidatesTags: ['SellerOrders', 'SellerShipments'],
+    }),
     getSellerWarehouses: builder.query<SellerWarehouseRecord[], void>({
       query: () => '/logistics/warehouses/my',
       providesTags: ['SellerWarehouses'],
@@ -1007,6 +1075,10 @@ export const {
   useGetSellerReturnsQuery,
   useReviewSellerReturnMutation,
   useGetSellerShipmentsQuery,
+  useVerifySellerPickupOtpMutation,
+  useGetSellerPackingSettingsQuery,
+  useUpdateSellerPackingSettingsMutation,
+  useUpdateOrderPackingEstimateMutation,
   useGetSellerWarehousesQuery,
   useSaveSellerWarehouseMutation,
   useUpdateSellerWarehouseMutation,
