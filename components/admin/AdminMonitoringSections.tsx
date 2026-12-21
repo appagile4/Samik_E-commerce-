@@ -9,7 +9,10 @@ import {
   Boxes,
   CheckCircle2,
   ClipboardCheck,
+  Eye,
   Headphones,
+  Layers,
+  MapPin,
   RefreshCw,
   ScrollText,
   Settings2,
@@ -53,7 +56,11 @@ export type AdminSectionKey =
   | 'RETURNS_QC'
   | 'DELIVERY_COMP'
   | 'ADS_ADMIN'
-  | 'POLICIES_GOVERNANCE';
+  | 'POLICIES_GOVERNANCE'
+  | 'SUPPORT_MANAGEMENT'
+  | 'BLOGGER_MANAGEMENT'
+  | 'NOTIFICATION_MANAGEMENT'
+  | 'ADMIN_NOTIFICATIONS';
 
 interface GatewayHealthResp {
   services: Array<{ service: string; status: 'UP' | 'DEGRADED' | 'DOWN' }>;
@@ -117,6 +124,13 @@ interface AdminFinanceOverviewResp {
     totalEarnings: string;
     availableBalance: string;
     paidBalance: string;
+  }>;
+  deliveryWithdrawals?: Array<{
+    id: string;
+    partnerId: string;
+    amount: string;
+    status: string;
+    createdAt: string;
   }>;
   codReconciliations: Array<{
     id: string;
@@ -188,13 +202,28 @@ export function OverviewMonitoringSection({
       apiRequest<{ meta?: { total?: number } }>('/stores/public?limit=1', { skipAuth: true }),
   });
 
+  const logisticsQuery = useQuery({
+    queryKey: ['admin-logistics-overview-mini'],
+    queryFn: () =>
+      apiRequest<{
+        summary?: {
+          totalPartners: number;
+          onlinePartners: number;
+          deliveringPartners: number;
+          activeDeliveriesCount: number;
+          deliveredToday: number;
+          pendingApplicationsCount: number;
+        };
+      }>('/admin/logistics/overview'),
+  });
+
   const activeStoresCount = storesQuery.data?.meta?.total ?? 0;
 
   return (
     <div className="space-y-5">
       <SqlDegradedNotice visible={analyticsQuery.data?.sqlAvailable === false} />
 
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
         <Card>
           <CardBody className="p-4">
             <p className="text-[11px] font-semibold uppercase text-[var(--ink-secondary)]">
@@ -233,13 +262,26 @@ export function OverviewMonitoringSection({
         <Card>
           <CardBody className="p-4">
             <p className="text-[11px] font-semibold uppercase text-[var(--ink-secondary)]">
-              Gross GMV & Support Open
+              Gross GMV &amp; Support Open
             </p>
             <p className="mt-1 text-2xl font-extrabold text-[var(--ink-primary)]">
               {formatNpr(analyticsQuery.data?.gmv ?? 0)}
             </p>
             <p className="text-[11px] text-[var(--ink-muted)]">
               Open tickets: {analyticsQuery.data?.openSupportTickets ?? 0}
+            </p>
+          </CardBody>
+        </Card>
+        <Card>
+          <CardBody className="p-4">
+            <p className="text-[11px] font-semibold uppercase text-[var(--ink-secondary)]">
+              Delivery Fleet Online
+            </p>
+            <p className="mt-1 text-2xl font-extrabold text-[#0049C9]">
+              {logisticsQuery.data?.summary?.onlinePartners ?? 0} / {logisticsQuery.data?.summary?.totalPartners ?? 0}
+            </p>
+            <p className="text-[11px] text-[var(--ink-muted)]">
+              Active drops: {logisticsQuery.data?.summary?.activeDeliveriesCount ?? 0} · Delivered today: {logisticsQuery.data?.summary?.deliveredToday ?? 0}
             </p>
           </CardBody>
         </Card>
@@ -630,6 +672,80 @@ export function DeliveriesRidersSection() {
 
   const effectiveCfg = cfgForm ?? opsConfigQuery.data;
 
+  const [inspectPartner, setInspectPartner] = useState<{
+    _id: string;
+    fullName: string;
+    phone: string;
+    vehicleType: string;
+    status: string;
+    partnerCode?: string;
+    assignedZoneId?: string;
+    assignedZoneName?: string;
+    securityDepositStatus?: string;
+    customerRating?: number;
+    completedDeliveriesCount?: number;
+    documents?: Array<{ docType: string; cloudinaryPublicId: string; uploadedAt: string }>;
+  } | null>(null);
+  const [previewDocUrl, setPreviewDocUrl] = useState<string | null>(null);
+  const [selectedZoneId, setSelectedZoneId] = useState('');
+  const [selectedJobIds, setSelectedJobIds] = useState<string[]>([]);
+  const [batchPartnerId, setBatchPartnerId] = useState('');
+  const [manualAssignMap, setManualAssignMap] = useState<Record<string, string>>({});
+
+  const opsOverviewQuery = useQuery({
+    queryKey: ['admin-logistics-overview'],
+    refetchInterval: 15000,
+    queryFn: () =>
+      apiRequest<{
+        summary: {
+          totalPartners: number;
+          onlinePartners: number;
+          deliveringPartners: number;
+          onBreakPartners: number;
+          activeDeliveriesCount: number;
+          deliveredToday: number;
+          failedToday: number;
+          returnsActive: number;
+          batchesActive: number;
+        };
+        liveFleetLocations: Array<{
+          _id: string;
+          fullName: string;
+          vehicleType: string;
+          dutyStatus?: string;
+          lastLat: number;
+          lastLng: number;
+          lastHeartbeatAt?: string;
+          assignedZoneName?: string;
+          activeDeliveriesCount?: number;
+        }>;
+      }>('/admin/logistics/overview'),
+  });
+
+  const zonesQuery = useQuery({
+    queryKey: ['admin-logistics-zones'],
+    queryFn: () =>
+      apiRequest<Array<{ _id: string; name: string; code: string; city: string }>>(
+        '/admin/logistics/zones',
+      ),
+  });
+
+  const batchesQuery = useQuery({
+    queryKey: ['admin-logistics-batches'],
+    queryFn: () =>
+      apiRequest<
+        Array<{
+          _id: string;
+          batchCode: string;
+          partnerId?: string;
+          deliveryIds: string[];
+          totalDistanceKm: number;
+          estimatedDurationMin: number;
+          status: string;
+        }>
+      >('/admin/logistics/batches'),
+  });
+
   const deliveriesQuery = useQuery({
     queryKey: ['admin-deliveries', deliveriesPage],
     queryFn: () =>
@@ -639,12 +755,15 @@ export function DeliveriesRidersSection() {
           orderId: string;
           suborderId: string;
           status: string;
+          jobType?: string;
+          taskKind?: string;
           distanceKm: number;
           codAmountToCollect: string;
           assignedPartnerId: string | null;
           handoverStatus?: string | null;
           waitingAtSellerMinutes?: number | null;
           preparationStatus?: string | null;
+          batchId?: string | null;
         }>;
         meta?: PaginationMeta;
       }>(`/admin/deliveries?page=${deliveriesPage}&limit=${PAGE_SIZE}`),
@@ -661,6 +780,14 @@ export function DeliveriesRidersSection() {
           vehicleType: string;
           status: string;
           isOnline: boolean;
+          dutyStatus?: string;
+          partnerCode?: string;
+          assignedZoneId?: string;
+          assignedZoneName?: string;
+          securityDepositStatus?: string;
+          customerRating?: number;
+          completedDeliveriesCount?: number;
+          documents?: Array<{ docType: string; cloudinaryPublicId: string; uploadedAt: string }>;
         }>;
         meta?: PaginationMeta;
       }>(`/admin/delivery-partners?page=${partnersPage}&limit=${PAGE_SIZE}`),
@@ -684,17 +811,97 @@ export function DeliveriesRidersSection() {
       }>(`/admin/warehouses?page=${warehousesPage}&limit=${PAGE_SIZE}`),
   });
 
-  const reviewRider = async (partnerId: string, status: 'APPROVED' | 'REJECTED') => {
+  const reviewRider = async (
+    partnerId: string,
+    status: 'APPROVED' | 'REJECTED' | 'SUSPENDED' | 'RESUBMISSION_REQUIRED',
+    zoneId?: string,
+  ) => {
     setBusyId(partnerId);
+    setOpsMsg(null);
     try {
+      const zoneObj = (zonesQuery.data ?? []).find((z) => z._id === zoneId);
       await apiRequest(`/delivery-partners/admin/${partnerId}/review`, {
         method: 'PATCH',
         body: JSON.stringify({
           status,
-          reason: status === 'REJECTED' ? 'KYC documents incomplete' : 'Approved by ops admin',
+          reason:
+            status === 'REJECTED'
+              ? 'KYC documents incomplete'
+              : status === 'SUSPENDED'
+                ? 'Suspended by delivery operations admin'
+                : status === 'RESUBMISSION_REQUIRED'
+                  ? 'Please re-upload clearer vehicle / ID document photos'
+                  : 'Approved by ops admin',
+          assignedZoneId: zoneObj?._id ?? zoneId ?? undefined,
+          assignedZoneName: zoneObj?.name ?? undefined,
         }),
       });
-      await queryClient.invalidateQueries({ queryKey: ['admin-delivery-partners'] });
+      setOpsMsg(`Partner updated to ${status}`);
+      setInspectPartner(null);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['admin-delivery-partners'] }),
+        queryClient.invalidateQueries({ queryKey: ['admin-logistics-overview'] }),
+      ]);
+    } catch (err) {
+      setOpsMsg(err instanceof ApiClientError ? err.message : 'Unable to review rider');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const openSignedPreview = async (publicId: string) => {
+    try {
+      const res = await apiRequest<{ signedUrl: string }>(
+        `/admin/logistics/kyc-document-preview?publicId=${encodeURIComponent(publicId)}`,
+      );
+      setPreviewDocUrl(res.signedUrl);
+    } catch (err) {
+      setOpsMsg(err instanceof ApiClientError ? err.message : 'Failed to load signed document URL');
+    }
+  };
+
+  const handleManualAssign = async (deliveryId: string) => {
+    const targetPartner = manualAssignMap[deliveryId];
+    if (!targetPartner) return;
+    setBusyId(deliveryId);
+    setOpsMsg(null);
+    try {
+      await apiRequest(`/admin/logistics/deliveries/${deliveryId}/assign`, {
+        method: 'POST',
+        body: JSON.stringify({ partnerId: targetPartner, reason: 'Ops manual dispatch' }),
+      });
+      setOpsMsg(`Assigned delivery ${deliveryId.slice(-6)} cleanly.`);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['admin-deliveries'] }),
+        queryClient.invalidateQueries({ queryKey: ['admin-logistics-overview'] }),
+      ]);
+    } catch (err) {
+      setOpsMsg(err instanceof ApiClientError ? err.message : 'Manual assignment failed');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleCreateBatch = async () => {
+    if (selectedJobIds.length === 0) return;
+    setBusyId('batch-create');
+    setOpsMsg(null);
+    try {
+      await apiRequest('/admin/logistics/batches', {
+        method: 'POST',
+        body: JSON.stringify({
+          deliveryIds: selectedJobIds,
+          partnerId: batchPartnerId || undefined,
+        }),
+      });
+      setSelectedJobIds([]);
+      setOpsMsg('Multi-order delivery route batch optimized and created.');
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['admin-logistics-batches'] }),
+        queryClient.invalidateQueries({ queryKey: ['admin-deliveries'] }),
+      ]);
+    } catch (err) {
+      setOpsMsg(err instanceof ApiClientError ? err.message : 'Batch creation failed');
     } finally {
       setBusyId(null);
     }
@@ -742,32 +949,158 @@ export function DeliveriesRidersSection() {
   const partnersMeta = partnersQuery.data?.meta;
   const warehousesMeta = warehousesQuery.data?.meta;
   const deliveriesMeta = deliveriesQuery.data?.meta;
+  const summary = opsOverviewQuery.data?.summary;
 
   return (
     <div className="space-y-5">
+      {opsMsg && (
+        <div className="rounded-md border border-blue-200 bg-blue-50 px-4 py-2 text-xs font-semibold text-[#0049C9]">
+          {opsMsg}
+        </div>
+      )}
+
+      {/* Real-Time Fleet KPIs */}
+      <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-6">
+        <Card>
+          <CardBody className="p-3.5">
+            <p className="text-[11px] font-semibold uppercase text-[var(--ink-secondary)]">Total Fleet</p>
+            <p className="mt-1 text-xl font-extrabold">{summary?.totalPartners ?? 0}</p>
+          </CardBody>
+        </Card>
+        <Card>
+          <CardBody className="p-3.5">
+            <p className="text-[11px] font-semibold uppercase text-[var(--ink-secondary)]">On Duty / Online</p>
+            <p className="mt-1 text-xl font-extrabold text-[#16A34A]">{summary?.onlinePartners ?? 0}</p>
+          </CardBody>
+        </Card>
+        <Card>
+          <CardBody className="p-3.5">
+            <p className="text-[11px] font-semibold uppercase text-[var(--ink-secondary)]">Delivering Now</p>
+            <p className="mt-1 text-xl font-extrabold text-[#0049C9]">{summary?.deliveringPartners ?? 0}</p>
+          </CardBody>
+        </Card>
+        <Card>
+          <CardBody className="p-3.5">
+            <p className="text-[11px] font-semibold uppercase text-[var(--ink-secondary)]">Active Jobs</p>
+            <p className="mt-1 text-xl font-extrabold text-[#B47B00]">{summary?.activeDeliveriesCount ?? 0}</p>
+          </CardBody>
+        </Card>
+        <Card>
+          <CardBody className="p-3.5">
+            <p className="text-[11px] font-semibold uppercase text-[var(--ink-secondary)]">Delivered Today</p>
+            <p className="mt-1 text-xl font-extrabold text-[#16A34A]">{summary?.deliveredToday ?? 0}</p>
+          </CardBody>
+        </Card>
+        <Card>
+          <CardBody className="p-3.5">
+            <p className="text-[11px] font-semibold uppercase text-[var(--ink-secondary)]">Returns / Batches</p>
+            <p className="mt-1 text-xl font-extrabold">
+              {summary?.returnsActive ?? 0} / {summary?.batchesActive ?? 0}
+            </p>
+          </CardBody>
+        </Card>
+      </div>
+
+      {/* Live Fleet Coordinates & Heartbeat Map Table */}
       <Card>
-        <CardHeader title="Delivery Partner Fleet & Onboarding Approvals" action={<Truck className="h-5 w-5 text-[#0049C9]" />} />
+        <CardHeader
+          title="Live Delivery Fleet Tracking &amp; Heartbeats (15s Sync)"
+          subtitle="Redis Geo + MongoDB heartbeat coordinates for active partners"
+          action={<MapPin className="h-5 w-5 text-[#0049C9]" />}
+        />
+        <CardBody>
+          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+            {(opsOverviewQuery.data?.liveFleetLocations ?? []).map((p) => (
+              <div key={p._id} className="rounded-lg border border-[var(--border-hairline)] p-3 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold">{p.fullName}</span>
+                  <Badge tone={p.dutyStatus === 'DELIVERING' ? 'blue' : p.dutyStatus === 'ONLINE' ? 'emerald' : 'neutral'}>
+                    {p.dutyStatus || 'OFFLINE'}
+                  </Badge>
+                </div>
+                <p className="mt-1 text-[11px] text-[var(--ink-secondary)]">
+                  {p.vehicleType} {p.assignedZoneName ? `· ${p.assignedZoneName}` : ''}
+                </p>
+                <p className="mt-1 font-mono text-[11px]">
+                  {p.lastLat.toFixed(4)}, {p.lastLng.toFixed(4)}
+                </p>
+                <a
+                  href={`https://www.google.com/maps/search/?api=1&query=${p.lastLat},${p.lastLng}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="mt-1 inline-block text-[11px] font-semibold text-[#0049C9] hover:underline"
+                >
+                  Open Live Pin on Map →
+                </a>
+              </div>
+            ))}
+            {(opsOverviewQuery.data?.liveFleetLocations?.length ?? 0) === 0 && (
+              <p className="text-xs text-[var(--ink-muted)]">No partners have streamed live GPS locations yet.</p>
+            )}
+          </div>
+        </CardBody>
+      </Card>
+
+      <Card>
+        <CardHeader title="Delivery Partner Fleet, KYC Inspection &amp; Zone Assignment" action={<Truck className="h-5 w-5 text-[#0049C9]" />} />
         <DataTable
           data={partnersQuery.data?.items ?? []}
           loading={partnersQuery.isLoading}
           keyExtractor={(r) => r._id}
           columns={[
-            { key: 'name', header: 'Rider', render: (r) => <span className="text-xs font-semibold">{r.fullName}</span> },
+            {
+              key: 'name',
+              header: 'Rider / ID',
+              render: (r) => (
+                <div>
+                  <span className="text-xs font-semibold">{r.fullName}</span>
+                  {r.partnerCode && <p className="font-mono text-[10px] text-[var(--ink-muted)]">{r.partnerCode}</p>}
+                </div>
+              ),
+            },
             { key: 'phone', header: 'Phone', render: (r) => <span className="font-mono text-xs">{r.phone}</span> },
-            { key: 'veh', header: 'Vehicle', render: (r) => <span className="text-xs">{r.vehicleType}</span> },
-            { key: 'online', header: 'Online', render: (r) => <Badge tone={r.isOnline ? 'emerald' : 'neutral'}>{r.isOnline ? 'ONLINE' : 'OFFLINE'}</Badge> },
-            { key: 'st', header: 'Status', render: (r) => <Badge tone={r.status === 'APPROVED' ? 'emerald' : r.status === 'REJECTED' ? 'danger' : 'amber'}>{r.status}</Badge> },
+            { key: 'veh', header: 'Vehicle / Zone', render: (r) => <span className="text-xs">{r.vehicleType}{r.assignedZoneName ? ` · ${r.assignedZoneName}` : ''}</span> },
+            {
+              key: 'dep',
+              header: 'Deposit',
+              render: (r) => (
+                <Badge tone={r.securityDepositStatus === 'PAID' || r.securityDepositStatus === 'NOT_REQUIRED' ? 'emerald' : 'amber'}>
+                  {r.securityDepositStatus || 'PENDING'}
+                </Badge>
+              ),
+            },
+            {
+              key: 'online',
+              header: 'Duty',
+              render: (r) => <Badge tone={r.isOnline ? 'emerald' : 'neutral'}>{r.dutyStatus || (r.isOnline ? 'ONLINE' : 'OFFLINE')}</Badge>,
+            },
+            { key: 'st', header: 'Status', render: (r) => <Badge tone={r.status === 'APPROVED' || r.status === 'ACTIVE' ? 'emerald' : r.status === 'REJECTED' || r.status === 'SUSPENDED' ? 'danger' : 'amber'}>{r.status}</Badge> },
             {
               key: 'act',
-              header: 'Review',
+              header: 'Actions',
               render: (r) => (
-                <div className="flex gap-1.5">
-                  <Button size="sm" loading={busyId === r._id} onClick={() => void reviewRider(r._id, 'APPROVED')}>
-                    Approve
+                <div className="flex flex-wrap gap-1.5">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setInspectPartner(r);
+                      setSelectedZoneId(r.assignedZoneId || '');
+                      setPreviewDocUrl(null);
+                    }}
+                  >
+                    <Eye className="h-3.5 w-3.5" /> Inspect
                   </Button>
-                  <Button size="sm" variant="danger" loading={busyId === r._id} onClick={() => void reviewRider(r._id, 'REJECTED')}>
-                    Reject
-                  </Button>
+                  {r.status !== 'APPROVED' && r.status !== 'ACTIVE' && (
+                    <Button size="sm" loading={busyId === r._id} onClick={() => void reviewRider(r._id, 'APPROVED')}>
+                      Approve
+                    </Button>
+                  )}
+                  {r.status !== 'SUSPENDED' && (
+                    <Button size="sm" variant="danger" loading={busyId === r._id} onClick={() => void reviewRider(r._id, 'SUSPENDED')}>
+                      Suspend
+                    </Button>
+                  )}
                 </div>
               ),
             },
@@ -785,6 +1118,75 @@ export function DeliveriesRidersSection() {
           />
         </div>
       </Card>
+
+      {inspectPartner && (
+        <Card className="border-2 border-[#0049C9]">
+          <CardHeader
+            title={`KYC & Zone Inspection: ${inspectPartner.fullName}`}
+            subtitle={`Phone: ${inspectPartner.phone} · Vehicle: ${inspectPartner.vehicleType} · Deposit: ${inspectPartner.securityDepositStatus || 'PENDING'}`}
+            action={
+              <Button size="sm" variant="outline" onClick={() => setInspectPartner(null)}>
+                Close
+              </Button>
+            }
+          />
+          <CardBody className="space-y-4 text-xs">
+            <div className="grid gap-4 md:grid-cols-2">
+              <div className="space-y-2">
+                <p className="font-bold uppercase text-[11px] text-[var(--ink-secondary)]">Uploaded Private KYC Documents</p>
+                {(inspectPartner.documents ?? []).map((doc) => (
+                  <div key={doc.cloudinaryPublicId} className="flex items-center justify-between rounded border border-[var(--border-hairline)] p-2">
+                    <div>
+                      <p className="font-semibold">{doc.docType}</p>
+                      <p className="font-mono text-[10px] text-[var(--ink-muted)]">{doc.cloudinaryPublicId}</p>
+                    </div>
+                    <Button size="sm" variant="outline" onClick={() => void openSignedPreview(doc.cloudinaryPublicId)}>
+                      Signed Preview
+                    </Button>
+                  </div>
+                ))}
+                {(inspectPartner.documents?.length ?? 0) === 0 && (
+                  <p className="text-[var(--ink-muted)]">No private KYC documents uploaded on record yet.</p>
+                )}
+              </div>
+              <div className="space-y-3">
+                <p className="font-bold uppercase text-[11px] text-[var(--ink-secondary)]">Assign Operational Zone &amp; Review Decision</p>
+                <select
+                  value={selectedZoneId}
+                  onChange={(e) => setSelectedZoneId(e.target.value)}
+                  className="h-10 w-full rounded-md border border-[var(--border-hairline)] px-3 text-xs"
+                >
+                  <option value="">-- Select Delivery Zone --</option>
+                  {(zonesQuery.data ?? []).map((z) => (
+                    <option key={z._id} value={z._id}>
+                      {z.name} ({z.code} · {z.city})
+                    </option>
+                  ))}
+                </select>
+                <div className="flex flex-wrap gap-2">
+                  <Button size="sm" loading={busyId === inspectPartner._id} onClick={() => void reviewRider(inspectPartner._id, 'APPROVED', selectedZoneId)}>
+                    Approve &amp; Assign Zone
+                  </Button>
+                  <Button size="sm" variant="outline" loading={busyId === inspectPartner._id} onClick={() => void reviewRider(inspectPartner._id, 'RESUBMISSION_REQUIRED', selectedZoneId)}>
+                    Request Resubmission
+                  </Button>
+                  <Button size="sm" variant="danger" loading={busyId === inspectPartner._id} onClick={() => void reviewRider(inspectPartner._id, 'REJECTED')}>
+                    Reject Application
+                  </Button>
+                </div>
+                {previewDocUrl && (
+                  <div className="rounded-lg border border-blue-200 bg-blue-50 p-2">
+                    <p className="mb-1 text-[11px] font-bold text-[#0049C9]">10-Minute Signed Cloudinary Preview</p>
+                    <a href={previewDocUrl} target="_blank" rel="noreferrer" className="font-semibold text-[#0049C9] underline">
+                      Open KYC File in New Tab →
+                    </a>
+                  </div>
+                )}
+              </div>
+            </div>
+          </CardBody>
+        </Card>
+      )}
 
       <Card>
         <CardHeader title="Synced Seller Pickup Warehouses" action={<Warehouse className="h-5 w-5 text-[#0049C9]" />} />
@@ -813,8 +1215,8 @@ export function DeliveriesRidersSection() {
 
       <Card>
         <CardHeader
-          title="Predictive Dispatch Engine & Operations Config"
-          subtitle="Live matching metrics, packing SLA buffers, 15-min timeout protection & single-offer enforcement"
+          title="Predictive Dispatch Engine &amp; Operations Config"
+          subtitle="Live matching metrics, packing SLA buffers, 15-min timeout protection &amp; single-offer enforcement"
           action={<Settings2 className="h-5 w-5 text-[#0049C9]" />}
         />
         <CardBody className="space-y-4">
@@ -930,13 +1332,59 @@ export function DeliveriesRidersSection() {
       </Card>
 
       <Card>
-        <CardHeader title="Active Delivery Dispatches" />
+        <CardHeader
+          title="Delivery Dispatches, Manual Reassignment &amp; Multi-Order Batching"
+          subtitle="Select orders to batch onto one optimized route or reassign manually"
+          action={
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={batchPartnerId}
+                onChange={(e) => setBatchPartnerId(e.target.value)}
+                className="h-9 rounded-md border border-[var(--border-hairline)] px-2 text-xs"
+              >
+                <option value="">Auto / Unassigned Batch</option>
+                {(partnersQuery.data?.items ?? []).map((p) => (
+                  <option key={p._id} value={p._id}>
+                    {p.fullName} ({p.vehicleType})
+                  </option>
+                ))}
+              </select>
+              <Button size="sm" disabled={selectedJobIds.length === 0} loading={busyId === 'batch-create'} onClick={() => void handleCreateBatch()}>
+                <Layers className="h-3.5 w-3.5" /> Create Batch ({selectedJobIds.length})
+              </Button>
+            </div>
+          }
+        />
         <DataTable
           data={deliveriesQuery.data?.items ?? []}
           loading={deliveriesQuery.isLoading}
           keyExtractor={(r) => r._id}
           columns={[
-            { key: 'sub', header: 'Suborder', render: (r) => <span className="font-mono text-xs">{r.suborderId}</span> },
+            {
+              key: 'sel',
+              header: 'Batch',
+              render: (r) => (
+                <input
+                  type="checkbox"
+                  checked={selectedJobIds.includes(r._id)}
+                  onChange={(e) =>
+                    setSelectedJobIds((prev) =>
+                      e.target.checked ? [...prev, r._id] : prev.filter((id) => id !== r._id),
+                    )
+                  }
+                />
+              ),
+            },
+            {
+              key: 'sub',
+              header: 'Suborder / Type',
+              render: (r) => (
+                <div>
+                  <span className="font-mono text-xs">{r.suborderId}</span>
+                  <p className="text-[10px] text-[var(--ink-muted)]">{r.taskKind || r.jobType || 'FORWARD'}</p>
+                </div>
+              ),
+            },
             { key: 'dist', header: 'Distance', render: (r) => <span className="text-xs">{r.distanceKm} km</span> },
             { key: 'cod', header: 'COD Due', align: 'right', render: (r) => formatNpr(r.codAmountToCollect) },
             {
@@ -979,6 +1427,29 @@ export function DeliveriesRidersSection() {
                   <span className="text-[11px] text-[#64748B]">—</span>
                 ),
             },
+            {
+              key: 'assign',
+              header: 'Manual Assign',
+              render: (r) => (
+                <div className="flex items-center gap-1.5">
+                  <select
+                    value={manualAssignMap[r._id] ?? r.assignedPartnerId ?? ''}
+                    onChange={(e) => setManualAssignMap((m) => ({ ...m, [r._id]: e.target.value }))}
+                    className="h-8 rounded border border-[var(--border-hairline)] px-1.5 text-[11px]"
+                  >
+                    <option value="">Select Rider...</option>
+                    {(partnersQuery.data?.items ?? []).map((p) => (
+                      <option key={p._id} value={p._id}>
+                        {p.fullName}
+                      </option>
+                    ))}
+                  </select>
+                  <Button size="sm" variant="outline" loading={busyId === r._id} onClick={() => void handleManualAssign(r._id)}>
+                    Assign
+                  </Button>
+                </div>
+              ),
+            },
           ]}
         />
         <div className="px-4 pb-4">
@@ -993,6 +1464,22 @@ export function DeliveriesRidersSection() {
           />
         </div>
       </Card>
+
+      {(batchesQuery.data?.length ?? 0) > 0 && (
+        <Card>
+          <CardHeader title="Multi-Order Route Batches" />
+          <DataTable
+            data={batchesQuery.data ?? []}
+            keyExtractor={(b) => b._id}
+            columns={[
+              { key: 'code', header: 'Batch Code', render: (b) => <span className="font-mono text-xs font-bold">{b.batchCode}</span> },
+              { key: 'orders', header: 'Orders', render: (b) => <span className="text-xs">{b.deliveryIds.length} stops</span> },
+              { key: 'km', header: 'Route Distance', render: (b) => <span className="text-xs">{b.totalDistanceKm} km (~{b.estimatedDurationMin} min)</span> },
+              { key: 'st', header: 'Status', render: (b) => <Badge tone={b.status === 'COMPLETED' ? 'emerald' : 'blue'}>{b.status}</Badge> },
+            ]}
+          />
+        </Card>
+      )}
     </div>
   );
 }
@@ -1013,15 +1500,52 @@ export function FinanceAdminSection({ mode }: { mode: 'DUES_COD' | 'PAYOUTS' }) 
     queryFn: () => apiRequest<AdminFinanceOverviewResp>('/admin/finance/overview'),
   });
 
-  const approvePayout = async (withdrawalId: string) => {
+  const approvePayout = async (withdrawalId: string, kind: 'vendor' | 'delivery' = 'vendor') => {
     setBusyId(withdrawalId);
     setMsg(null);
     try {
-      await apiRequest(`/payouts/vendor/${withdrawalId}/approve`, { method: 'POST' });
-      setMsg('Withdrawal payout approved cleanly.');
+      await apiRequest(`/payouts/${kind}/${withdrawalId}/approve`, { method: 'POST' });
+      setMsg(`${kind === 'delivery' ? 'Delivery partner' : 'Vendor'} withdrawal payout approved cleanly.`);
       await queryClient.invalidateQueries({ queryKey: ['admin-finance-overview'] });
     } catch (err) {
       setMsg(err instanceof ApiClientError ? err.message : 'Unable to approve withdrawal');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const rejectDeliveryWithdrawal = async (withdrawalId: string) => {
+    setBusyId(withdrawalId);
+    setMsg(null);
+    try {
+      await apiRequest(`/payouts/delivery/${withdrawalId}/reject`, {
+        method: 'POST',
+        body: JSON.stringify({ reason: 'Rejected during finance verification' }),
+      });
+      setMsg('Delivery partner withdrawal rejected and wallet balance refunded.');
+      await queryClient.invalidateQueries({ queryKey: ['admin-finance-overview'] });
+    } catch (err) {
+      setMsg(err instanceof ApiClientError ? err.message : 'Unable to reject withdrawal');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const verifyCod = async (reconciliationId: string, approved: boolean) => {
+    setBusyId(reconciliationId);
+    setMsg(null);
+    try {
+      await apiRequest(`/admin/finance/cod/${reconciliationId}/verify`, {
+        method: 'POST',
+        body: JSON.stringify({
+          approved,
+          note: approved ? 'Verified by finance admin' : 'Disputed cash mismatch',
+        }),
+      });
+      setMsg(`COD reconciliation marked as ${approved ? 'SETTLED' : 'DISPUTED'}.`);
+      await queryClient.invalidateQueries({ queryKey: ['admin-finance-overview'] });
+    } catch (err) {
+      setMsg(err instanceof ApiClientError ? err.message : 'Unable to verify COD record');
     } finally {
       setBusyId(null);
     }
@@ -1034,6 +1558,11 @@ export function FinanceAdminSection({ mode }: { mode: 'DUES_COD' | 'PAYOUTS' }) 
     return (
       <div className="space-y-5">
         <SqlDegradedNotice visible={financeQuery.data?.sqlAvailable === false} />
+        {msg && (
+          <div className="rounded border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-[#0049C9]">
+            {msg}
+          </div>
+        )}
         <Card>
           <CardHeader title="Vendor Settlement Wallets & Dues" action={<Banknote className="h-5 w-5 text-[#0049C9]" />} />
           <DataTable
@@ -1089,10 +1618,27 @@ export function FinanceAdminSection({ mode }: { mode: 'DUES_COD' | 'PAYOUTS' }) 
             loading={financeQuery.isLoading}
             keyExtractor={(r) => r.id}
             columns={[
-              { key: 'sub', header: 'Suborder', render: (r) => <span className="font-mono text-xs">{r.suborderId}</span> },
+              { key: 'sub', header: 'Suborder / Partner', render: (r) => <span className="font-mono text-xs">{r.suborderId} · {r.partnerId.slice(-6)}</span> },
               { key: 'exp', header: 'Expected', align: 'right', render: (r) => formatNpr(r.expectedAmount) },
               { key: 'col', header: 'Collected', align: 'right', render: (r) => formatNpr(r.collectedAmount) },
-              { key: 'st', header: 'Status', render: (r) => <Badge tone="blue">{r.status}</Badge> },
+              { key: 'st', header: 'Status', render: (r) => <Badge tone={r.status === 'SETTLED' ? 'emerald' : r.status === 'DISPUTED' ? 'danger' : 'blue'}>{r.status}</Badge> },
+              {
+                key: 'act',
+                header: 'Verify',
+                render: (r) =>
+                  r.status !== 'SETTLED' ? (
+                    <div className="flex gap-1.5">
+                      <Button size="sm" loading={busyId === r.id} onClick={() => void verifyCod(r.id, true)}>
+                        Settle
+                      </Button>
+                      <Button size="sm" variant="danger" loading={busyId === r.id} onClick={() => void verifyCod(r.id, false)}>
+                        Dispute
+                      </Button>
+                    </div>
+                  ) : (
+                    <span className="text-xs text-[var(--ink-muted)]">Verified</span>
+                  ),
+              },
             ]}
           />
           <div className="px-4 pb-4">
@@ -1105,6 +1651,20 @@ export function FinanceAdminSection({ mode }: { mode: 'DUES_COD' | 'PAYOUTS' }) 
               itemLabel="COD reconciliations"
             />
           </div>
+        </Card>
+        <Card>
+          <CardHeader title="Delivery Partner Earnings Wallets" />
+          <DataTable
+            data={financeQuery.data?.deliveryWallets ?? []}
+            loading={financeQuery.isLoading}
+            keyExtractor={(r) => r.id}
+            columns={[
+              { key: 'pid', header: 'Partner ID', render: (r) => <span className="font-mono text-xs">{r.partnerId}</span> },
+              { key: 'tot', header: 'Lifetime Earnings', align: 'right', render: (r) => formatNpr(r.totalEarnings) },
+              { key: 'avail', header: 'Available', align: 'right', render: (r) => formatNpr(r.availableBalance) },
+              { key: 'paid', header: 'Paid Out', align: 'right', render: (r) => formatNpr(r.paidBalance) },
+            ]}
+          />
         </Card>
       </div>
     );
@@ -1155,6 +1715,36 @@ export function FinanceAdminSection({ mode }: { mode: 'DUES_COD' | 'PAYOUTS' }) 
             itemLabel="withdrawals"
           />
         </div>
+      </Card>
+      <Card>
+        <CardHeader title="Delivery Partner Withdrawal Requests" />
+        <DataTable
+          data={financeQuery.data?.deliveryWithdrawals ?? []}
+          loading={financeQuery.isLoading}
+          keyExtractor={(r) => r.id}
+          columns={[
+            { key: 'pid', header: 'Partner', render: (r) => <span className="font-mono text-xs">{r.partnerId}</span> },
+            { key: 'amt', header: 'Amount', align: 'right', render: (r) => formatNpr(r.amount) },
+            { key: 'st', header: 'Status', render: (r) => <Badge tone={r.status === 'PAID' || r.status === 'APPROVED' ? 'emerald' : r.status === 'REJECTED' ? 'danger' : 'amber'}>{r.status}</Badge> },
+            {
+              key: 'act',
+              header: 'Action',
+              render: (r) =>
+                r.status === 'REQUESTED' ? (
+                  <div className="flex gap-1.5">
+                    <Button size="sm" loading={busyId === r.id} onClick={() => void approvePayout(r.id, 'delivery')}>
+                      Approve Payout
+                    </Button>
+                    <Button size="sm" variant="danger" loading={busyId === r.id} onClick={() => void rejectDeliveryWithdrawal(r.id)}>
+                      Reject
+                    </Button>
+                  </div>
+                ) : (
+                  <span className="text-xs text-[var(--ink-muted)]">—</span>
+                ),
+            },
+          ]}
+        />
       </Card>
       <Card>
         <CardHeader title="Gateway Payments Log" />

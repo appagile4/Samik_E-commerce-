@@ -42,6 +42,7 @@ import {
   X,
   type LucideIcon,
 } from 'lucide-react';
+import { UniversalNotificationBell } from '@/components/notifications/UniversalNotificationBell';
 import { useAppContext } from '@/components/providers/AppProviders';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
@@ -543,18 +544,7 @@ export function SellerPortalShell({
               </Button>
             </Link>
 
-            <Link
-              href="/seller/notifications"
-              className="relative flex h-8.5 w-8.5 items-center justify-center rounded-lg border border-[#E2E8F0] bg-white text-[#475569] hover:border-[#0049C9] hover:text-[#0049C9]"
-              aria-label="Seller Notifications"
-            >
-              <Bell className="h-4 w-4" />
-              {unreadCount > 0 && (
-                <span className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#0049C9] px-1 text-[10px] font-bold text-white">
-                  {unreadCount}
-                </span>
-              )}
-            </Link>
+            <UniversalNotificationBell centerHref="/seller/notifications" />
 
             <div className="relative">
               <button

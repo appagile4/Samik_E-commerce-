@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -28,6 +28,8 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { UniversalNotificationBell } from '@/components/notifications/UniversalNotificationBell';
+import { UniversalNotificationCenter } from '@/components/notifications/UniversalNotificationCenter';
 import { useAppContext } from '@/components/providers/AppProviders';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
@@ -83,6 +85,17 @@ export function SupportPortalDashboard({
 
   const [tab, setTab] = useState<PortalTab>('OVERVIEW');
   const [mobileMenu, setMobileMenu] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const timer = window.setTimeout(() => {
+      const reqTab = new URLSearchParams(window.location.search).get('tab')?.toUpperCase();
+      if (reqTab === 'NOTIFICATIONS') {
+        setTab('NOTIFICATIONS');
+      }
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
   const [searchTerm, setSearchTerm] = useState('');
   const [priorityFilter, setPriorityFilter] = useState('ALL');
   const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null);
@@ -101,7 +114,7 @@ export function SupportPortalDashboard({
   const [replyAttachments, setReplyAttachments] = useState<UploadedAttachment[]>([]);
   const [internalNoteText, setInternalNoteText] = useState('');
   const [transferAgentId, setTransferAgentId] = useState('');
-  const [transferReason, setTransferReason] = useState('');
+  const [transferReason] = useState('');
   const [escalateReason, setEscalateReason] = useState('');
   const [resolutionText, setResolutionText] = useState('');
   const [invType, setInvType] = useState(
@@ -356,10 +369,10 @@ export function SupportPortalDashboard({
               {toast}
             </div>
           )}
-          <Button size="sm" variant="outline" onClick={() => setTab('NOTIFICATIONS')}>
-            <Bell className="h-4 w-4" />
-            <span className="ml-1">{notifications.length}</span>
-          </Button>
+          <UniversalNotificationBell
+            onOpenCenter={() => setTab('NOTIFICATIONS')}
+            label={notifications.length > 0 ? 'Alerts' : 'Alerts'}
+          />
           <Button size="sm" variant="danger" onClick={() => void logout()}>
             <LogOut className="h-4 w-4" /> Sign Out
           </Button>
@@ -674,7 +687,9 @@ export function SupportPortalDashboard({
                                 await replyTicket({
                                   ticketId: detail.ticket._id,
                                   message: replyText,
-                                  attachments: replyAttachments,
+                                  attachments: replyAttachments as unknown as Array<
+                                    Record<string, unknown>
+                                  >,
                                 }).unwrap();
                                 setReplyText('');
                                 setReplyAttachments([]);
@@ -1046,21 +1061,7 @@ export function SupportPortalDashboard({
           )}
 
           {tab === 'NOTIFICATIONS' && (
-            <Card>
-              <CardHeader title="Real-Time Support Notifications" />
-              <CardBody className="space-y-2">
-                {notifications.length === 0 ? (
-                  <p className="text-xs text-[#64748B]">No recent live notifications.</p>
-                ) : (
-                  notifications.map((n, i) => (
-                    <div key={n._id || i} className="rounded-xl border border-[#E2E8F0] p-3">
-                      <p className="text-xs font-bold text-[#0F172A]">{n.title}</p>
-                      <p className="text-xs text-[#475569]">{n.body}</p>
-                    </div>
-                  ))
-                )}
-              </CardBody>
-            </Card>
+            <UniversalNotificationCenter portalLabel={deptLabel} />
           )}
 
           {tab === 'PROFILE' && user && (

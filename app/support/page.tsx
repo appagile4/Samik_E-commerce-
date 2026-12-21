@@ -7,6 +7,7 @@ import { PortalShell, type PortalNavItem } from '@/components/layout/PortalShell
 import { useAppContext } from '@/components/providers/AppProviders';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
+import { RequesterSupportDesk } from '@/components/support-ops/RequesterSupportDesk';
 import { Card, CardBody, CardHeader } from '@/components/ui/Card';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { ErrorState } from '@/components/ui/ErrorState';
@@ -397,6 +398,18 @@ export default function SupportCenterPage() {
                 )}
               </CardBody>
             </Card>
+          </div>
+
+          <div className="border-t border-[var(--border-hairline)] pt-6">
+            <RequesterSupportDesk
+              audience={
+                user.role === 'VENDOR'
+                  ? 'SELLER'
+                  : user.role === 'DELIVERY_PARTNER'
+                    ? 'DELIVERY'
+                    : 'CUSTOMER'
+              }
+            />
           </div>
         </div>
       )}

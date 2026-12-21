@@ -20,6 +20,7 @@ import { Button } from '@/components/ui/Button';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { apiRequest } from '@/lib/api-client';
+import { unregisterBrowserPushSubscription } from '@/lib/push-notifications';
 
 type AccountTabKey = 'profile' | 'orders' | 'addresses' | 'wishlist' | 'security';
 
@@ -169,7 +170,6 @@ function AccountHubContent() {
                 variant="outline"
                 size="sm"
                 onClick={async () => {
-                  await apiRequest('/auth/logout', { method: 'POST' }).catch(() => undefined);
                   await logout();
                   router.push('/');
                 }}
@@ -200,6 +200,7 @@ function AccountHubContent() {
             <AccountSecuritySection
               profile={profileQuery.data}
               onLogoutAll={async () => {
+                await unregisterBrowserPushSubscription(false);
                 await apiRequest('/auth/logout-all', { method: 'POST' });
                 await logout();
                 router.push('/auth');

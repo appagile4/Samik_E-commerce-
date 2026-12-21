@@ -7,6 +7,7 @@ import { useQuery } from '@tanstack/react-query';
 import {
   Award,
   Banknote,
+  Bell,
   Boxes,
   ClipboardCheck,
   Eye,
@@ -14,6 +15,7 @@ import {
   LayoutDashboard,
   LockKeyhole,
   LogOut,
+  Megaphone,
   Menu,
   Monitor,
   ScrollText,
@@ -29,7 +31,12 @@ import {
   X,
 } from 'lucide-react';
 import { AdminBannerManagerSection } from '@/components/admin/AdminBannerManagerSection';
+import { AdminBloggerManagementSection } from '@/components/admin/AdminBloggerManagementSection';
 import { AdminBrandsSection } from '@/components/admin/AdminBrandsSection';
+import { AdminNotificationManagementSection } from '@/components/admin/AdminNotificationManagementSection';
+import { AdminSupportManagementSection } from '@/components/admin/AdminSupportManagementSection';
+import { UniversalNotificationBell } from '@/components/notifications/UniversalNotificationBell';
+import { UniversalNotificationCenter } from '@/components/notifications/UniversalNotificationCenter';
 import {
   DeliveriesRidersSection,
   FinanceAdminSection,
@@ -105,9 +112,17 @@ function AdminConsoleContent({ panelMode }: { panelMode: 'SUPER_ADMIN' | 'STAFF_
     searchParams.get('message') || null,
   );
 
-  const [activeSection, setActiveSection] = useState<AdminSectionKey>(
-    panelMode === 'SUPER_ADMIN' ? 'OVERVIEW' : 'ORDERS_RETURNS',
-  );
+  const requestedSection = (searchParams.get('section') || searchParams.get('tab') || '').toUpperCase();
+  const initialAdminSection: AdminSectionKey =
+    requestedSection === 'ADMIN_NOTIFICATIONS' || requestedSection === 'NOTIFICATIONS'
+      ? 'ADMIN_NOTIFICATIONS'
+      : requestedSection === 'NOTIFICATION_MANAGEMENT'
+        ? 'NOTIFICATION_MANAGEMENT'
+        : panelMode === 'SUPER_ADMIN'
+          ? 'OVERVIEW'
+          : 'ORDERS_RETURNS';
+
+  const [activeSection, setActiveSection] = useState<AdminSectionKey>(initialAdminSection);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const SELLER_PAGE_SIZE = 15;
@@ -294,6 +309,35 @@ function AdminConsoleContent({ panelMode }: { panelMode: 'SUPER_ADMIN' | 'STAFF_
         superAdminOnly: true,
       },
       {
+        key: 'SUPPORT_MANAGEMENT',
+        label: 'Support Management',
+        icon: Headphones,
+        superAdminOnly: true,
+      },
+      {
+        key: 'NOTIFICATION_MANAGEMENT',
+        label: 'Notification Management',
+        icon: Megaphone,
+        requiredPermissions: [
+          'notifications.broadcast.global',
+          'notifications.broadcast.scoped',
+          'notifications.analytics.read',
+          'notifications.templates.manage',
+          'notifications.settings.manage',
+        ],
+      },
+      {
+        key: 'ADMIN_NOTIFICATIONS',
+        label: 'My Notifications',
+        icon: Bell,
+      },
+      {
+        key: 'BLOGGER_MANAGEMENT',
+        label: 'Blogger Management',
+        icon: ScrollText,
+        superAdminOnly: true,
+      },
+      {
         key: 'SUPPORT',
         label: 'Support Tickets',
         icon: Headphones,
@@ -381,12 +425,14 @@ function AdminConsoleContent({ panelMode }: { panelMode: 'SUPER_ADMIN' | 'STAFF_
                 <div className="rounded-md border border-[#FECACA] bg-[#FEF2F2] p-3 text-xs text-[#991B1B] space-y-2.5">
                   <div className="flex items-start gap-2 font-semibold">
                     <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
-                    <span>{buildPortalUnauthorizedMessage(user.role, panelMode)}</span>
+                    <span>
+                      {buildPortalUnauthorizedMessage(user.role, panelMode, user.supportDepartment)}
+                    </span>
                   </div>
                   <div className="flex flex-wrap gap-2">
-                    <Link href={getPortalDashboardPath(user.role)}>
+                    <Link href={getPortalDashboardPath(user.role, user.supportDepartment)}>
                       <Button size="sm" variant="outline">
-                        Open {getRoleDisplayName(user.role)} Portal
+                        Open {getRoleDisplayName(user.role, user.supportDepartment)} Portal
                       </Button>
                     </Link>
                     <Button size="sm" variant="danger" onClick={() => void logout()}>
@@ -552,6 +598,10 @@ function AdminConsoleContent({ panelMode }: { panelMode: 'SUPER_ADMIN' | 'STAFF_
           </div>
 
           <div className="flex items-center gap-3">
+            <UniversalNotificationBell
+              onOpenCenter={() => setActiveSection('ADMIN_NOTIFICATIONS')}
+              label="Alerts"
+            />
             <Badge tone={panelMode === 'SUPER_ADMIN' ? 'blue' : 'emerald'}>
               {panelMode === 'SUPER_ADMIN' ? 'SUPER ADMIN' : 'STAFF ADMIN'}
             </Badge>
@@ -731,6 +781,20 @@ function AdminConsoleContent({ panelMode }: { panelMode: 'SUPER_ADMIN' | 'STAFF_
           {effectiveSection === 'ADS_ADMIN' && <AdminAdsControlSection />}
           {effectiveSection === 'POLICIES_GOVERNANCE' && panelMode === 'SUPER_ADMIN' && (
             <AdminPoliciesGovernanceSection />
+          )}
+          {effectiveSection === 'SUPPORT_MANAGEMENT' && panelMode === 'SUPER_ADMIN' && (
+            <AdminSupportManagementSection />
+          )}
+          {effectiveSection === 'NOTIFICATION_MANAGEMENT' && (
+            <AdminNotificationManagementSection isSuperAdmin={panelMode === 'SUPER_ADMIN'} />
+          )}
+          {effectiveSection === 'ADMIN_NOTIFICATIONS' && (
+            <UniversalNotificationCenter
+              portalLabel={panelMode === 'SUPER_ADMIN' ? 'Super Admin' : 'Staff Admin'}
+            />
+          )}
+          {effectiveSection === 'BLOGGER_MANAGEMENT' && panelMode === 'SUPER_ADMIN' && (
+            <AdminBloggerManagementSection />
           )}
           {effectiveSection === 'SUPPORT' && <SupportAndAuditSection mode="SUPPORT" />}
           {effectiveSection === 'SETTINGS' && <SupportAndAuditSection mode="SETTINGS" />}

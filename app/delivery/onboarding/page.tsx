@@ -273,6 +273,11 @@ function DeliveryOnboardingWizardContent() {
                     Check Verification Status
                   </Button>
                 </Link>
+                <Link href="/delivery-partner/support">
+                  <Button variant="outline" size="lg">
+                    Delivery Help &amp; Support Center
+                  </Button>
+                </Link>
                 <Button
                   variant="outline"
                   size="lg"

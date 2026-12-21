@@ -632,6 +632,11 @@ export const sellerApi = createApi({
     'Ads',
     'Policies',
     'AdminOps',
+    'NotificationCampaigns',
+    'NotificationAnalytics',
+    'NotificationCenter',
+    'NotificationPreferences',
+    'NotificationCategories',
   ],
   endpoints: (builder) => ({
     getSellerDashboard: builder.query<SellerDashboardOverview, void>({

@@ -1,15 +1,15 @@
 'use client';
 
 import { apiRequest } from './api-client';
-
-interface PushCapabilitiesResponse {
-  fcmConfigured: boolean;
-  apnsKeyLoaded: boolean;
-  apnsDirectReady: boolean;
-  expoPushReady: boolean;
-  webPushReady: boolean;
-  vapidPublicKey: string | null;
-}
+import {
+  deactivateFirebaseWebPushToken,
+  detectWebPushEnvironment,
+  fetchBackendPushCapabilities,
+  getBrowserDeviceMetadata,
+  syncFirebaseWebPushToken,
+  type WebPushEnvironmentState,
+} from './firebase/messaging';
+import { resolveFirebaseRuntimeConfig } from './firebase/config';
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
   const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
@@ -24,21 +24,28 @@ function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
 }
 
 export function isBrowserPushSupported(): boolean {
-  if (typeof window === 'undefined') return false;
-  return (
-    'serviceWorker' in navigator &&
-    'PushManager' in window &&
-    'Notification' in window
-  );
+  return detectWebPushEnvironment().supported;
+}
+
+export function getBrowserPushEnvironment(): WebPushEnvironmentState {
+  return detectWebPushEnvironment();
 }
 
 export async function isBrowserPushSubscribed(): Promise<boolean> {
-  if (!isBrowserPushSupported()) return false;
+  const envState = detectWebPushEnvironment();
+  if (!envState.supported || envState.permission !== 'granted') return false;
   try {
-    const reg = await navigator.serviceWorker.getRegistration('/sw.js');
-    if (!reg) return false;
-    const sub = await reg.pushManager.getSubscription();
-    return Boolean(sub) && Notification.permission === 'granted';
+    const fcmReg = await navigator.serviceWorker.getRegistration('/firebase-messaging-sw.js');
+    if (fcmReg) {
+      const fcmSub = await fcmReg.pushManager.getSubscription();
+      if (fcmSub) return true;
+    }
+    const legacyReg = await navigator.serviceWorker.getRegistration('/sw.js');
+    if (legacyReg) {
+      const legacySub = await legacyReg.pushManager.getSubscription();
+      if (legacySub) return true;
+    }
+    return false;
   } catch {
     return false;
   }
@@ -46,12 +53,29 @@ export async function isBrowserPushSubscribed(): Promise<boolean> {
 
 export async function enableBrowserPushNotifications(): Promise<{
   ok: boolean;
+  permission?: NotificationPermission | 'unsupported';
   message: string;
 }> {
-  if (!isBrowserPushSupported()) {
-    return { ok: false, message: 'This browser does not support Web Push notifications.' };
+  const envState = detectWebPushEnvironment();
+  if (!envState.supported) {
+    return {
+      ok: false,
+      permission: envState.permission,
+      message: envState.reason || 'This browser does not support Web Push notifications.',
+    };
   }
 
+  // Prefer Firebase Cloud Messaging (FCM Web SDK)
+  const fcmRes = await syncFirebaseWebPushToken({ requestPermission: true });
+  if (fcmRes.ok || !fcmRes.usedFallback) {
+    return {
+      ok: fcmRes.ok,
+      permission: fcmRes.permission,
+      message: fcmRes.message,
+    };
+  }
+
+  // Graceful fallback to legacy Web Push VAPID SW if Firebase client env is not yet populated
   const permission =
     Notification.permission === 'granted'
       ? 'granted'
@@ -60,22 +84,22 @@ export async function enableBrowserPushNotifications(): Promise<{
   if (permission !== 'granted') {
     return {
       ok: false,
+      permission,
       message: 'Browser notification permission was denied. Enable notifications in browser site settings.',
     };
   }
 
-  const caps = await apiRequest<PushCapabilitiesResponse>('/notifications/push/capabilities', {
-    skipAuth: true,
-  });
-
-  if (!caps.webPushReady || !caps.vapidPublicKey) {
+  const caps = await fetchBackendPushCapabilities();
+  const runtimeCfg = resolveFirebaseRuntimeConfig(caps?.fcmWebVapidKey);
+  if (!caps?.legacyWebPushReady || !caps.vapidPublicKey) {
     return {
       ok: false,
-      message: 'Web Push VAPID configuration is not active on the server yet.',
+      permission,
+      message: `Firebase Web SDK not configured (${runtimeCfg.missingFields.join(', ')}).`,
     };
   }
 
-  const registration = await navigator.serviceWorker.register('/sw.js');
+  const registration = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
   await navigator.serviceWorker.ready;
 
   let subscription = await registration.pushManager.getSubscription();
@@ -86,6 +110,7 @@ export async function enableBrowserPushNotifications(): Promise<{
     });
   }
 
+  const meta = getBrowserDeviceMetadata();
   const subscriptionJson = subscription.toJSON();
   await apiRequest('/notifications/devices/register', {
     method: 'POST',
@@ -93,30 +118,51 @@ export async function enableBrowserPushNotifications(): Promise<{
       token: subscription.endpoint,
       tokenType: 'WEB_PUSH',
       platform: 'web',
-      deviceId: `web-${navigator.userAgent.slice(0, 80)}`,
+      deviceId: meta.deviceId,
+      browserName: meta.browserName,
+      osName: meta.osName,
+      deviceName: meta.deviceName,
+      userAgent: meta.userAgent,
       subscription: subscriptionJson as unknown as Record<string, unknown>,
     }),
   });
 
   return {
     ok: true,
-    message: 'Browser Push notifications enabled for this device!',
+    permission: 'granted',
+    message: `Browser Push enabled on ${meta.browserName} (${meta.osName}).`,
   };
 }
 
-export async function unregisterBrowserPushSubscription(): Promise<void> {
-  if (!isBrowserPushSupported()) return;
+/**
+ * Quietly binds/refreshes an already-granted browser FCM token for the currently signed-in user
+ * without ever popping up a browser permission prompt.
+ */
+export async function syncGrantedBrowserPushSubscription(): Promise<void> {
+  const envState = detectWebPushEnvironment();
+  if (!envState.supported || envState.permission !== 'granted') return;
+  await syncFirebaseWebPushToken({ requestPermission: false }).catch(() => undefined);
+}
+
+export async function unregisterBrowserPushSubscription(revokeBrowserToken = false): Promise<void> {
+  if (typeof window === 'undefined') return;
   try {
-    const reg = await navigator.serviceWorker.getRegistration('/sw.js');
-    if (!reg) return;
-    const sub = await reg.pushManager.getSubscription();
-    if (!sub) return;
-    await apiRequest('/notifications/devices/unregister', {
-      method: 'POST',
-      body: JSON.stringify({ token: sub.endpoint }),
-    }).catch(() => undefined);
-    await sub.unsubscribe().catch(() => false);
+    await deactivateFirebaseWebPushToken(revokeBrowserToken);
+
+    if ('serviceWorker' in navigator && 'PushManager' in window) {
+      const legacyReg = await navigator.serviceWorker.getRegistration('/sw.js');
+      const legacySub = await legacyReg?.pushManager.getSubscription();
+      if (legacySub) {
+        await apiRequest('/notifications/devices/unregister', {
+          method: 'POST',
+          body: JSON.stringify({ token: legacySub.endpoint }),
+        }).catch(() => undefined);
+        if (revokeBrowserToken) {
+          await legacySub.unsubscribe().catch(() => false);
+        }
+      }
+    }
   } catch {
-    // ignore cleanup errors
+    // ignore cleanup errors on logout
   }
 }
