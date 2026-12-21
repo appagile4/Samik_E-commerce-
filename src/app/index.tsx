@@ -1,63 +1,119 @@
-import * as Device from 'expo-device';
-import { Platform, StyleSheet } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { LinearGradient } from 'expo-linear-gradient';
+import { useRouter } from 'expo-router';
+import { Bike, ShieldCheck } from 'lucide-react-native';
+import React, { useEffect } from 'react';
+import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import Animated, {
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+  withTiming,
+} from 'react-native-reanimated';
+import { useDispatch, useSelector } from 'react-redux';
+import { useGetProfileQuery } from '@/store/deliveryApi';
+import { setDutyState } from '@/store/slices/dutySlice';
+import type { RootState } from '@/store/store';
+import { RADIUS, SHOPIXO_COLORS, SPACING, TYPOGRAPHY } from '@/theme/tokens';
 
-import { AnimatedIcon } from '@/components/animated-icon';
-import { HintRow } from '@/components/hint-row';
-import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
-import { WebBadge } from '@/components/web-badge';
-import { BottomTabInset, MaxContentWidth, Spacing } from '@/constants/theme';
+export default function SplashRouteScreen() {
+  const router = useRouter();
+  const dispatch = useDispatch();
+  const { accessToken, user, hydrated } = useSelector((s: RootState) => s.auth);
 
-function getDevMenuHint() {
-  if (Platform.OS === 'web') {
-    return <ThemedText type="small">use browser devtools</ThemedText>;
-  }
-  if (Device.isDevice) {
-    return (
-      <ThemedText type="small">
-        shake device or press <ThemedText type="code">m</ThemedText> in terminal
-      </ThemedText>
-    );
-  }
-  const shortcut = Platform.OS === 'android' ? 'cmd+m (or ctrl+m)' : 'cmd+d';
+  const scale = useSharedValue(0.86);
+  const opacity = useSharedValue(0);
+
+  const { data: profile, isFetching, isError } = useGetProfileQuery(undefined, {
+    skip: !hydrated || !accessToken,
+  });
+
+  useEffect(() => {
+    scale.value = withSpring(1, { damping: 14, stiffness: 150 });
+    opacity.value = withTiming(1, { duration: 420 });
+  }, [opacity, scale]);
+
+  const logoAnim = useAnimatedStyle(() => ({
+    transform: [{ scale: scale.value }],
+    opacity: opacity.value,
+  }));
+
+  useEffect(() => {
+    if (!hydrated) return;
+
+    if (!accessToken || !user) {
+      const timer = setTimeout(() => {
+        router.replace('/(auth)/login');
+      }, 350);
+      return () => clearTimeout(timer);
+    }
+
+    if (user.isMobileVerified === false) {
+      router.replace('/(auth)/verify-otp');
+      return;
+    }
+
+    if (isFetching) return;
+
+    if (profile?.partner) {
+      dispatch(
+        setDutyState({
+          dutyStatus: profile.partner.dutyStatus || 'OFFLINE',
+          isOnline: Boolean(profile.partner.isOnline),
+          lastHeartbeatAt: profile.partner.lastHeartbeatAt ?? null,
+        }),
+      );
+    }
+
+    const kyc = (profile?.partner?.kycStatus || profile?.application?.status || '').toUpperCase();
+    const onboarding = (profile?.partner?.onboardingStatus || '').toUpperCase();
+
+    if (onboarding === 'APPROVED' || kyc === 'APPROVED' || profile?.partner?.partnerCode) {
+      router.replace('/(tabs)/home');
+      return;
+    }
+
+    if (
+      kyc === 'PENDING_APPROVAL' ||
+      kyc === 'UNDER_REVIEW' ||
+      kyc === 'SUBMITTED' ||
+      kyc === 'REJECTED' ||
+      kyc === 'RESUBMISSION_REQUIRED' ||
+      kyc === 'SUSPENDED' ||
+      kyc === 'SECURITY_DEPOSIT_PENDING'
+    ) {
+      router.replace('/onboarding/application-status');
+      return;
+    }
+
+    if (isError) {
+      router.replace('/(tabs)/home');
+      return;
+    }
+
+    router.replace('/onboarding');
+  }, [accessToken, dispatch, hydrated, isError, isFetching, profile, router, user]);
+
   return (
-    <ThemedText type="small">
-      press <ThemedText type="code">{shortcut}</ThemedText>
-    </ThemedText>
-  );
-}
+    <LinearGradient
+      colors={[SHOPIXO_COLORS.brandNavy, SHOPIXO_COLORS.brandRoyal]}
+      style={styles.container}
+    >
+      <Animated.View style={[styles.logoBox, logoAnim]}>
+        <View style={styles.emblem}>
+          <Bike size={42} color={SHOPIXO_COLORS.brandNavy} />
+        </View>
+        <Text style={styles.brandTitle}>SAMIK RIDER</Text>
+        <View style={styles.partnerBadge}>
+          <ShieldCheck size={14} color={SHOPIXO_COLORS.dutyOnlineBg} />
+          <Text style={styles.partnerLabel}>DELIVERY PARTNER</Text>
+        </View>
+      </Animated.View>
 
-export default function HomeScreen() {
-  return (
-    <ThemedView style={styles.container}>
-      <SafeAreaView style={styles.safeArea}>
-        <ThemedView style={styles.heroSection}>
-          <AnimatedIcon />
-          <ThemedText type="title" style={styles.title}>
-            Welcome to&nbsp;Expo
-          </ThemedText>
-        </ThemedView>
-
-        <ThemedText type="code" style={styles.code}>
-          get started
-        </ThemedText>
-
-        <ThemedView type="backgroundElement" style={styles.stepContainer}>
-          <HintRow
-            title="Try editing"
-            hint={<ThemedText type="code">src/app/index.tsx</ThemedText>}
-          />
-          <HintRow title="Dev tools" hint={getDevMenuHint()} />
-          <HintRow
-            title="Fresh start"
-            hint={<ThemedText type="code">npm run reset-project</ThemedText>}
-          />
-        </ThemedView>
-
-        {Platform.OS === 'web' && <WebBadge />}
-      </SafeAreaView>
-    </ThemedView>
+      <View style={styles.footer}>
+        <ActivityIndicator color={SHOPIXO_COLORS.white} size="small" />
+        <Text style={styles.footerText}>Preparing fleet dispatch & live routes...</Text>
+      </View>
+    </LinearGradient>
   );
 }
 
@@ -65,34 +121,50 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     justifyContent: 'center',
-    flexDirection: 'row',
-  },
-  safeArea: {
-    flex: 1,
-    paddingHorizontal: Spacing.four,
     alignItems: 'center',
-    gap: Spacing.three,
-    paddingBottom: BottomTabInset + Spacing.three,
-    maxWidth: MaxContentWidth,
+    padding: SPACING.xl,
   },
-  heroSection: {
+  logoBox: {
     alignItems: 'center',
+  },
+  emblem: {
+    width: 84,
+    height: 84,
+    borderRadius: 24,
+    backgroundColor: SHOPIXO_COLORS.white,
     justifyContent: 'center',
-    flex: 1,
-    paddingHorizontal: Spacing.four,
-    gap: Spacing.four,
+    alignItems: 'center',
+    marginBottom: SPACING.lg,
   },
-  title: {
-    textAlign: 'center',
+  brandTitle: {
+    fontSize: 34,
+    fontWeight: '900',
+    letterSpacing: 3,
+    color: SHOPIXO_COLORS.white,
   },
-  code: {
-    textTransform: 'uppercase',
+  partnerBadge: {
+    marginTop: SPACING.sm,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(255,255,255,0.16)',
+    paddingHorizontal: SPACING.md,
+    paddingVertical: SPACING.xs + 2,
+    borderRadius: RADIUS.pill,
   },
-  stepContainer: {
-    gap: Spacing.three,
-    alignSelf: 'stretch',
-    paddingHorizontal: Spacing.three,
-    paddingVertical: Spacing.four,
-    borderRadius: Spacing.four,
+  partnerLabel: {
+    ...TYPOGRAPHY.micro,
+    color: SHOPIXO_COLORS.white,
+    letterSpacing: 1.5,
+  },
+  footer: {
+    position: 'absolute',
+    bottom: 56,
+    alignItems: 'center',
+    gap: SPACING.sm,
+  },
+  footerText: {
+    ...TYPOGRAPHY.caption,
+    color: 'rgba(255,255,255,0.8)',
   },
 });

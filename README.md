@@ -1,56 +1,43 @@
-# Welcome to your Expo app 👋
+# Samik Rider (`Shopixo_Delivery_Boy_App`)
 
-This is an [Expo](https://expo.dev) project created with [`create-expo-app`](https://www.npmjs.com/package/create-expo-app).
+Production React Native + Expo SDK 58 delivery partner mobile application (`Samik Rider`, package `com.shopixo.delivery`) connected to the Shopixo marketplace backend.
 
-## Get started
+## Key Capabilities
 
-1. Install dependencies
+- **Dedicated Partner Auth**: Delivery-role-enforced login, registration, mobile/email OTP verification, forgot/reset password, `SecureStore` token storage, and single-flight refresh rotation.
+- **7-Step Onboarding & Private KYC**: Personal profile + operational zone selection, 8 vehicle categories (`BICYCLE` through `FOUR_WHEELER`), private signed Cloudinary document uploads, AES-256-GCM bank details, configurable refundable Security Deposit checkout, versioned policy agreements, and live 8-stage application tracking.
+- **Real-Time Duty & Dispatch**: GPS zone verification, `ON DUTY / OFF DUTY / ON BREAK` state synced with Redis + heartbeat pings, Socket.IO (`/realtime`) live order offer modal with countdown timer, pickup scan/proof, COD cash/UPI/QR collection, 6-digit OTP completion proof, and interactive live maps with multi-stop batching.
+- **Returns & 2-Step Replacements**: Condition verification return pickups and strict 2-step old-item collection before replacement handover.
+- **Earnings, Payouts, COD & Support**: Period earnings breakdowns, bank withdrawals with idempotency keys, COD deposit settlement uploads, refundable security deposit ledger + dispute workflow, incentive campaigns, and Delivery Support ticketing.
 
-   ```bash
-   npm install
-   ```
+## Environment Configuration
 
-2. Start the app
+Copy `.env.example` to `.env` (never commit secrets):
 
-   ```bash
-   npx expo start
-   ```
-
-In the output, you'll find options to open the app in a
-
-- [development build](https://docs.expo.dev/develop/development-builds/introduction/)
-- [Android emulator](https://docs.expo.dev/workflow/android-studio-emulator/)
-- [iOS simulator](https://docs.expo.dev/workflow/ios-simulator/)
-- [Expo Go](https://expo.dev/go), a limited sandbox for trying out app development with Expo
-
-You can start developing by editing the files inside the **src/app** directory. This project uses [file-based routing](https://docs.expo.dev/router/introduction).
-
-## Get a fresh project
-
-When you're ready, run:
-
-```bash
-npm run reset-project
+```env
+EXPO_PUBLIC_API_URL=http://localhost:3000/api/v1
+EXPO_PUBLIC_SOCKET_URL=http://localhost:3010
+EXPO_PUBLIC_GOOGLE_MAPS_ANDROID_KEY=
+EXPO_PUBLIC_GOOGLE_MAPS_IOS_KEY=
+EXPO_PUBLIC_EAS_PROJECT_ID=
 ```
 
-This command will move the starter code to the **example** directory and create a blank **src/app** directory where you can start developing.
+Place Firebase Android config for `com.shopixo.delivery` at `./google-services.json` before native FCM release builds (`app.config.ts` attaches it automatically when `package_name` matches `com.shopixo.delivery`).
 
-### Other setup steps
+## Build & Verification Commands
 
-- To set up ESLint for linting, run `npx expo lint`, or follow our guide on ["Using ESLint and Prettier"](https://docs.expo.dev/guides/using-eslint/)
-- If you'd like to set up unit testing, follow our guide on ["Unit Testing with Jest"](https://docs.expo.dev/develop/unit-testing/)
-- Learn more about the TypeScript setup in this template in our guide on ["Using TypeScript"](https://docs.expo.dev/guides/typescript/)
+```bash
+# Typecheck, lint, and Redux/utility unit tests
+npm run typecheck
+npm run lint
+npm test
 
-## Learn more
+# Inspect generated native Expo config
+npx expo config --type public
 
-To learn more about developing your project with Expo, look at the following resources:
-
-- [Expo documentation](https://docs.expo.dev/): Learn fundamentals, or go into advanced topics with our [guides](https://docs.expo.dev/guides).
-- [Learn Expo tutorial](https://docs.expo.dev/tutorial/introduction/): Follow a step-by-step tutorial where you'll create a project that runs on Android, iOS, and the web.
-
-## Join the community
-
-Join our community of developers creating universal apps.
-
-- [Expo on GitHub](https://github.com/expo/expo): View our open source platform and contribute.
-- [Discord community](https://chat.expo.dev): Chat with Expo users and ask questions.
+# Development client & EAS builds
+npx eas build --platform android --profile development
+npx eas build --platform ios --profile development
+npx eas build --platform android --profile production
+npx eas build --platform ios --profile production
+```

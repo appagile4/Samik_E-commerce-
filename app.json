@@ -1,26 +1,46 @@
 {
   "expo": {
-    "name": "Shopixo_App",
-    "slug": "Shopixo_App",
+    "name": "Samik Rider",
+    "slug": "samik-rider",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
-    "scheme": "shopixoapp",
-    "userInterfaceStyle": "automatic",
+    "scheme": "samikrider",
+    "userInterfaceStyle": "light",
     "ios": {
-      "icon": "./assets/expo.icon"
+      "bundleIdentifier": "com.shopixo.delivery",
+      "supportsTablet": false,
+      "icon": "./assets/expo.icon",
+      "entitlements": {
+        "aps-environment": "development"
+      },
+      "infoPlist": {
+        "UIBackgroundModes": ["location", "remote-notification"],
+        "NSLocationWhenInUseUsageDescription": "Samik Rider uses your location while on duty to receive nearby delivery orders and guide turn-by-turn routes.",
+        "NSLocationAlwaysAndWhenInUseUsageDescription": "Samik Rider shares active delivery location while an order is in progress.",
+        "NSCameraUsageDescription": "Take photos of delivery proof, pickup packages, and KYC verification documents.",
+        "NSPhotoLibraryUsageDescription": "Upload vehicle, KYC, and support ticket images."
+      }
     },
     "android": {
+      "package": "com.shopixo.delivery",
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
+        "backgroundColor": "#0B235B",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
         "backgroundImage": "./assets/images/android-icon-background.png",
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
       },
+      "permissions": [
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_FINE_LOCATION",
+        "CAMERA",
+        "POST_NOTIFICATIONS",
+        "VIBRATE"
+      ],
       "predictiveBackGestureEnabled": false
     },
     "web": {
-      "output": "server",
+      "output": "static",
       "favicon": "./assets/images/favicon.png"
     },
     "plugins": [
@@ -28,12 +48,44 @@
       [
         "expo-splash-screen",
         {
-          "backgroundColor": "#208AEF",
+          "backgroundColor": "#0B235B",
           "image": "./assets/images/splash-icon.png",
-          "imageWidth": 76
+          "imageWidth": 88
+        }
+      ],
+      "expo-secure-store",
+      "expo-status-bar",
+      "expo-dev-client",
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Samik Rider uses your location while ON DUTY to assign nearby orders and optimize delivery routes.",
+          "isAndroidBackgroundLocationEnabled": false,
+          "isIosBackgroundLocationEnabled": false
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow Samik Rider to attach KYC documents, deposit slips, and support images.",
+          "cameraPermission": "Allow Samik Rider to capture delivery proof, pickup photos, and KYC documents."
+        }
+      ],
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/images/icon.png",
+          "color": "#0B235B",
+          "defaultChannel": "samik_orders",
+          "enableBackgroundRemoteNotifications": true
         }
       ]
     ],
+    "extra": {
+      "eas": {
+        "projectId": "5e6066b4-1f42-4d68-980a-b6959d736d81"
+      }
+    },
     "experiments": {
       "typedRoutes": true,
       "reactCompiler": true

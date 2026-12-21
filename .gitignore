@@ -31,10 +31,12 @@ yarn-error.*
 *.pem
 
 # local env files
+.env
 .env*.local
 
-# typescript
+# typescript & unit test build
 *.tsbuildinfo
+.test-dist/
 
 example
 
