@@ -41,6 +41,21 @@ function sanitizeGoogleClientId(rawValue: string | undefined): string {
   return cleaned;
 }
 
+function hasVisibleGoogleIframe(container: HTMLElement | null): boolean {
+  if (!container || typeof window === 'undefined') return false;
+  const frames = Array.from(container.querySelectorAll('iframe'));
+  return frames.some((frame) => {
+    const src = frame.getAttribute('src') || '';
+    if (!src.includes('accounts.google.com')) return false;
+    const style = window.getComputedStyle(frame);
+    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+      return false;
+    }
+    const rect = frame.getBoundingClientRect();
+    return rect.width >= 120 && rect.height >= 24;
+  });
+}
+
 const GOOGLE_CLIENT_ID = sanitizeGoogleClientId(process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID);
 
 function CustomerAuthContent() {
@@ -265,13 +280,10 @@ function CustomerAuthContent() {
 
     renderGoogleBtn();
 
-    // If Google Identity Services rejects the origin or fails to mount its interactive iframe,
+    // If Google Identity Services rejects the origin or fails to mount a visible interactive iframe,
     // fall back to the backend OAuth Authorization Code flow so "Continue with Google" remains usable.
     const verifyTimer = window.setTimeout(() => {
-      const hasInteractiveIframe = Boolean(
-        container.querySelector('iframe[src*="accounts.google.com"]'),
-      );
-      if (!hasInteractiveIframe) {
+      if (!hasVisibleGoogleIframe(container)) {
         setGsiFallback(true);
       }
     }, 900);
@@ -367,10 +379,7 @@ function CustomerAuthContent() {
                 <div
                   ref={googleButtonRef}
                   onClickCapture={(e) => {
-                    const hasInteractiveIframe = Boolean(
-                      e.currentTarget.querySelector('iframe[src*="accounts.google.com"]'),
-                    );
-                    if (!hasInteractiveIframe) {
+                    if (!hasVisibleGoogleIframe(e.currentTarget)) {
                       e.preventDefault();
                       e.stopPropagation();
                       startBackendGoogleOAuth();
