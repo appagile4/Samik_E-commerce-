@@ -1,7 +1,7 @@
-import React, { useMemo } from 'react';
+import React, { memo, useMemo } from 'react';
 import { StyleSheet, View } from 'react-native';
 import MapView, { Marker, Polyline } from 'react-native-maps';
-import { SHOPIXO_COLORS } from '@/theme/tokens';
+import { useAppTheme } from '@/theme/useAppTheme';
 import { decodePolyline } from '@/utils/formatters';
 
 export interface MapStopMarker {
@@ -21,15 +21,24 @@ interface RouteMapViewProps {
   height?: number;
 }
 
-export function RouteMapView({
+export const RouteMapView = memo(function RouteMapView({
   riderLat,
   riderLng,
   stops,
   encodedPolyline,
   height = 360,
 }: RouteMapViewProps) {
-  const validStops = stops.filter(
-    (s) => Number.isFinite(s.lat) && Number.isFinite(s.lng) && (s.lat !== 0 || s.lng !== 0),
+  const { isDark, colors } = useAppTheme();
+
+  const validStops = useMemo(
+    () =>
+      stops.filter(
+        (s) =>
+          Number.isFinite(s.lat) &&
+          Number.isFinite(s.lng) &&
+          (s.lat !== 0 || s.lng !== 0),
+      ),
+    [stops],
   );
 
   const initialRegion = useMemo(() => {
@@ -51,10 +60,11 @@ export function RouteMapView({
   }, [encodedPolyline, validStops]);
 
   return (
-    <View style={[styles.container, { height }]}>
+    <View style={[styles.container, { height, backgroundColor: colors.surfaceMuted }]}>
       <MapView
         style={StyleSheet.absoluteFill}
         initialRegion={initialRegion}
+        userInterfaceStyle={isDark ? 'dark' : 'light'}
         showsUserLocation={Boolean(riderLat && riderLng)}
         showsMyLocationButton
       >
@@ -62,7 +72,7 @@ export function RouteMapView({
           <Marker
             coordinate={{ latitude: riderLat, longitude: riderLng }}
             title="You (Rider)"
-            pinColor={SHOPIXO_COLORS.brandRoyal}
+            pinColor={colors.brandRoyal}
           />
         ) : null}
 
@@ -72,26 +82,25 @@ export function RouteMapView({
             coordinate={{ latitude: stop.lat, longitude: stop.lng }}
             title={stop.title}
             description={stop.description}
-            pinColor={stop.pinColor || SHOPIXO_COLORS.dutyOnline}
+            pinColor={stop.pinColor || colors.dutyOnline}
           />
         ))}
 
         {routeCoords.length > 1 ? (
           <Polyline
             coordinates={routeCoords}
-            strokeColor={SHOPIXO_COLORS.brandRoyal}
+            strokeColor={colors.brandRoyal}
             strokeWidth={4}
           />
         ) : null}
       </MapView>
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   container: {
     width: '100%',
     overflow: 'hidden',
-    backgroundColor: SHOPIXO_COLORS.surfaceMuted,
   },
 });

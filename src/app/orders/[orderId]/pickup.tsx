@@ -6,11 +6,12 @@ import {
   KeyRound,
   RefreshCw,
 } from 'lucide-react-native';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
   Image,
+  KeyboardAvoidingView,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -18,6 +19,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { useSelector } from 'react-redux';
 import { PrimaryButton } from '@/components/PrimaryButton';
 import { ScreenHeader } from '@/components/ScreenHeader';
 import { SectionCard } from '@/components/SectionCard';
@@ -28,7 +30,8 @@ import {
   useGetOrderDetailQuery,
   useUpdateOrderStatusMutation,
 } from '@/store/deliveryApi';
-import { RADIUS, SHOPIXO_COLORS, SPACING, TYPOGRAPHY } from '@/theme/tokens';
+import type { RootState } from '@/store/store';
+import { KEYBOARD_BEHAVIOR, useAppTheme } from '@/theme/useAppTheme';
 import { extractApiErrorMessage } from '@/utils/formatters';
 
 const OUT_FOR_DELIVERY_STATUSES = [
@@ -42,6 +45,8 @@ const OUT_FOR_DELIVERY_STATUSES = [
 export default function PickupWorkflowScreen() {
   const { orderId } = useLocalSearchParams<{ orderId: string }>();
   const router = useRouter();
+  const { colors, radius, spacing, typography, tabularNums, layout } = useAppTheme();
+  const socketConnected = useSelector((s: RootState) => s.duty.socketConnected);
   const redirectedRef = useRef(false);
 
   const {
@@ -50,8 +55,8 @@ export default function PickupWorkflowScreen() {
     refetch,
   } = useGetOrderDetailQuery(orderId || '', {
     skip: !orderId,
-    pollingInterval: 3000,
-    refetchOnFocus: true,
+    // Socket.IO pushes `delivery:pickup:verified` live; poll gently only if socket disconnects
+    pollingInterval: !socketConnected ? 8000 : 0,
     refetchOnReconnect: true,
   });
   const [updateStatus, { isLoading: updating }] = useUpdateOrderStatusMutation();
@@ -76,7 +81,7 @@ export default function PickupWorkflowScreen() {
     router.replace(`/orders/${orderId}/delivery` as never);
   }, [handoverCompleted, orderId, router]);
 
-  const handleCaptureProof = async () => {
+  const handleCaptureProof = useCallback(async () => {
     try {
       const file = await pickImageAsset('camera');
       if (!file) return;
@@ -89,19 +94,22 @@ export default function PickupWorkflowScreen() {
     } finally {
       setUploading(false);
     }
-  };
+  }, []);
 
-  const handleMarkStatus = async (status: string) => {
-    if (!orderId) return;
-    try {
-      await updateStatus({ deliveryId: orderId, status }).unwrap();
-      void refetch();
-    } catch (err) {
-      Alert.alert('Status Error', extractApiErrorMessage(err));
-    }
-  };
+  const handleMarkStatus = useCallback(
+    async (status: string) => {
+      if (!orderId) return;
+      try {
+        await updateStatus({ deliveryId: orderId, status }).unwrap();
+        void refetch();
+      } catch (err) {
+        Alert.alert('Status Error', extractApiErrorMessage(err));
+      }
+    },
+    [orderId, refetch, updateStatus],
+  );
 
-  const handleSaveProof = async () => {
+  const handleSaveProof = useCallback(async () => {
     if (!orderId) return;
     try {
       await confirmPickup({
@@ -119,304 +127,358 @@ export default function PickupWorkflowScreen() {
     } catch (err) {
       Alert.alert('Save Error', extractApiErrorMessage(err));
     }
-  };
+  }, [barcode, confirmPickup, orderId, packageCount, proofUrl, refetch]);
 
-  const otpDigits = (job?.pickupOtp || '').split('');
+  const otpDigits = useMemo(() => (job?.pickupOtp || '').split(''), [job?.pickupOtp]);
 
   return (
-    <View style={{ flex: 1, backgroundColor: SHOPIXO_COLORS.background }}>
+    <KeyboardAvoidingView
+      style={{ flex: 1, backgroundColor: colors.background }}
+      behavior={KEYBOARD_BEHAVIOR}
+    >
       <ScreenHeader
         title="Pickup Handover OTP"
         subtitle={job?.sellerName || 'Merchant / Warehouse'}
-        dark
         rightSlot={job ? <StatusPill label={job.status} /> : null}
       />
-      <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
-        <SectionCard style={{ marginBottom: SPACING.md }}>
-          <Text style={styles.label}>PICKUP ADDRESS</Text>
-          <Text style={styles.addr}>{job?.pickupAddress || 'Seller Pickup Point'}</Text>
+      <ScrollView
+        contentContainerStyle={{
+          paddingHorizontal: layout.horizontalPadding,
+          paddingTop: spacing.lg,
+          paddingBottom: spacing.xxxl,
+        }}
+        keyboardShouldPersistTaps="handled"
+      >
+        <View style={layout.contentContainerStyle}>
+          <SectionCard style={{ marginBottom: spacing.md }}>
+            <Text style={[typography.micro, { color: colors.textMuted }]}>PICKUP ADDRESS</Text>
+            <Text style={[typography.body, { color: colors.textPrimary, marginTop: 4 }]}>
+              {job?.pickupAddress || 'Seller Pickup Point'}
+            </Text>
 
-          {job?.preparationStatus || job?.packingReadyAt ? (
-            <View style={{ marginTop: SPACING.sm, padding: SPACING.sm, borderRadius: RADIUS.sm, backgroundColor: '#F5F9FF', gap: 2 }}>
-              <Text style={{ ...TYPOGRAPHY.caption, fontWeight: '700', color: SHOPIXO_COLORS.brandNavy }}>
-                Seller Prep: {job.preparationStatus || 'PACKING'}
-                {job.packingReadyAt
-                  ? ` · Est. Ready ${new Date(job.packingReadyAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
-                  : ''}
-              </Text>
-              {typeof job.waitingAtSellerMinutes === 'number' && job.waitingAtSellerMinutes > 0 ? (
-                <Text style={{ ...TYPOGRAPHY.micro, color: SHOPIXO_COLORS.warning, fontWeight: '700' }}>
-                  Waiting at Seller: {job.waitingAtSellerMinutes} min
+            {job?.preparationStatus || job?.packingReadyAt ? (
+              <View
+                style={{
+                  marginTop: spacing.sm,
+                  padding: spacing.sm,
+                  borderRadius: radius.sm,
+                  backgroundColor: colors.brandSky,
+                  gap: 2,
+                }}
+              >
+                <Text style={[typography.caption, { fontWeight: '700', color: colors.textPrimary }]}>
+                  Seller Prep: {job.preparationStatus || 'PACKING'}
+                  {job.packingReadyAt
+                    ? ` · Est. Ready ${new Date(job.packingReadyAt).toLocaleTimeString([], {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}`
+                    : ''}
                 </Text>
-              ) : null}
-              {job.packingDelayReason ? (
-                <Text style={{ ...TYPOGRAPHY.micro, color: SHOPIXO_COLORS.danger }}>
-                  Seller Delay Note: {job.packingDelayReason}
-                </Text>
-              ) : null}
-            </View>
-          ) : null}
-
-          {!reachedSeller && !handoverCompleted ? (
-            <View style={{ marginTop: SPACING.md, gap: SPACING.sm }}>
-              <Text style={styles.stepHelper}>
-                Reach the seller pickup shop and tap the button below to generate your 6-digit Pickup Handover OTP.
-              </Text>
-              <View style={styles.stepBtns}>
-                {job?.status !== 'ARRIVING_AT_PICKUP' ? (
-                  <PrimaryButton
-                    title="On the Way"
-                    variant="outline"
-                    loading={updating}
-                    onPress={() => void handleMarkStatus('ARRIVING_AT_PICKUP')}
-                    style={{ flex: 1 }}
-                  />
+                {typeof job.waitingAtSellerMinutes === 'number' &&
+                job.waitingAtSellerMinutes > 0 ? (
+                  <Text style={[typography.micro, { color: colors.warning, fontWeight: '700' }]}>
+                    Waiting at Seller: {job.waitingAtSellerMinutes} min
+                  </Text>
                 ) : null}
-                <PrimaryButton
-                  title="Reached Seller Pickup"
-                  variant="success"
-                  loading={updating}
-                  onPress={() => void handleMarkStatus('REACHED_PICKUP')}
-                  style={{ flex: 1.3 }}
-                />
+                {job.packingDelayReason ? (
+                  <Text style={[typography.micro, { color: colors.danger }]}>
+                    Seller Delay Note: {job.packingDelayReason}
+                  </Text>
+                ) : null}
               </View>
-            </View>
+            ) : null}
+
+            {!reachedSeller && !handoverCompleted ? (
+              <View style={{ marginTop: spacing.md, gap: spacing.sm }}>
+                <Text style={[typography.caption, { color: colors.textSecondary, lineHeight: 18 }]}>
+                  Reach the seller pickup shop and tap the button below to generate your 6-digit Pickup Handover OTP.
+                </Text>
+                <View style={[styles.stepBtns, { gap: spacing.sm }]}>
+                  {job?.status !== 'ARRIVING_AT_PICKUP' ? (
+                    <PrimaryButton
+                      title="On the Way"
+                      variant="outline"
+                      loading={updating}
+                      onPress={() => void handleMarkStatus('ARRIVING_AT_PICKUP')}
+                      style={{ flex: 1 }}
+                    />
+                  ) : null}
+                  <PrimaryButton
+                    title="Reached Seller Pickup"
+                    variant="success"
+                    loading={updating}
+                    onPress={() => void handleMarkStatus('REACHED_PICKUP')}
+                    style={{ flex: 1.3 }}
+                  />
+                </View>
+              </View>
+            ) : null}
+          </SectionCard>
+
+          {reachedSeller && !handoverCompleted ? (
+            <SectionCard tone="brand" style={{ marginBottom: spacing.md }}>
+              <View style={[styles.otpHeaderRow, { gap: spacing.sm, marginBottom: spacing.md }]}>
+                <View style={[styles.otpIconBadge, { backgroundColor: colors.surface }]}>
+                  <KeyRound size={18} color={colors.brandRoyal} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={[typography.micro, { color: colors.brandRoyal, fontWeight: '800' }]}>
+                    PICKUP HANDOVER OTP
+                  </Text>
+                  <Text style={[typography.h3, { color: colors.textPrimary, marginTop: 2 }]}>
+                    Tell this 6-digit OTP to the Seller
+                  </Text>
+                </View>
+              </View>
+
+              {otpDigits.length === 6 ? (
+                <View style={[styles.otpDigitsRow, { gap: spacing.xs, marginVertical: spacing.sm }]}>
+                  {otpDigits.map((digit, index) => (
+                    <View
+                      key={`${digit}-${index}`}
+                      style={[
+                        styles.otpDigitBox,
+                        {
+                          borderRadius: radius.md,
+                          backgroundColor: colors.surface,
+                          borderColor: colors.brandRoyal,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          tabularNums,
+                          { fontSize: 24, fontWeight: '800', color: colors.brandRoyal },
+                        ]}
+                      >
+                        {digit}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+              ) : (
+                <View style={[styles.otpLoadingBox, { gap: spacing.sm, paddingVertical: spacing.lg }]}>
+                  <ActivityIndicator color={colors.brandRoyal} />
+                  <Text style={[typography.caption, { color: colors.textSecondary }]}>
+                    Loading Pickup OTP...
+                  </Text>
+                </View>
+              )}
+
+              <View
+                style={[
+                  styles.waitingBanner,
+                  {
+                    gap: spacing.sm,
+                    marginTop: spacing.md,
+                    padding: spacing.sm,
+                    borderRadius: radius.md,
+                    backgroundColor: colors.surface,
+                    borderColor: colors.brandBorder,
+                  },
+                ]}
+              >
+                <ActivityIndicator size="small" color={colors.brandRoyal} />
+                <Text
+                  style={[
+                    typography.caption,
+                    { flex: 1, color: colors.textPrimary, lineHeight: 18 },
+                  ]}
+                >
+                  Waiting for Seller to enter this OTP in their portal. As soon as confirmed, this order transitions Out for Delivery automatically.
+                </Text>
+              </View>
+
+              <PrimaryButton
+                title={isFetching ? 'Checking Seller Confirmation...' : 'Check Verification Status'}
+                variant="outline"
+                icon={<RefreshCw size={15} color={colors.textPrimary} />}
+                onPress={() => void refetch()}
+                style={{ marginTop: spacing.md }}
+              />
+            </SectionCard>
           ) : null}
-        </SectionCard>
 
-        {reachedSeller && !handoverCompleted ? (
-          <SectionCard style={styles.otpCard}>
-            <View style={styles.otpHeaderRow}>
-              <View style={styles.otpIconBadge}>
-                <KeyRound size={18} color={SHOPIXO_COLORS.brandNavy} />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.otpEyebrow}>PICKUP HANDOVER OTP</Text>
-                <Text style={styles.otpTitle}>Tell this 6-digit OTP to the Seller</Text>
-              </View>
+          <SectionCard>
+            <Text style={[typography.h3, { color: colors.textPrimary }]}>
+              Optional Parcel Handover Proof
+            </Text>
+            <Text
+              style={[
+                typography.caption,
+                {
+                  fontWeight: '700',
+                  color: colors.textPrimary,
+                  marginTop: spacing.md,
+                  marginBottom: spacing.xs,
+                },
+              ]}
+            >
+              Order / Shipment Barcode (Optional)
+            </Text>
+            <View
+              style={[
+                styles.inputWrap,
+                {
+                  gap: spacing.sm,
+                  borderRadius: radius.md,
+                  borderColor: colors.borderStrong,
+                  backgroundColor: colors.background,
+                  paddingHorizontal: spacing.md,
+                },
+              ]}
+            >
+              <Barcode size={18} color={colors.textMuted} />
+              <TextInput
+                value={barcode}
+                onChangeText={setBarcode}
+                placeholder="Scan or enter package barcode"
+                placeholderTextColor={colors.textMuted}
+                style={[typography.bodyRegular, { flex: 1, color: colors.textPrimary }]}
+              />
             </View>
 
-            {otpDigits.length === 6 ? (
-              <View style={styles.otpDigitsRow}>
-                {otpDigits.map((digit, index) => (
-                  <View key={`${digit}-${index}`} style={styles.otpDigitBox}>
-                    <Text style={styles.otpDigitText}>{digit}</Text>
-                  </View>
-                ))}
-              </View>
-            ) : (
-              <View style={styles.otpLoadingBox}>
-                <ActivityIndicator color={SHOPIXO_COLORS.brandRoyal} />
-                <Text style={styles.otpLoadingText}>Loading Pickup OTP...</Text>
-              </View>
-            )}
+            <Text
+              style={[
+                typography.caption,
+                {
+                  fontWeight: '700',
+                  color: colors.textPrimary,
+                  marginTop: spacing.md,
+                  marginBottom: spacing.xs,
+                },
+              ]}
+            >
+              Package Count
+            </Text>
+            <TextInput
+              value={packageCount}
+              onChangeText={setPackageCount}
+              keyboardType="number-pad"
+              style={[
+                styles.plainInput,
+                typography.bodyRegular,
+                tabularNums,
+                {
+                  borderRadius: radius.md,
+                  borderColor: colors.borderStrong,
+                  backgroundColor: colors.background,
+                  paddingHorizontal: spacing.md,
+                  color: colors.textPrimary,
+                },
+              ]}
+            />
 
-            <View style={styles.waitingBanner}>
-              <ActivityIndicator size="small" color={SHOPIXO_COLORS.brandRoyal} />
-              <Text style={styles.waitingText}>
-                Waiting for Seller to enter this OTP in their portal. As soon as the Seller verifies it, this order moves Out for Delivery automatically.
+            <Text
+              style={[
+                typography.caption,
+                {
+                  fontWeight: '700',
+                  color: colors.textPrimary,
+                  marginTop: spacing.md,
+                  marginBottom: spacing.xs,
+                },
+              ]}
+            >
+              Parcel Photo Proof (Optional)
+            </Text>
+            <Pressable
+              onPress={handleCaptureProof}
+              disabled={uploading}
+              style={[
+                styles.cameraBtn,
+                {
+                  gap: spacing.sm,
+                  borderRadius: radius.md,
+                  backgroundColor: colors.brandSky,
+                },
+              ]}
+            >
+              <Camera size={18} color={colors.brandRoyal} />
+              <Text style={[typography.caption, { fontWeight: '700', color: colors.brandRoyal }]}>
+                {uploading
+                  ? 'Uploading...'
+                  : proofUrl
+                    ? 'Photo Uploaded (Tap to Retake)'
+                    : 'Take Parcel Pickup Photo'}
               </Text>
-            </View>
+              {proofUrl ? <CheckCircle2 size={16} color={colors.dutyOnline} /> : null}
+            </Pressable>
+
+            {proofUri ? (
+              <Image
+                source={{ uri: proofUri }}
+                style={[styles.previewImg, { borderRadius: radius.md, marginTop: spacing.md }]}
+              />
+            ) : null}
 
             <PrimaryButton
-              title={isFetching ? 'Checking Seller Confirmation...' : 'Check Verification Status'}
-              variant="outline"
-              icon={<RefreshCw size={15} color={SHOPIXO_COLORS.brandNavy} />}
-              onPress={() => void refetch()}
-              style={{ marginTop: SPACING.md }}
+              title="Save Optional Parcel Proof"
+              variant="secondary"
+              loading={savingProof}
+              onPress={handleSaveProof}
+              style={{ marginTop: spacing.lg }}
             />
           </SectionCard>
-        ) : null}
-
-        <SectionCard>
-          <Text style={styles.sectionTitle}>Optional Parcel Handover Proof</Text>
-          <Text style={styles.inputLabel}>Order / Shipment Barcode (Optional)</Text>
-          <View style={styles.inputWrap}>
-            <Barcode size={18} color={SHOPIXO_COLORS.textMuted} />
-            <TextInput
-              value={barcode}
-              onChangeText={setBarcode}
-              placeholder="Scan or enter package barcode"
-              placeholderTextColor={SHOPIXO_COLORS.textMuted}
-              style={styles.input}
-            />
-          </View>
-
-          <Text style={styles.inputLabel}>Package Count</Text>
-          <TextInput
-            value={packageCount}
-            onChangeText={setPackageCount}
-            keyboardType="number-pad"
-            style={styles.plainInput}
-          />
-
-          <Text style={styles.inputLabel}>Parcel Photo Proof (Optional)</Text>
-          <Pressable
-            onPress={() => void handleCaptureProof()}
-            disabled={uploading}
-            style={styles.cameraBtn}
-          >
-            <Camera size={18} color={SHOPIXO_COLORS.brandNavy} />
-            <Text style={styles.cameraText}>
-              {uploading
-                ? 'Uploading...'
-                : proofUrl
-                  ? 'Photo Uploaded (Tap to Retake)'
-                  : 'Take Parcel Pickup Photo'}
-            </Text>
-            {proofUrl ? <CheckCircle2 size={16} color={SHOPIXO_COLORS.dutyOnline} /> : null}
-          </Pressable>
-
-          {proofUri ? (
-            <Image source={{ uri: proofUri }} style={styles.previewImg} />
-          ) : null}
-
-          <PrimaryButton
-            title="Save Optional Parcel Proof"
-            variant="secondary"
-            loading={savingProof}
-            onPress={() => void handleSaveProof()}
-            style={{ marginTop: SPACING.lg }}
-          />
-        </SectionCard>
+        </View>
       </ScrollView>
-    </View>
+    </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
-  scroll: { padding: SPACING.lg, paddingBottom: SPACING.xxxl },
-  label: { ...TYPOGRAPHY.micro, color: SHOPIXO_COLORS.textMuted },
-  addr: { ...TYPOGRAPHY.body, color: SHOPIXO_COLORS.textPrimary, marginTop: 4 },
-  stepHelper: {
-    ...TYPOGRAPHY.caption,
-    color: SHOPIXO_COLORS.textSecondary,
-    lineHeight: 18,
-  },
-  stepBtns: { flexDirection: 'row', gap: SPACING.sm },
-  otpCard: {
-    marginBottom: SPACING.md,
-    borderWidth: 1.5,
-    borderColor: SHOPIXO_COLORS.brandRoyal,
-    backgroundColor: '#F5F9FF',
-  },
+  stepBtns: { flexDirection: 'row' },
   otpHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: SPACING.sm,
-    marginBottom: SPACING.md,
   },
   otpIconBadge: {
     width: 38,
     height: 38,
-    borderRadius: 12,
-    backgroundColor: SHOPIXO_COLORS.brandSky,
+    borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  otpEyebrow: {
-    ...TYPOGRAPHY.micro,
-    color: SHOPIXO_COLORS.brandRoyal,
-    fontWeight: '800',
-  },
-  otpTitle: {
-    ...TYPOGRAPHY.h3,
-    color: SHOPIXO_COLORS.brandNavy,
-    marginTop: 2,
   },
   otpDigitsRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    gap: SPACING.xs,
-    marginVertical: SPACING.sm,
   },
   otpDigitBox: {
     flex: 1,
-    height: 54,
-    borderRadius: RADIUS.md,
-    backgroundColor: SHOPIXO_COLORS.white,
+    height: 52,
     borderWidth: 1.5,
-    borderColor: SHOPIXO_COLORS.brandRoyal,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  otpDigitText: {
-    fontSize: 24,
-    fontWeight: '800',
-    color: SHOPIXO_COLORS.brandNavy,
   },
   otpLoadingBox: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: SPACING.sm,
-    paddingVertical: SPACING.lg,
-  },
-  otpLoadingText: {
-    ...TYPOGRAPHY.caption,
-    color: SHOPIXO_COLORS.textSecondary,
   },
   waitingBanner: {
     flexDirection: 'row',
     alignItems: 'flex-start',
-    gap: SPACING.sm,
-    marginTop: SPACING.md,
-    padding: SPACING.sm,
-    borderRadius: RADIUS.md,
-    backgroundColor: SHOPIXO_COLORS.white,
     borderWidth: 1,
-    borderColor: '#D6E4FF',
-  },
-  waitingText: {
-    flex: 1,
-    ...TYPOGRAPHY.caption,
-    color: SHOPIXO_COLORS.brandNavy,
-    lineHeight: 18,
-  },
-  sectionTitle: { ...TYPOGRAPHY.h3, color: SHOPIXO_COLORS.textPrimary },
-  inputLabel: {
-    ...TYPOGRAPHY.caption,
-    fontWeight: '700',
-    color: SHOPIXO_COLORS.textPrimary,
-    marginTop: SPACING.md,
-    marginBottom: SPACING.xs,
   },
   inputWrap: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: SPACING.sm,
     height: 46,
-    borderRadius: RADIUS.md,
     borderWidth: 1,
-    borderColor: SHOPIXO_COLORS.borderStrong,
-    backgroundColor: SHOPIXO_COLORS.background,
-    paddingHorizontal: SPACING.md,
   },
-  input: { flex: 1, ...TYPOGRAPHY.bodyRegular, color: SHOPIXO_COLORS.textPrimary },
   plainInput: {
     height: 46,
-    borderRadius: RADIUS.md,
     borderWidth: 1,
-    borderColor: SHOPIXO_COLORS.borderStrong,
-    backgroundColor: SHOPIXO_COLORS.background,
-    paddingHorizontal: SPACING.md,
-    ...TYPOGRAPHY.bodyRegular,
-    color: SHOPIXO_COLORS.textPrimary,
   },
   cameraBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: SPACING.sm,
     height: 48,
-    borderRadius: RADIUS.md,
-    backgroundColor: SHOPIXO_COLORS.brandSky,
   },
-  cameraText: { ...TYPOGRAPHY.caption, fontWeight: '700', color: SHOPIXO_COLORS.brandNavy },
   previewImg: {
     width: '100%',
     height: 160,
-    borderRadius: RADIUS.md,
-    marginTop: SPACING.md,
   },
 });

@@ -37,8 +37,24 @@ export function normalizeDevHost(rawUrl: string): string {
   return rawUrl;
 }
 
-const rawApiUrl = process.env.EXPO_PUBLIC_API_URL || 'http://localhost:3000/api/v1';
-const rawSocketUrl = process.env.EXPO_PUBLIC_SOCKET_URL || 'http://localhost:3010';
+// const rawApiUrl = process.env.EXPO_PUBLIC_API_URL || 'http://localhost:3000/api/v1';
+const rawApiUrl = process.env.EXPO_PUBLIC_API_URL || 'https://api.samikshopping.com/api/v1';
+
+function deriveDefaultSocketOrigin(apiUrl: string): string {
+  try {
+    const parsed = new URL(apiUrl);
+    if (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') {
+      return `${parsed.protocol}//${parsed.hostname}:3010`;
+    }
+    return parsed.origin;
+  } catch {
+    return 'https://api.samikshopping.com';
+  }
+}
+
+// const rawSocketUrl = process.env.EXPO_PUBLIC_SOCKET_URL || 'http://localhost:3010';
+const rawSocketUrl =
+  process.env.EXPO_PUBLIC_SOCKET_URL || deriveDefaultSocketOrigin(rawApiUrl);
 
 export const APP_ENV = {
   apiUrl: normalizeDevHost(rawApiUrl).replace(/\/+$/, ''),

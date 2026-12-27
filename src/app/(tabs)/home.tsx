@@ -1,4 +1,3 @@
-import { LinearGradient } from 'expo-linear-gradient';
 import { useRouter } from 'expo-router';
 import {
   AlertTriangle,
@@ -6,14 +5,17 @@ import {
   Coffee,
   Layers,
   MapPin,
+  Moon,
   Navigation,
   Power,
+  Radio,
   RefreshCcw,
   RotateCcw,
   Star,
+  Sun,
   Truck,
 } from 'lucide-react-native';
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -31,6 +33,7 @@ import { OrderListCard } from '@/components/OrderListCard';
 import { PrimaryButton } from '@/components/PrimaryButton';
 import { SectionCard } from '@/components/SectionCard';
 import { StatusPill } from '@/components/StatusPill';
+import { useManualRefresh } from '@/hooks/useManualRefresh';
 import { captureCurrentCoordinates } from '@/services/locationService';
 import {
   useAcceptOrderMutation,
@@ -45,8 +48,14 @@ import {
 } from '@/store/deliveryApi';
 import { enqueueOffer, setDutyState } from '@/store/slices/dutySlice';
 import type { RootState } from '@/store/store';
-import { RADIUS, SHADOWS, SHOPIXO_COLORS, SPACING, TYPOGRAPHY } from '@/theme/tokens';
-import type { DeliveryDutyStatus, DeliveryJob } from '@/types/delivery';
+import { getResponsiveTileWidth, useAppTheme } from '@/theme/useAppTheme';
+import type {
+  DeliveryBatch,
+  DeliveryDutyStatus,
+  DeliveryJob,
+  EarningsSummary,
+  PerformanceMetrics,
+} from '@/types/delivery';
 import {
   extractApiErrorMessage,
   formatCurrency,
@@ -55,28 +64,433 @@ import {
   isOfferJobStatus,
 } from '@/utils/formatters';
 
+interface EarningsCardProps {
+  earnings?: EarningsSummary;
+  onOpenEarnings: () => void;
+}
+
+const HomeEarningsCard = memo(function HomeEarningsCard({
+  earnings,
+  onOpenEarnings,
+}: EarningsCardProps) {
+  const { colors, radius, spacing, typography, tabularNums, layout } = useAppTheme();
+  const cols = layout.isTablet ? 4 : 2;
+  const tileWidth = getResponsiveTileWidth(
+    layout.width,
+    layout.horizontalPadding + spacing.lg,
+    spacing.sm,
+    cols,
+    layout.contentMaxWidth - spacing.lg * 2,
+  );
+
+  return (
+    <SectionCard style={{ marginBottom: spacing.md }}>
+      <View style={[styles.sectionHeader, { marginBottom: spacing.md }]}>
+        <Text style={[typography.h3, { color: colors.textPrimary }]}>
+          Earnings Snapshot
+        </Text>
+        <Pressable onPress={onOpenEarnings} hitSlop={8}>
+          <Text style={[typography.caption, { fontWeight: '700', color: colors.brandRoyal }]}>
+            Wallet &amp; Payouts
+          </Text>
+        </Pressable>
+      </View>
+
+      <View style={[styles.earningsGrid, { gap: spacing.sm }]}>
+        <View
+          style={[
+            styles.earnBox,
+            {
+              width: tileWidth,
+              backgroundColor: colors.background,
+              borderRadius: radius.md,
+              padding: spacing.md,
+              borderColor: colors.border,
+            },
+          ]}
+        >
+          <Text style={[typography.h2, tabularNums, { color: colors.textPrimary }]}>
+            {formatCurrency(earnings?.todayEarnings)}
+          </Text>
+          <Text style={[typography.caption, { color: colors.textMuted, marginTop: 2 }]}>
+            Today
+          </Text>
+        </View>
+        <View
+          style={[
+            styles.earnBox,
+            {
+              width: tileWidth,
+              backgroundColor: colors.background,
+              borderRadius: radius.md,
+              padding: spacing.md,
+              borderColor: colors.border,
+            },
+          ]}
+        >
+          <Text style={[typography.h2, tabularNums, { color: colors.textPrimary }]}>
+            {formatCurrency(earnings?.weekEarnings)}
+          </Text>
+          <Text style={[typography.caption, { color: colors.textMuted, marginTop: 2 }]}>
+            This Week
+          </Text>
+        </View>
+        <View
+          style={[
+            styles.earnBox,
+            {
+              width: tileWidth,
+              backgroundColor: colors.background,
+              borderRadius: radius.md,
+              padding: spacing.md,
+              borderColor: colors.border,
+            },
+          ]}
+        >
+          <Text style={[typography.h2, tabularNums, { color: colors.textPrimary }]}>
+            {formatCurrency(earnings?.monthEarnings)}
+          </Text>
+          <Text style={[typography.caption, { color: colors.textMuted, marginTop: 2 }]}>
+            This Month
+          </Text>
+        </View>
+        <View
+          style={[
+            styles.earnBox,
+            {
+              width: tileWidth,
+              backgroundColor: colors.background,
+              borderRadius: radius.md,
+              padding: spacing.md,
+              borderColor: colors.border,
+            },
+          ]}
+        >
+          <Text style={[typography.h2, tabularNums, { color: colors.brandRoyal }]}>
+            {formatCurrency(earnings?.availableBalance)}
+          </Text>
+          <Text style={[typography.caption, { color: colors.textMuted, marginTop: 2 }]}>
+            Withdrawable
+          </Text>
+        </View>
+      </View>
+
+      <View
+        style={[
+          styles.subEarningsRow,
+          {
+            marginTop: spacing.md,
+            paddingTop: spacing.sm,
+            borderTopColor: colors.border,
+          },
+        ]}
+      >
+        <Text style={[typography.caption, tabularNums, { color: colors.textSecondary }]}>
+          Incentives: {formatCurrency(earnings?.bonusEarnings)} · Pending:{' '}
+          {formatCurrency(earnings?.pendingEarnings)}
+        </Text>
+        {earnings?.upcomingPayoutDate ? (
+          <Text style={[typography.caption, { color: colors.textMuted, marginTop: 2 }]}>
+            Next Payout: {formatShortDate(earnings.upcomingPayoutDate)}
+          </Text>
+        ) : null}
+      </View>
+    </SectionCard>
+  );
+});
+
+interface OperationsQueueProps {
+  availableCount: number;
+  assignedCount: number;
+  activeCount: number;
+  completedCount: number;
+  returnsCount: number;
+  replacementsCount: number;
+  onOpenBucket: (bucket: string) => void;
+  onOpenReturns: () => void;
+  onOpenReplacements: () => void;
+}
+
+const HomeOperationsQueue = memo(function HomeOperationsQueue({
+  availableCount,
+  assignedCount,
+  activeCount,
+  completedCount,
+  returnsCount,
+  replacementsCount,
+  onOpenBucket,
+  onOpenReturns,
+  onOpenReplacements,
+}: OperationsQueueProps) {
+  const { colors, radius, spacing, typography, tabularNums } = useAppTheme();
+
+  return (
+    <>
+      <Text style={[typography.h3, { color: colors.textPrimary, marginBottom: spacing.sm }]}>
+        Operations Queue
+      </Text>
+      <View style={[styles.opsGrid, { gap: spacing.sm, marginBottom: spacing.md }]}>
+        <Pressable
+          onPress={() => onOpenBucket('AVAILABLE')}
+          style={[
+            styles.opsTile,
+            {
+              backgroundColor: colors.surface,
+              borderRadius: radius.md,
+              borderColor: colors.border,
+            },
+          ]}
+        >
+          <Text style={[typography.h2, tabularNums, { color: colors.textPrimary }]}>
+            {availableCount}
+          </Text>
+          <Text style={[typography.micro, { color: colors.textMuted, marginTop: 2 }]}>
+            Available
+          </Text>
+        </Pressable>
+        <Pressable
+          onPress={() => onOpenBucket('ASSIGNED')}
+          style={[
+            styles.opsTile,
+            {
+              backgroundColor: colors.surface,
+              borderRadius: radius.md,
+              borderColor: colors.border,
+            },
+          ]}
+        >
+          <Text style={[typography.h2, tabularNums, { color: colors.textPrimary }]}>
+            {assignedCount}
+          </Text>
+          <Text style={[typography.micro, { color: colors.textMuted, marginTop: 2 }]}>
+            Assigned
+          </Text>
+        </Pressable>
+        <Pressable
+          onPress={() => onOpenBucket('ACTIVE')}
+          style={[
+            styles.opsTile,
+            {
+              backgroundColor: colors.surface,
+              borderRadius: radius.md,
+              borderColor: colors.border,
+            },
+          ]}
+        >
+          <Text style={[typography.h2, tabularNums, { color: colors.dutyOnline }]}>
+            {activeCount}
+          </Text>
+          <Text style={[typography.micro, { color: colors.textMuted, marginTop: 2 }]}>
+            Active
+          </Text>
+        </Pressable>
+        <Pressable
+          onPress={() => onOpenBucket('COMPLETED')}
+          style={[
+            styles.opsTile,
+            {
+              backgroundColor: colors.surface,
+              borderRadius: radius.md,
+              borderColor: colors.border,
+            },
+          ]}
+        >
+          <Text style={[typography.h2, tabularNums, { color: colors.textPrimary }]}>
+            {completedCount}
+          </Text>
+          <Text style={[typography.micro, { color: colors.textMuted, marginTop: 2 }]}>
+            Completed
+          </Text>
+        </Pressable>
+      </View>
+
+      <View style={[styles.quickActionRow, { gap: spacing.sm, marginBottom: spacing.md }]}>
+        <Pressable
+          onPress={onOpenReturns}
+          style={[
+            styles.quickPill,
+            {
+              backgroundColor: colors.surface,
+              borderRadius: radius.md,
+              borderColor: colors.border,
+            },
+          ]}
+        >
+          <RotateCcw size={16} color={colors.textPrimary} />
+          <Text style={[typography.caption, tabularNums, { fontWeight: '700', color: colors.textPrimary }]}>
+            Returns ({returnsCount})
+          </Text>
+        </Pressable>
+        <Pressable
+          onPress={onOpenReplacements}
+          style={[
+            styles.quickPill,
+            {
+              backgroundColor: colors.surface,
+              borderRadius: radius.md,
+              borderColor: colors.border,
+            },
+          ]}
+        >
+          <RefreshCcw size={16} color={colors.brandRoyal} />
+          <Text style={[typography.caption, tabularNums, { fontWeight: '700', color: colors.textPrimary }]}>
+            Replacements ({replacementsCount})
+          </Text>
+        </Pressable>
+      </View>
+    </>
+  );
+});
+
+const HomePerformanceStrip = memo(function HomePerformanceStrip({
+  performance,
+  onOpenPerformance,
+}: {
+  performance: PerformanceMetrics;
+  onOpenPerformance: () => void;
+}) {
+  const { colors, radius, spacing, typography, tabularNums } = useAppTheme();
+
+  return (
+    <Pressable
+      onPress={onOpenPerformance}
+      style={[
+        styles.perfStrip,
+        {
+          backgroundColor: colors.surface,
+          borderRadius: radius.lg,
+          padding: spacing.md,
+          borderColor: colors.border,
+        },
+      ]}
+    >
+      <View style={styles.perfCol}>
+        <Star size={16} color={colors.accentAmber} />
+        <Text style={[typography.h3, tabularNums, { color: colors.textPrimary }]}>
+          {performance.customerRating?.toFixed(1) || '5.0'}
+        </Text>
+        <Text style={[typography.micro, { color: colors.textMuted }]}>Rating</Text>
+      </View>
+      <View style={[styles.perfDivider, { backgroundColor: colors.border }]} />
+      <View style={styles.perfCol}>
+        <MapPin size={16} color={colors.dutyOnline} />
+        <Text style={[typography.h3, tabularNums, { color: colors.textPrimary }]}>
+          {Math.round(performance.onTimeRatePct || 100)}%
+        </Text>
+        <Text style={[typography.micro, { color: colors.textMuted }]}>On-Time</Text>
+      </View>
+      <View style={[styles.perfDivider, { backgroundColor: colors.border }]} />
+      <View style={styles.perfCol}>
+        <Truck size={16} color={colors.brandRoyal} />
+        <Text style={[typography.h3, tabularNums, { color: colors.textPrimary }]}>
+          {Math.round(performance.acceptanceRatePct || 100)}%
+        </Text>
+        <Text style={[typography.micro, { color: colors.textMuted }]}>Acceptance</Text>
+      </View>
+    </Pressable>
+  );
+});
+
+const ActiveWorkCard = memo(function ActiveWorkCard({
+  activeBatch,
+  primaryActiveJob,
+  onOpenBatch,
+  onOpenMap,
+  onOpenOrder,
+}: {
+  activeBatch?: DeliveryBatch;
+  primaryActiveJob?: DeliveryJob;
+  onOpenBatch: (batchId: string) => void;
+  onOpenMap: (orderId: string) => void;
+  onOpenOrder: (orderId: string) => void;
+}) {
+  const { colors, spacing, typography } = useAppTheme();
+
+  if (activeBatch) {
+    return (
+      <SectionCard elevated tone="brand" style={{ marginBottom: spacing.md }}>
+        <View style={[styles.batchHeader, { gap: spacing.sm }]}>
+          <Layers size={18} color={colors.brandRoyal} />
+          <Text
+            style={[typography.body, { fontWeight: '800', color: colors.textPrimary, flex: 1 }]}
+          >
+            Active Multi-Stop Route ({activeBatch.totalStops || 0} stops)
+          </Text>
+          <StatusPill label={activeBatch.status} />
+        </View>
+        <PrimaryButton
+          title="Open Optimized Batch Route"
+          variant="secondary"
+          onPress={() => onOpenBatch(activeBatch._id)}
+          style={{ marginTop: spacing.md }}
+        />
+      </SectionCard>
+    );
+  }
+
+  if (primaryActiveJob) {
+    return (
+      <SectionCard elevated tone="success" style={{ marginBottom: spacing.md }}>
+        <View style={[styles.batchHeader, { gap: spacing.sm }]}>
+          <Truck size={18} color={colors.dutyOnline} />
+          <Text
+            style={[typography.body, { fontWeight: '800', color: colors.textPrimary, flex: 1 }]}
+          >
+            Active Delivery in Progress
+          </Text>
+          <StatusPill label={primaryActiveJob.status} />
+        </View>
+        <Text
+          style={[typography.bodyRegular, { color: colors.textSecondary, marginTop: spacing.sm }]}
+          numberOfLines={2}
+        >
+          {primaryActiveJob.dropAddress}
+        </Text>
+        <View style={[styles.activeJobBtns, { gap: spacing.sm, marginTop: spacing.md }]}>
+          <PrimaryButton
+            title="Live Map"
+            variant="outline"
+            icon={<Navigation size={15} color={colors.textPrimary} />}
+            onPress={() => onOpenMap(primaryActiveJob._id)}
+            style={{ flex: 1 }}
+          />
+          <PrimaryButton
+            title="Continue Order"
+            variant="success"
+            onPress={() => onOpenOrder(primaryActiveJob._id)}
+            style={{ flex: 1.5 }}
+          />
+        </View>
+      </SectionCard>
+    );
+  }
+
+  return null;
+});
+
 export default function DeliveryHomeDashboard() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const dispatch = useDispatch();
+  const { isDark, colors, radius, spacing, typography, layout, cycleMode } = useAppTheme();
 
   const authUser = useSelector((s: RootState) => s.auth.user);
-  const duty = useSelector((s: RootState) => s.duty);
+  const dutyStatusStore = useSelector((s: RootState) => s.duty.dutyStatus);
+  const isOnlineStore = useSelector((s: RootState) => s.duty.isOnline);
+  const currentLocation = useSelector((s: RootState) => s.duty.currentLocation);
+  const socketConnected = useSelector((s: RootState) => s.duty.socketConnected);
   const unreadCount = useSelector((s: RootState) => s.notifications.unreadCount);
 
-  const {
-    data: profile,
-    refetch: refetchProfile,
-    isFetching: fetchingProfile,
-  } = useGetProfileQuery();
+  const { data: profile, refetch: refetchProfile } = useGetProfileQuery();
   const { data: deposit, refetch: refetchDeposit } = useGetSecurityDepositQuery();
   const { data: earnings, refetch: refetchEarnings } = useGetEarningsSummaryQuery();
-  const isOnline = profile?.partner?.isOnline ?? duty.isOnline;
+
+  const isOnline = profile?.partner?.isOnline ?? isOnlineStore;
   const { data: allOrders, refetch: refetchOrders } = useGetOrdersQuery(
     { bucket: 'ALL' },
     {
-      pollingInterval: isOnline ? 8000 : 0,
-      refetchOnFocus: true,
+      // Socket.IO pushes live updates; only run a calm fallback poll if socket is disconnected
+      pollingInterval: isOnline && !socketConnected ? 20000 : 0,
       refetchOnReconnect: true,
     },
   );
@@ -88,11 +502,24 @@ export default function DeliveryHomeDashboard() {
   const [rejectOrder] = useRejectOrderMutation();
   const seenOfferIdsRef = useRef<Set<string>>(new Set());
 
+  const { refreshing, onRefresh } = useManualRefresh(
+    refetchProfile,
+    refetchDeposit,
+    refetchEarnings,
+    refetchOrders,
+  );
+
   const partner = profile?.partner;
   const displayName = partner?.fullName || authUser?.name || 'Delivery Partner';
   const partnerCode = partner?.partnerCode || 'Pending ID';
-  const dutyStatus = partner?.dutyStatus || duty.dutyStatus || 'OFFLINE';
-  const kycStatus = partner?.kycStatus || profile?.application?.status || 'PENDING';
+  const dutyStatus = partner?.dutyStatus || dutyStatusStore || 'OFFLINE';
+  const kycStatus = (
+    partner?.status ||
+    partner?.kycStatus ||
+    profile?.application?.status ||
+    'PENDING'
+  ).toUpperCase();
+  const isRejected = kycStatus === 'REJECTED';
 
   const jobs = useMemo(() => allOrders?.jobs ?? [], [allOrders?.jobs]);
   const availableJobs = useMemo(
@@ -100,14 +527,32 @@ export default function DeliveryHomeDashboard() {
     [jobs],
   );
   const availableCount = availableJobs.length;
-  const assignedCount = jobs.filter((j) =>
-    ['ASSIGNED', 'ACCEPTED', 'ARRIVING_AT_PICKUP', 'REACHED_PICKUP', 'RETURN_PICKUP_ASSIGNED'].includes(
-      j.status,
-    ),
-  ).length;
-  const activeJobs = jobs.filter((j) => isActiveDeliveryStatus(j.status));
-  const returnsCount = jobs.filter((j) => j.jobType === 'REVERSE' && j.taskKind === 'RETURN_PICKUP').length;
-  const replacementsCount = jobs.filter((j) => j.taskKind?.includes('REPLACEMENT')).length;
+  const assignedCount = useMemo(
+    () =>
+      jobs.filter((j) =>
+        [
+          'ASSIGNED',
+          'ACCEPTED',
+          'ARRIVING_AT_PICKUP',
+          'REACHED_PICKUP',
+          'RETURN_PICKUP_ASSIGNED',
+        ].includes(j.status),
+      ).length,
+    [jobs],
+  );
+  const activeJobs = useMemo(
+    () => jobs.filter((j) => isActiveDeliveryStatus(j.status)),
+    [jobs],
+  );
+  const returnsCount = useMemo(
+    () =>
+      jobs.filter((j) => j.jobType === 'REVERSE' && j.taskKind === 'RETURN_PICKUP').length,
+    [jobs],
+  );
+  const replacementsCount = useMemo(
+    () => jobs.filter((j) => j.taskKind?.includes('REPLACEMENT')).length,
+    [jobs],
+  );
 
   useEffect(() => {
     if (!isOnline || availableJobs.length === 0) return;
@@ -122,443 +567,492 @@ export default function DeliveryHomeDashboard() {
     }
   }, [availableJobs, dispatch, isOnline]);
 
-  const handleAcceptHomeOffer = async (job: DeliveryJob) => {
-    try {
-      await acceptOrder(job._id).unwrap();
-      void refetchOrders();
+  const handleOpenNotifications = useCallback(() => {
+    router.push('/(tabs)/notifications');
+  }, [router]);
+
+  const handleOpenApplicationStatus = useCallback(() => {
+    router.push('/onboarding/application-status');
+  }, [router]);
+
+  const handleOpenSecurityDeposit = useCallback(() => {
+    router.push('/wallet/security-deposit');
+  }, [router]);
+
+  const handleOpenEarnings = useCallback(() => {
+    router.push('/(tabs)/earnings');
+  }, [router]);
+
+  const handleOpenBucket = useCallback(
+    (bucket: string) => {
+      router.push({ pathname: '/(tabs)/orders', params: { bucket } });
+    },
+    [router],
+  );
+
+  const handleOpenReturns = useCallback(() => {
+    router.push('/returns');
+  }, [router]);
+
+  const handleOpenReplacements = useCallback(() => {
+    router.push('/replacements');
+  }, [router]);
+
+  const handleOpenPerformance = useCallback(() => {
+    router.push('/performance');
+  }, [router]);
+
+  const handleOpenBatch = useCallback(
+    (batchId: string) => {
+      router.push(`/batches/${batchId}` as never);
+    },
+    [router],
+  );
+
+  const handleOpenMap = useCallback(
+    (orderId: string) => {
+      router.push(`/orders/${orderId}/map` as never);
+    },
+    [router],
+  );
+
+  const handleOpenOrderById = useCallback(
+    (orderId: string) => {
+      router.push(`/orders/${orderId}` as never);
+    },
+    [router],
+  );
+
+  const handleOpenOrderCard = useCallback(
+    (job: DeliveryJob) => {
       router.push(`/orders/${job._id}` as never);
-    } catch (err) {
-      Alert.alert('Accept Failed', extractApiErrorMessage(err));
-    }
-  };
+    },
+    [router],
+  );
 
-  const handleDeclineHomeOffer = async (job: DeliveryJob) => {
-    try {
-      await rejectOrder({ deliveryId: job._id, reason: 'Rider declined from Home' }).unwrap();
-      void refetchOrders();
-    } catch (err) {
-      Alert.alert('Decline Failed', extractApiErrorMessage(err));
-    }
-  };
+  const handleAcceptHomeOffer = useCallback(
+    async (job: DeliveryJob) => {
+      try {
+        await acceptOrder(job._id).unwrap();
+        router.push(`/orders/${job._id}` as never);
+      } catch (err) {
+        Alert.alert('Accept Failed', extractApiErrorMessage(err));
+      }
+    },
+    [acceptOrder, router],
+  );
 
-  const handleRefreshAll = () => {
-    void Promise.all([
-      refetchProfile(),
-      refetchDeposit(),
-      refetchEarnings(),
-      refetchOrders(),
-    ]);
-  };
+  const handleDeclineHomeOffer = useCallback(
+    async (job: DeliveryJob) => {
+      try {
+        await rejectOrder({ deliveryId: job._id, reason: 'Rider declined from Home' }).unwrap();
+      } catch (err) {
+        Alert.alert('Decline Failed', extractApiErrorMessage(err));
+      }
+    },
+    [rejectOrder],
+  );
 
-  const handleDutyAction = async (
-    action: 'GO_ONLINE' | 'GO_OFFLINE' | 'START_BREAK' | 'END_BREAK',
-  ) => {
-    if (action === 'GO_ONLINE' && deposit?.isBlockingActiveDuty) {
-      Alert.alert(
-        'Security Deposit Required',
-        deposit.bannerAlert ||
-          'Your security deposit is pending. Complete payment before switching ON DUTY.',
-        [
-          { text: 'Cancel', style: 'cancel' },
-          {
-            text: 'Pay Deposit',
-            onPress: () => router.push('/wallet/security-deposit'),
-          },
-        ],
-      );
-      return;
-    }
-
-    try {
-      const coords =
-        action === 'GO_ONLINE' ? await captureCurrentCoordinates() : duty.currentLocation;
-
-      if (action === 'GO_ONLINE' && !coords) {
+  const handleDutyAction = useCallback(
+    async (action: 'GO_ONLINE' | 'GO_OFFLINE' | 'START_BREAK' | 'END_BREAK') => {
+      if (isRejected) {
         Alert.alert(
-          'Location Permission Needed',
-          'Enable device GPS location to switch ON DUTY and receive nearby orders.',
+          'Application Rejected',
+          partner?.rejectionReason ||
+            'Your delivery rider application has been rejected. Check Application Status for deposit refund updates.',
+          [
+            { text: 'View Details', onPress: () => router.push('/onboarding/application-status') },
+            { text: 'OK', style: 'cancel' },
+          ],
+        );
+        return;
+      }
+      if (action === 'GO_ONLINE' && deposit?.isBlockingActiveDuty) {
+        Alert.alert(
+          'Security Deposit Required',
+          deposit.bannerAlert ||
+            'Your security deposit is pending. Complete payment before switching ON DUTY.',
+          [
+            { text: 'Cancel', style: 'cancel' },
+            {
+              text: 'Pay Deposit',
+              onPress: () => router.push('/wallet/security-deposit'),
+            },
+          ],
         );
         return;
       }
 
-      const res = await toggleDuty({
-        action,
-        lat: coords?.lat,
-        lng: coords?.lng,
-      }).unwrap();
+      try {
+        const coords =
+          action === 'GO_ONLINE' ? await captureCurrentCoordinates() : currentLocation;
 
-      dispatch(
-        setDutyState({
-          dutyStatus: res.dutyStatus as DeliveryDutyStatus,
-          isOnline: res.isOnline,
-          lastHeartbeatAt: res.lastHeartbeatAt ?? new Date().toISOString(),
-        }),
-      );
-    } catch (err) {
-      Alert.alert('Duty Status Blocked', extractApiErrorMessage(err));
-    }
-  };
+        if (action === 'GO_ONLINE' && !coords) {
+          Alert.alert(
+            'Location Permission Needed',
+            'Enable device GPS location to switch ON DUTY and receive nearby orders.',
+          );
+          return;
+        }
+
+        const res = await toggleDuty({
+          action,
+          lat: coords?.lat,
+          lng: coords?.lng,
+        }).unwrap();
+
+        dispatch(
+          setDutyState({
+            dutyStatus: res.dutyStatus as DeliveryDutyStatus,
+            isOnline: res.isOnline,
+            lastHeartbeatAt: res.lastHeartbeatAt ?? new Date().toISOString(),
+          }),
+        );
+      } catch (err) {
+        Alert.alert('Duty Status Blocked', extractApiErrorMessage(err));
+      }
+    },
+    [
+      currentLocation,
+      deposit,
+      dispatch,
+      isRejected,
+      partner?.rejectionReason,
+      router,
+      toggleDuty,
+    ],
+  );
 
   const primaryActiveJob = activeJobs[0];
   const activeBatch = batches[0];
 
-  return (
-    <View style={{ flex: 1, backgroundColor: SHOPIXO_COLORS.background }}>
-      <LinearGradient
-        colors={[SHOPIXO_COLORS.brandNavy, SHOPIXO_COLORS.brandRoyal]}
-        style={[styles.topHeader, { paddingTop: insets.top + SPACING.md }]}
-      >
-        <View style={styles.headerRow}>
-          {partner?.profilePhotoUrl ? (
-            <Image source={{ uri: partner.profilePhotoUrl }} style={styles.avatar} />
-          ) : (
-            <View style={styles.avatarFallback}>
-              <Text style={styles.avatarInitial}>
-                {displayName.slice(0, 1).toUpperCase()}
-              </Text>
-            </View>
-          )}
-          <View style={{ flex: 1 }}>
-            <Text style={styles.partnerName} numberOfLines={1}>
-              {displayName}
-            </Text>
-            <View style={styles.idBadgeRow}>
-              <Text style={styles.partnerCode}>{partnerCode}</Text>
-              <StatusPill label={kycStatus} />
-            </View>
-          </View>
-          <Pressable
-            onPress={() => router.push('/(tabs)/notifications')}
-            style={styles.bellBtn}
-          >
-            <Bell size={20} color={SHOPIXO_COLORS.white} />
-            {unreadCount > 0 ? <View style={styles.bellDot} /> : null}
-          </Pressable>
-        </View>
+  const statusIndicatorColor = isOnline
+    ? colors.dutyOnline
+    : dutyStatus === 'ON_BREAK'
+      ? colors.dutyBreak
+      : colors.dutyOffline;
 
-        <View style={styles.dutyControlCard}>
-          <View style={styles.dutyMetaRow}>
-            <View>
-              <Text style={styles.dutyLabel}>Current Duty Mode</Text>
-              <View style={styles.dutyStatusLine}>
-                <View
-                  style={[
-                    styles.statusCircle,
-                    {
-                      backgroundColor: isOnline
-                        ? SHOPIXO_COLORS.dutyOnline
-                        : dutyStatus === 'ON_BREAK'
-                          ? SHOPIXO_COLORS.dutyBreak
-                          : SHOPIXO_COLORS.dutyOffline,
-                    },
-                  ]}
-                />
-                <Text style={styles.dutyStatusText}>
-                  {dutyStatus.replace(/_/g, ' ')}
+  return (
+    <View style={{ flex: 1, backgroundColor: colors.background }}>
+      <View
+        style={[
+          styles.topHeader,
+          {
+            paddingTop: insets.top + spacing.sm,
+            paddingHorizontal: layout.horizontalPadding,
+            paddingBottom: spacing.md,
+            backgroundColor: colors.headerBg,
+            borderBottomColor: colors.headerBorder,
+          },
+        ]}
+      >
+        <View style={layout.contentContainerStyle}>
+          <View style={[styles.headerRow, { gap: spacing.md }]}>
+            {partner?.profilePhotoUrl ? (
+              <Image source={{ uri: partner.profilePhotoUrl }} style={styles.avatar} />
+            ) : (
+              <View style={[styles.avatarFallback, { backgroundColor: colors.brandNavy }]}>
+                <Text style={[typography.h2, { color: colors.white }]}>
+                  {displayName.slice(0, 1).toUpperCase()}
                 </Text>
               </View>
-              {partner?.assignedZoneName ? (
-                <Text style={styles.zoneLabel}>
-                  Zone: {partner.assignedZoneName}
+            )}
+            <View style={{ flex: 1 }}>
+              <Text style={[typography.h3, { color: colors.headerText }]} numberOfLines={1}>
+                {displayName}
+              </Text>
+              <View style={[styles.idBadgeRow, { gap: spacing.sm }]}>
+                <Text style={[typography.caption, { color: colors.headerSubtext }]}>
+                  {partnerCode}
                 </Text>
+                <StatusPill label={kycStatus} />
+              </View>
+            </View>
+            <Pressable
+              onPress={cycleMode}
+              accessibilityLabel="Switch light or dark theme"
+              hitSlop={8}
+              style={[
+                styles.headerIconBtn,
+                { backgroundColor: colors.surfaceMuted, borderColor: colors.border },
+              ]}
+            >
+              {isDark ? (
+                <Sun size={18} color={colors.accentAmber} />
+              ) : (
+                <Moon size={18} color={colors.textPrimary} />
+              )}
+            </Pressable>
+            <Pressable
+              onPress={handleOpenNotifications}
+              accessibilityLabel="Open alerts"
+              hitSlop={8}
+              style={[
+                styles.headerIconBtn,
+                { backgroundColor: colors.surfaceMuted, borderColor: colors.border },
+              ]}
+            >
+              <Bell size={18} color={colors.textPrimary} />
+              {unreadCount > 0 ? (
+                <View style={[styles.bellDot, { backgroundColor: colors.danger }]} />
               ) : null}
+            </Pressable>
+          </View>
+
+          <View
+            style={[
+              styles.dutyControlCard,
+              {
+                backgroundColor: colors.background,
+                borderRadius: radius.lg,
+                borderColor: isOnline ? colors.dutyOnline : colors.border,
+                padding: spacing.md,
+                marginTop: spacing.md,
+              },
+            ]}
+          >
+            <View style={[styles.dutyMetaRow, { gap: spacing.md }]}>
+              <View style={{ flex: 1 }}>
+                <View style={styles.liveRow}>
+                  <Text style={[typography.micro, { color: colors.textMuted }]}>
+                    DUTY STATUS
+                  </Text>
+                  <View style={styles.socketBadge}>
+                    <Radio
+                      size={11}
+                      color={socketConnected ? colors.dutyOnline : colors.textMuted}
+                    />
+                    <Text
+                      style={[
+                        typography.micro,
+                        { color: socketConnected ? colors.dutyOnline : colors.textMuted },
+                      ]}
+                    >
+                      {socketConnected ? 'LIVE' : 'SYNC'}
+                    </Text>
+                  </View>
+                </View>
+
+                <View style={[styles.dutyStatusLine, { marginTop: 2 }]}>
+                  <View style={[styles.statusCircle, { backgroundColor: statusIndicatorColor }]} />
+                  <Text style={[typography.h3, { color: colors.textPrimary }]}>
+                    {dutyStatus.replace(/_/g, ' ')}
+                  </Text>
+                </View>
+                {partner?.assignedZoneName ? (
+                  <Text
+                    style={[typography.caption, { color: colors.brandRoyal, marginTop: 2 }]}
+                    numberOfLines={1}
+                  >
+                    Zone: {partner.assignedZoneName}
+                  </Text>
+                ) : null}
+              </View>
+
+              <Pressable
+                disabled={togglingDuty || isRejected}
+                onPress={() => void handleDutyAction(isOnline ? 'GO_OFFLINE' : 'GO_ONLINE')}
+                style={({ pressed }) => [
+                  styles.bigDutyBtn,
+                  {
+                    borderRadius: radius.md,
+                    backgroundColor: isRejected
+                      ? colors.borderStrong
+                      : isOnline
+                        ? colors.danger
+                        : colors.dutyOnline,
+                    opacity: pressed ? 0.85 : 1,
+                  },
+                ]}
+              >
+                {togglingDuty ? (
+                  <ActivityIndicator color={colors.white} size="small" />
+                ) : (
+                  <>
+                    <Power size={16} color={colors.white} />
+                    <Text style={[typography.caption, { fontWeight: '800', color: colors.white }]}>
+                      {isOnline ? 'Go Off Duty' : 'Go On Duty'}
+                    </Text>
+                  </>
+                )}
+              </Pressable>
             </View>
 
+            {isOnline || dutyStatus === 'ON_BREAK' ? (
+              <Pressable
+                disabled={togglingDuty}
+                onPress={() =>
+                  void handleDutyAction(dutyStatus === 'ON_BREAK' ? 'END_BREAK' : 'START_BREAK')
+                }
+                style={[
+                  styles.breakRow,
+                  {
+                    marginTop: spacing.sm,
+                    paddingTop: spacing.sm,
+                    borderTopColor: colors.border,
+                  },
+                ]}
+              >
+                <Coffee size={14} color={colors.brandRoyal} />
+                <Text style={[typography.caption, { fontWeight: '700', color: colors.brandRoyal }]}>
+                  {dutyStatus === 'ON_BREAK'
+                    ? 'Resume ON DUTY from Break'
+                    : 'Pause Dispatch (Take Short Break)'}
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
+        </View>
+      </View>
+
+      <ScrollView
+        contentContainerStyle={[
+          styles.scroll,
+          {
+            paddingHorizontal: layout.horizontalPadding,
+            paddingTop: spacing.lg,
+            paddingBottom: spacing.xxxl,
+          },
+        ]}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={onRefresh}
+            tintColor={colors.brandRoyal}
+          />
+        }
+      >
+        <View style={layout.contentContainerStyle}>
+          {isRejected ? (
             <Pressable
-              disabled={togglingDuty}
-              onPress={() =>
-                void handleDutyAction(isOnline ? 'GO_OFFLINE' : 'GO_ONLINE')
-              }
+              onPress={handleOpenApplicationStatus}
               style={[
-                styles.bigDutyBtn,
+                styles.depositAlert,
                 {
-                  backgroundColor: isOnline
-                    ? SHOPIXO_COLORS.danger
-                    : SHOPIXO_COLORS.dutyOnline,
+                  backgroundColor: colors.dangerSoft,
+                  borderColor: colors.dangerBorder,
+                  borderRadius: radius.lg,
+                  padding: spacing.md,
+                  marginBottom: spacing.md,
                 },
               ]}
             >
-              {togglingDuty ? (
-                <ActivityIndicator color={SHOPIXO_COLORS.white} size="small" />
-              ) : (
-                <>
-                  <Power size={18} color={SHOPIXO_COLORS.white} />
-                  <Text style={styles.bigDutyText}>
-                    {isOnline ? 'GO OFF DUTY' : 'GO ON DUTY'}
-                  </Text>
-                </>
-              )}
-            </Pressable>
-          </View>
-
-          {isOnline || dutyStatus === 'ON_BREAK' ? (
-            <Pressable
-              disabled={togglingDuty}
-              onPress={() =>
-                void handleDutyAction(
-                  dutyStatus === 'ON_BREAK' ? 'END_BREAK' : 'START_BREAK',
-                )
-              }
-              style={styles.breakRow}
-            >
-              <Coffee size={14} color={SHOPIXO_COLORS.brandNavy} />
-              <Text style={styles.breakText}>
-                {dutyStatus === 'ON_BREAK'
-                  ? 'Resume ON DUTY from Break'
-                  : 'Pause Dispatch (Take Short Break)'}
-              </Text>
+              <AlertTriangle size={20} color={colors.danger} />
+              <View style={{ flex: 1 }}>
+                <Text style={[typography.body, { fontWeight: '800', color: colors.danger }]}>
+                  Delivery Rider Application Rejected
+                </Text>
+                <Text style={[typography.caption, { color: colors.textPrimary, marginTop: 2 }]}>
+                  {partner?.rejectionReason ||
+                    profile?.rejectionDetails?.rejectionReason ||
+                    'Your application was rejected. Tap to view reason and deposit refund updates.'}
+                </Text>
+                <Text
+                  style={[typography.micro, { color: colors.brandRoyal, marginTop: 4 }]}
+                >
+                  Open Rejection &amp; Deposit Refund Tracker →
+                </Text>
+              </View>
             </Pressable>
           ) : null}
-        </View>
-      </LinearGradient>
 
-      <ScrollView
-        contentContainerStyle={styles.scroll}
-        refreshControl={
-          <RefreshControl refreshing={fetchingProfile} onRefresh={handleRefreshAll} />
-        }
-      >
-        {deposit && (deposit.isBlockingActiveDuty || deposit.pendingAmount > 0) ? (
-          <Pressable
-            onPress={() => router.push('/wallet/security-deposit')}
-            style={[styles.depositAlert, SHADOWS.card]}
-          >
-            <AlertTriangle size={22} color={SHOPIXO_COLORS.warning} />
-            <View style={{ flex: 1 }}>
-              <Text style={styles.depositAlertTitle}>Security Deposit Pending</Text>
-              <Text style={styles.depositAlertBody}>
-                {deposit.bannerAlert ||
-                  'Your security deposit is pending. Please complete the payment to activate your delivery account.'}
-              </Text>
-              <Text style={styles.depositBalance}>
-                Paid {formatCurrency(deposit.paidAmount)} · Remaining{' '}
-                {formatCurrency(deposit.pendingAmount)}
-              </Text>
-            </View>
-          </Pressable>
-        ) : null}
-
-        {availableJobs.length > 0 ? (
-          <View style={styles.incomingSection}>
-            <View style={styles.sectionHeader}>
-              <Text style={styles.sectionTitle}>
-                Incoming Orders ({availableJobs.length})
-              </Text>
-              <Pressable
-                onPress={() =>
-                  router.push({ pathname: '/(tabs)/orders', params: { bucket: 'AVAILABLE' } })
-                }
-              >
-                <Text style={styles.linkText}>View All</Text>
-              </Pressable>
-            </View>
-            <View style={{ gap: SPACING.sm }}>
-              {availableJobs.slice(0, 3).map((offerJob) => (
-                <OrderListCard
-                  key={offerJob._id}
-                  job={offerJob}
-                  onPress={(j) => router.push(`/orders/${j._id}` as never)}
-                  onAccept={(j) => void handleAcceptHomeOffer(j)}
-                  onDecline={(j) => void handleDeclineHomeOffer(j)}
-                  accepting={acceptingOrder}
-                />
-              ))}
-            </View>
-          </View>
-        ) : isOnline ? (
-          <SectionCard style={styles.waitingBanner}>
-            <Text style={styles.waitingTitle}>You are ON DUTY · Listening for orders</Text>
-            <Text style={styles.waitingSub}>
-              New delivery offers will pop up automatically when a seller marks an order ready for pickup.
-            </Text>
-          </SectionCard>
-        ) : null}
-
-        <SectionCard style={{ marginBottom: SPACING.md }}>
-          <View style={styles.sectionHeader}>
-            <Text style={styles.sectionTitle}>Earnings Snapshot</Text>
-            <Pressable onPress={() => router.push('/(tabs)/earnings')}>
-              <Text style={styles.linkText}>Wallet & Payouts</Text>
+          {!isRejected && deposit && (deposit.isBlockingActiveDuty || deposit.pendingAmount > 0) ? (
+            <Pressable
+              onPress={handleOpenSecurityDeposit}
+              style={[
+                styles.depositAlert,
+                {
+                  backgroundColor: colors.warningSoft,
+                  borderColor: colors.warningBorder,
+                  borderRadius: radius.lg,
+                  padding: spacing.md,
+                  marginBottom: spacing.md,
+                },
+              ]}
+            >
+              <AlertTriangle size={20} color={colors.warning} />
+              <View style={{ flex: 1 }}>
+                <Text style={[typography.body, { fontWeight: '800', color: colors.warning }]}>
+                  Security Deposit Pending
+                </Text>
+                <Text style={[typography.caption, { color: colors.textPrimary, marginTop: 2 }]}>
+                  {deposit.bannerAlert ||
+                    'Complete your security deposit to unlock full dispatch eligibility.'}
+                </Text>
+                <Text style={[typography.micro, { color: colors.brandRoyal, marginTop: 4 }]}>
+                  Paid {formatCurrency(deposit.paidAmount)} · Remaining{' '}
+                  {formatCurrency(deposit.pendingAmount)}
+                </Text>
+              </View>
             </Pressable>
-          </View>
+          ) : null}
 
-          <View style={styles.earningsGrid}>
-            <View style={styles.earnBox}>
-              <Text style={styles.earnVal}>
-                {formatCurrency(earnings?.todayEarnings)}
-              </Text>
-              <Text style={styles.earnLabel}>Today</Text>
+          {availableJobs.length > 0 ? (
+            <View style={{ marginBottom: spacing.md }}>
+              <View style={[styles.sectionHeader, { marginBottom: spacing.sm }]}>
+                <Text style={[typography.h3, { color: colors.textPrimary }]}>
+                  Incoming Offers ({availableJobs.length})
+                </Text>
+                <Pressable onPress={() => handleOpenBucket('AVAILABLE')} hitSlop={8}>
+                  <Text style={[typography.caption, { fontWeight: '700', color: colors.brandRoyal }]}>
+                    View All
+                  </Text>
+                </Pressable>
+              </View>
+              <View style={{ gap: spacing.sm }}>
+                {availableJobs.slice(0, 3).map((offerJob) => (
+                  <OrderListCard
+                    key={offerJob._id}
+                    job={offerJob}
+                    onPress={handleOpenOrderCard}
+                    onAccept={(j) => void handleAcceptHomeOffer(j)}
+                    onDecline={(j) => void handleDeclineHomeOffer(j)}
+                    accepting={acceptingOrder}
+                    showCountdown
+                  />
+                ))}
+              </View>
             </View>
-            <View style={styles.earnBox}>
-              <Text style={styles.earnVal}>
-                {formatCurrency(earnings?.weekEarnings)}
+          ) : isOnline ? (
+            <SectionCard tone="brand" style={{ marginBottom: spacing.md }}>
+              <Text style={[typography.body, { color: colors.textPrimary }]}>
+                On Duty · Waiting for nearest pickup dispatch
               </Text>
-              <Text style={styles.earnLabel}>This Week</Text>
-            </View>
-            <View style={styles.earnBox}>
-              <Text style={styles.earnVal}>
-                {formatCurrency(earnings?.monthEarnings)}
+              <Text style={[typography.caption, { color: colors.textSecondary, marginTop: 2 }]}>
+                New delivery offers appear here automatically when sellers mark orders ready.
               </Text>
-              <Text style={styles.earnLabel}>This Month</Text>
-            </View>
-            <View style={styles.earnBox}>
-              <Text style={[styles.earnVal, { color: SHOPIXO_COLORS.brandRoyal }]}>
-                {formatCurrency(earnings?.availableBalance)}
-              </Text>
-              <Text style={styles.earnLabel}>Withdrawable</Text>
-            </View>
-          </View>
+            </SectionCard>
+          ) : null}
 
-          <View style={styles.subEarningsRow}>
-            <Text style={styles.subEarningsText}>
-              Incentives: {formatCurrency(earnings?.bonusEarnings)} · Pending:{' '}
-              {formatCurrency(earnings?.pendingEarnings)}
-            </Text>
-            {earnings?.upcomingPayoutDate ? (
-              <Text style={styles.subEarningsText}>
-                Next Payout: {formatShortDate(earnings.upcomingPayoutDate)}
-              </Text>
-            ) : null}
-          </View>
-        </SectionCard>
+          <ActiveWorkCard
+            activeBatch={activeBatch}
+            primaryActiveJob={primaryActiveJob}
+            onOpenBatch={handleOpenBatch}
+            onOpenMap={handleOpenMap}
+            onOpenOrder={handleOpenOrderById}
+          />
 
-        {activeBatch ? (
-          <SectionCard elevated style={styles.activeBatchCard}>
-            <View style={styles.batchHeader}>
-              <Layers size={18} color={SHOPIXO_COLORS.brandRoyal} />
-              <Text style={styles.batchTitle}>
-                Active Multi-Stop Route ({activeBatch.totalStops || 0} stops)
-              </Text>
-              <StatusPill label={activeBatch.status} />
-            </View>
-            <PrimaryButton
-              title="Open Optimized Batch Route"
-              variant="secondary"
-              onPress={() => router.push(`/batches/${activeBatch._id}` as never)}
-              style={{ marginTop: SPACING.md }}
+          <HomeEarningsCard earnings={earnings} onOpenEarnings={handleOpenEarnings} />
+
+          <HomeOperationsQueue
+            availableCount={availableCount}
+            assignedCount={assignedCount}
+            activeCount={activeJobs.length}
+            completedCount={earnings?.completedDeliveries ?? 0}
+            returnsCount={returnsCount}
+            replacementsCount={replacementsCount}
+            onOpenBucket={handleOpenBucket}
+            onOpenReturns={handleOpenReturns}
+            onOpenReplacements={handleOpenReplacements}
+          />
+
+          {performance ? (
+            <HomePerformanceStrip
+              performance={performance}
+              onOpenPerformance={handleOpenPerformance}
             />
-          </SectionCard>
-        ) : primaryActiveJob ? (
-          <SectionCard elevated style={styles.activeJobCard}>
-            <View style={styles.batchHeader}>
-              <Truck size={18} color={SHOPIXO_COLORS.dutyOnline} />
-              <Text style={styles.batchTitle}>Active Delivery in Progress</Text>
-              <StatusPill label={primaryActiveJob.status} />
-            </View>
-            <Text style={styles.activeJobAddr} numberOfLines={2}>
-              {primaryActiveJob.dropAddress}
-            </Text>
-            <View style={styles.activeJobBtns}>
-              <PrimaryButton
-                title="Live Map"
-                variant="outline"
-                icon={<Navigation size={15} color={SHOPIXO_COLORS.brandNavy} />}
-                onPress={() =>
-                  router.push(`/orders/${primaryActiveJob._id}/map` as never)
-                }
-                style={{ flex: 1 }}
-              />
-              <PrimaryButton
-                title="Continue Order"
-                variant="success"
-                onPress={() =>
-                  router.push(`/orders/${primaryActiveJob._id}` as never)
-                }
-                style={{ flex: 1.5 }}
-              />
-            </View>
-          </SectionCard>
-        ) : null}
-
-        <Text style={styles.opsHeading}>Operations Queue</Text>
-        <View style={styles.opsGrid}>
-          <Pressable
-            onPress={() =>
-              router.push({ pathname: '/(tabs)/orders', params: { bucket: 'AVAILABLE' } })
-            }
-            style={styles.opsTile}
-          >
-            <Text style={styles.opsNum}>{availableCount}</Text>
-            <Text style={styles.opsLabel}>Available</Text>
-          </Pressable>
-          <Pressable
-            onPress={() =>
-              router.push({ pathname: '/(tabs)/orders', params: { bucket: 'ASSIGNED' } })
-            }
-            style={styles.opsTile}
-          >
-            <Text style={styles.opsNum}>{assignedCount}</Text>
-            <Text style={styles.opsLabel}>Assigned</Text>
-          </Pressable>
-          <Pressable
-            onPress={() =>
-              router.push({ pathname: '/(tabs)/orders', params: { bucket: 'ACTIVE' } })
-            }
-            style={styles.opsTile}
-          >
-            <Text style={[styles.opsNum, { color: SHOPIXO_COLORS.dutyOnline }]}>
-              {activeJobs.length}
-            </Text>
-            <Text style={styles.opsLabel}>Active</Text>
-          </Pressable>
-          <Pressable
-            onPress={() =>
-              router.push({ pathname: '/(tabs)/orders', params: { bucket: 'COMPLETED' } })
-            }
-            style={styles.opsTile}
-          >
-            <Text style={styles.opsNum}>{earnings?.completedDeliveries ?? 0}</Text>
-            <Text style={styles.opsLabel}>Completed</Text>
-          </Pressable>
+          ) : null}
         </View>
-
-        <View style={styles.quickActionRow}>
-          <Pressable
-            onPress={() => router.push('/returns')}
-            style={styles.quickPill}
-          >
-            <RotateCcw size={16} color={SHOPIXO_COLORS.brandNavy} />
-            <Text style={styles.quickPillText}>Returns ({returnsCount})</Text>
-          </Pressable>
-          <Pressable
-            onPress={() => router.push('/replacements')}
-            style={styles.quickPill}
-          >
-            <RefreshCcw size={16} color={SHOPIXO_COLORS.brandRoyal} />
-            <Text style={styles.quickPillText}>
-              Replacements ({replacementsCount})
-            </Text>
-          </Pressable>
-        </View>
-
-        {performance ? (
-          <Pressable
-            onPress={() => router.push('/performance')}
-            style={styles.perfStrip}
-          >
-            <View style={styles.perfCol}>
-              <Star size={16} color={SHOPIXO_COLORS.accentAmber} />
-              <Text style={styles.perfVal}>
-                {performance.customerRating?.toFixed(1) || '5.0'}
-              </Text>
-              <Text style={styles.perfLabel}>Rating</Text>
-            </View>
-            <View style={styles.perfCol}>
-              <MapPin size={16} color={SHOPIXO_COLORS.dutyOnline} />
-              <Text style={styles.perfVal}>
-                {Math.round(performance.onTimeRatePct || 100)}%
-              </Text>
-              <Text style={styles.perfLabel}>On-Time</Text>
-            </View>
-            <View style={styles.perfCol}>
-              <Truck size={16} color={SHOPIXO_COLORS.brandRoyal} />
-              <Text style={styles.perfVal}>
-                {Math.round(performance.acceptanceRatePct || 100)}%
-              </Text>
-              <Text style={styles.perfLabel}>Acceptance</Text>
-            </View>
-          </Pressable>
-        ) : null}
       </ScrollView>
     </View>
   );
@@ -566,204 +1060,117 @@ export default function DeliveryHomeDashboard() {
 
 const styles = StyleSheet.create({
   topHeader: {
-    paddingHorizontal: SPACING.lg,
-    paddingBottom: SPACING.lg,
-    borderBottomLeftRadius: 24,
-    borderBottomRightRadius: 24,
+    borderBottomWidth: 1,
   },
   headerRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: SPACING.md,
   },
-  avatar: { width: 46, height: 46, borderRadius: 23, backgroundColor: SHOPIXO_COLORS.white },
+  avatar: { width: 44, height: 44, borderRadius: 22 },
   avatarFallback: {
-    width: 46,
-    height: 46,
-    borderRadius: 23,
-    backgroundColor: 'rgba(255,255,255,0.2)',
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     justifyContent: 'center',
     alignItems: 'center',
   },
-  avatarInitial: { ...TYPOGRAPHY.h2, color: SHOPIXO_COLORS.white },
-  partnerName: { ...TYPOGRAPHY.h3, color: SHOPIXO_COLORS.white },
-  idBadgeRow: { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm, marginTop: 2 },
-  partnerCode: { ...TYPOGRAPHY.caption, color: 'rgba(255,255,255,0.85)' },
-  bellBtn: {
-    width: 40,
-    height: 40,
-    borderRadius: 12,
-    backgroundColor: 'rgba(255,255,255,0.16)',
+  idBadgeRow: { flexDirection: 'row', alignItems: 'center', marginTop: 2 },
+  headerIconBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 10,
+    borderWidth: 1,
     justifyContent: 'center',
     alignItems: 'center',
   },
   bellDot: {
     position: 'absolute',
-    top: 8,
-    right: 9,
+    top: 7,
+    right: 8,
     width: 8,
     height: 8,
     borderRadius: 4,
-    backgroundColor: SHOPIXO_COLORS.accentAmber,
   },
   dutyControlCard: {
-    backgroundColor: SHOPIXO_COLORS.surface,
-    borderRadius: RADIUS.lg,
-    padding: SPACING.md,
-    marginTop: SPACING.md,
+    borderWidth: 1,
   },
   dutyMetaRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: SPACING.md,
   },
-  dutyLabel: { ...TYPOGRAPHY.micro, color: SHOPIXO_COLORS.textMuted },
-  dutyStatusLine: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2 },
-  statusCircle: { width: 10, height: 10, borderRadius: 5 },
-  dutyStatusText: { ...TYPOGRAPHY.h3, color: SHOPIXO_COLORS.textPrimary },
-  zoneLabel: { ...TYPOGRAPHY.caption, color: SHOPIXO_COLORS.brandRoyal, marginTop: 2 },
+  liveRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  socketBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+  },
+  dutyStatusLine: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  statusCircle: { width: 9, height: 9, borderRadius: 5 },
   bigDutyBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    paddingHorizontal: SPACING.md + 2,
-    height: 46,
-    borderRadius: RADIUS.md,
+    paddingHorizontal: 14,
+    height: 42,
   },
-  bigDutyText: { ...TYPOGRAPHY.caption, fontWeight: '800', color: SHOPIXO_COLORS.white },
   breakRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
-    marginTop: SPACING.sm,
-    paddingTop: SPACING.sm,
     borderTopWidth: 1,
-    borderTopColor: SHOPIXO_COLORS.border,
   },
-  breakText: { ...TYPOGRAPHY.caption, fontWeight: '700', color: SHOPIXO_COLORS.brandNavy },
-  scroll: { padding: SPACING.lg, paddingBottom: SPACING.xxxl },
+  scroll: {},
   depositAlert: {
     flexDirection: 'row',
-    gap: SPACING.md,
-    backgroundColor: SHOPIXO_COLORS.warningSoft,
-    borderRadius: RADIUS.lg,
-    padding: SPACING.md,
+    gap: 12,
     borderWidth: 1,
-    borderColor: '#FDE68A',
-    marginBottom: SPACING.md,
     alignItems: 'center',
-  },
-  depositAlertTitle: { ...TYPOGRAPHY.body, fontWeight: '800', color: SHOPIXO_COLORS.warning },
-  depositAlertBody: { ...TYPOGRAPHY.caption, color: SHOPIXO_COLORS.textPrimary, marginTop: 2 },
-  depositBalance: {
-    ...TYPOGRAPHY.micro,
-    color: SHOPIXO_COLORS.brandNavy,
-    marginTop: 4,
   },
   sectionHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: SPACING.md,
   },
-  sectionTitle: { ...TYPOGRAPHY.h3, color: SHOPIXO_COLORS.textPrimary },
-  linkText: { ...TYPOGRAPHY.caption, fontWeight: '700', color: SHOPIXO_COLORS.brandRoyal },
-  earningsGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACING.sm },
+  earningsGrid: { flexDirection: 'row', flexWrap: 'wrap' },
   earnBox: {
-    width: '48.5%',
-    backgroundColor: SHOPIXO_COLORS.background,
-    borderRadius: RADIUS.md,
-    padding: SPACING.md,
     borderWidth: 1,
-    borderColor: SHOPIXO_COLORS.border,
   },
-  earnVal: { ...TYPOGRAPHY.h2, color: SHOPIXO_COLORS.textPrimary },
-  earnLabel: { ...TYPOGRAPHY.caption, color: SHOPIXO_COLORS.textMuted, marginTop: 2 },
   subEarningsRow: {
-    marginTop: SPACING.md,
-    paddingTop: SPACING.sm,
     borderTopWidth: 1,
-    borderTopColor: SHOPIXO_COLORS.border,
-    gap: 2,
-  },
-  subEarningsText: { ...TYPOGRAPHY.caption, color: SHOPIXO_COLORS.textSecondary },
-  activeBatchCard: {
-    marginBottom: SPACING.md,
-    borderColor: '#BFDBFE',
-    backgroundColor: SHOPIXO_COLORS.brandSky,
-  },
-  activeJobCard: {
-    marginBottom: SPACING.md,
-    borderColor: '#BBF7D0',
   },
   batchHeader: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: SPACING.sm,
   },
-  batchTitle: { ...TYPOGRAPHY.body, fontWeight: '800', color: SHOPIXO_COLORS.textPrimary, flex: 1 },
-  activeJobAddr: { ...TYPOGRAPHY.bodyRegular, color: SHOPIXO_COLORS.textSecondary, marginTop: SPACING.sm },
-  activeJobBtns: { flexDirection: 'row', gap: SPACING.sm, marginTop: SPACING.md },
-  opsHeading: {
-    ...TYPOGRAPHY.h3,
-    color: SHOPIXO_COLORS.textPrimary,
-    marginBottom: SPACING.sm,
-  },
-  opsGrid: { flexDirection: 'row', gap: SPACING.sm, marginBottom: SPACING.md },
+  activeJobBtns: { flexDirection: 'row' },
+  opsGrid: { flexDirection: 'row' },
   opsTile: {
     flex: 1,
-    backgroundColor: SHOPIXO_COLORS.surface,
-    borderRadius: RADIUS.md,
-    paddingVertical: SPACING.md,
+    paddingVertical: 12,
     alignItems: 'center',
     borderWidth: 1,
-    borderColor: SHOPIXO_COLORS.border,
   },
-  opsNum: { ...TYPOGRAPHY.h2, color: SHOPIXO_COLORS.textPrimary },
-  opsLabel: { ...TYPOGRAPHY.micro, color: SHOPIXO_COLORS.textMuted, marginTop: 2 },
-  quickActionRow: { flexDirection: 'row', gap: SPACING.sm, marginBottom: SPACING.md },
+  quickActionRow: { flexDirection: 'row' },
   quickPill: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
-    backgroundColor: SHOPIXO_COLORS.surface,
-    borderRadius: RADIUS.md,
-    paddingVertical: SPACING.md,
+    paddingVertical: 12,
     borderWidth: 1,
-    borderColor: SHOPIXO_COLORS.border,
   },
-  quickPillText: { ...TYPOGRAPHY.caption, fontWeight: '700', color: SHOPIXO_COLORS.textPrimary },
   perfStrip: {
     flexDirection: 'row',
-    backgroundColor: SHOPIXO_COLORS.surface,
-    borderRadius: RADIUS.lg,
-    padding: SPACING.md,
     borderWidth: 1,
-    borderColor: SHOPIXO_COLORS.border,
+    alignItems: 'center',
   },
   perfCol: { flex: 1, alignItems: 'center', gap: 2 },
-  perfVal: { ...TYPOGRAPHY.h3, color: SHOPIXO_COLORS.textPrimary },
-  perfLabel: { ...TYPOGRAPHY.micro, color: SHOPIXO_COLORS.textMuted },
-  incomingSection: {
-    marginBottom: SPACING.md,
-  },
-  waitingBanner: {
-    marginBottom: SPACING.md,
-    backgroundColor: SHOPIXO_COLORS.brandSky,
-    borderColor: '#BFDBFE',
-  },
-  waitingTitle: {
-    ...TYPOGRAPHY.body,
-    fontWeight: '800',
-    color: SHOPIXO_COLORS.brandNavy,
-  },
-  waitingSub: {
-    ...TYPOGRAPHY.caption,
-    color: SHOPIXO_COLORS.textSecondary,
-    marginTop: 2,
-  },
+  perfDivider: { width: 1, height: 32 },
 });

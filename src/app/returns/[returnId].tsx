@@ -1,6 +1,6 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Camera, CheckCircle2, Navigation } from 'lucide-react-native';
-import React, { useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import {
   Alert,
   Image,
@@ -24,12 +24,13 @@ import {
   useGetOrderDetailQuery,
   useUpdateOrderStatusMutation,
 } from '@/store/deliveryApi';
-import { RADIUS, SHOPIXO_COLORS, SPACING, TYPOGRAPHY } from '@/theme/tokens';
+import { useAppTheme } from '@/theme/useAppTheme';
 import { extractApiErrorMessage } from '@/utils/formatters';
 
 export default function ReturnPickupFlowScreen() {
   const { returnId } = useLocalSearchParams<{ returnId: string }>();
   const router = useRouter();
+  const { colors, radius, spacing, typography, layout } = useAppTheme();
 
   const { data: job, refetch } = useGetOrderDetailQuery(returnId || '', {
     skip: !returnId,
@@ -45,7 +46,7 @@ export default function ReturnPickupFlowScreen() {
   const [uploading, setUploading] = useState(false);
   const [otpOpen, setOtpOpen] = useState(false);
 
-  const handlePhoto = async () => {
+  const handlePhoto = useCallback(async () => {
     try {
       const file = await pickImageAsset('camera');
       if (!file) return;
@@ -58,9 +59,9 @@ export default function ReturnPickupFlowScreen() {
     } finally {
       setUploading(false);
     }
-  };
+  }, []);
 
-  const handleConfirmCustomerPickup = async () => {
+  const handleConfirmCustomerPickup = useCallback(async () => {
     if (!returnId) return;
     if (!sealIntact || !itemMatched) {
       Alert.alert(
@@ -82,93 +83,142 @@ export default function ReturnPickupFlowScreen() {
     } catch (err) {
       Alert.alert('Pickup Error', extractApiErrorMessage(err));
     }
-  };
+  }, [confirmPickup, itemMatched, proofUrl, refetch, returnId, sealIntact, updateStatus]);
 
-  const handleCompleteHandover = async (otp: string) => {
-    if (!returnId) return;
-    try {
-      const coords = await captureCurrentCoordinates();
-      await completeReturn({
-        deliveryId: returnId,
-        otp,
-        deliveryProofUrl: proofUrl || undefined,
-        gpsLat: coords?.lat,
-        gpsLng: coords?.lng,
-      }).unwrap();
-      setOtpOpen(false);
-      Alert.alert('Return Handed Over', 'Reverse delivery completed.');
-      router.replace('/returns');
-    } catch (err) {
-      Alert.alert('Handover Failed', extractApiErrorMessage(err));
-    }
-  };
+  const handleCompleteHandover = useCallback(
+    async (otp: string) => {
+      if (!returnId) return;
+      try {
+        const coords = await captureCurrentCoordinates();
+        await completeReturn({
+          deliveryId: returnId,
+          otp,
+          deliveryProofUrl: proofUrl || undefined,
+          gpsLat: coords?.lat,
+          gpsLng: coords?.lng,
+        }).unwrap();
+        setOtpOpen(false);
+        Alert.alert('Return Handed Over', 'Reverse delivery completed.');
+        router.replace('/returns');
+      } catch (err) {
+        Alert.alert('Handover Failed', extractApiErrorMessage(err));
+      }
+    },
+    [completeReturn, proofUrl, returnId, router],
+  );
 
   return (
-    <View style={{ flex: 1, backgroundColor: SHOPIXO_COLORS.background }}>
+    <View style={{ flex: 1, backgroundColor: colors.background }}>
       <ScreenHeader
         title="Return Pickup Flow"
         subtitle={job?.deliveryNumber || 'Reverse Logistics'}
-        dark
         rightSlot={job ? <StatusPill label={job.status} /> : null}
       />
-      <ScrollView contentContainerStyle={styles.scroll}>
-        <SectionCard style={{ marginBottom: SPACING.md }}>
-          <Text style={styles.label}>Customer Pickup Point</Text>
-          <Text style={styles.addr}>{job?.pickupAddress}</Text>
-          <View style={styles.divider} />
-          <Text style={styles.label}>Warehouse / Seller Return Drop</Text>
-          <Text style={styles.addr}>{job?.dropAddress}</Text>
-
-          <PrimaryButton
-            title="Open Navigation Map"
-            variant="outline"
-            icon={<Navigation size={16} color={SHOPIXO_COLORS.brandNavy} />}
-            onPress={() => router.push(`/orders/${returnId}/map` as never)}
-            style={{ marginTop: SPACING.md }}
-          />
-        </SectionCard>
-
-        <SectionCard>
-          <Text style={styles.title}>Step 1 · Item Condition Inspection</Text>
-          <View style={styles.checkRow}>
-            <Text style={styles.checkLabel}>Returned item matches product manifest</Text>
-            <Switch value={itemMatched} onValueChange={setItemMatched} />
-          </View>
-          <View style={styles.checkRow}>
-            <Text style={styles.checkLabel}>Tags / accessories / box condition verified</Text>
-            <Switch value={sealIntact} onValueChange={setSealIntact} />
-          </View>
-
-          <Pressable
-            disabled={uploading}
-            onPress={() => void handlePhoto()}
-            style={styles.cameraBtn}
-          >
-            <Camera size={18} color={SHOPIXO_COLORS.brandNavy} />
-            <Text style={styles.cameraText}>
-              {uploading ? 'Uploading photo...' : 'Capture Returned Item Photo'}
+      <ScrollView
+        contentContainerStyle={{
+          paddingHorizontal: layout.horizontalPadding,
+          paddingTop: spacing.lg,
+          paddingBottom: spacing.xxxl,
+        }}
+      >
+        <View style={layout.contentContainerStyle}>
+          <SectionCard style={{ marginBottom: spacing.md }}>
+            <Text style={[typography.micro, { color: colors.textMuted }]}>
+              Customer Pickup Point
             </Text>
-            {proofUrl ? (
-              <CheckCircle2 size={18} color={SHOPIXO_COLORS.dutyOnline} />
+            <Text style={[typography.bodyRegular, { color: colors.textPrimary, marginTop: 2 }]}>
+              {job?.pickupAddress}
+            </Text>
+            <View
+              style={{
+                height: 1,
+                backgroundColor: colors.border,
+                marginVertical: spacing.md,
+              }}
+            />
+            <Text style={[typography.micro, { color: colors.textMuted }]}>
+              Warehouse / Seller Return Drop
+            </Text>
+            <Text style={[typography.bodyRegular, { color: colors.textPrimary, marginTop: 2 }]}>
+              {job?.dropAddress}
+            </Text>
+
+            <PrimaryButton
+              title="Open Navigation Map"
+              variant="outline"
+              icon={<Navigation size={16} color={colors.textPrimary} />}
+              onPress={() => router.push(`/orders/${returnId}/map` as never)}
+              style={{ marginTop: spacing.md }}
+            />
+          </SectionCard>
+
+          <SectionCard>
+            <Text style={[typography.h3, { color: colors.textPrimary, marginBottom: spacing.md }]}>
+              Step 1 · Item Condition Inspection
+            </Text>
+            <View style={[styles.checkRow, { marginBottom: spacing.sm }]}>
+              <Text style={[typography.bodyRegular, { color: colors.textPrimary, flex: 1 }]}>
+                Returned item matches product manifest
+              </Text>
+              <Switch
+                value={itemMatched}
+                onValueChange={setItemMatched}
+                trackColor={{ true: colors.dutyOnline, false: colors.borderStrong }}
+              />
+            </View>
+            <View style={[styles.checkRow, { marginBottom: spacing.sm }]}>
+              <Text style={[typography.bodyRegular, { color: colors.textPrimary, flex: 1 }]}>
+                Tags / accessories / box condition verified
+              </Text>
+              <Switch
+                value={sealIntact}
+                onValueChange={setSealIntact}
+                trackColor={{ true: colors.dutyOnline, false: colors.borderStrong }}
+              />
+            </View>
+
+            <Pressable
+              disabled={uploading}
+              onPress={handlePhoto}
+              style={[
+                styles.cameraBtn,
+                {
+                  gap: spacing.sm,
+                  borderRadius: radius.md,
+                  backgroundColor: colors.brandSky,
+                  marginTop: spacing.sm,
+                },
+              ]}
+            >
+              <Camera size={18} color={colors.brandRoyal} />
+              <Text style={[typography.caption, { fontWeight: '700', color: colors.brandRoyal }]}>
+                {uploading ? 'Uploading photo...' : 'Capture Returned Item Photo'}
+              </Text>
+              {proofUrl ? <CheckCircle2 size={18} color={colors.dutyOnline} /> : null}
+            </Pressable>
+
+            {proofUri ? (
+              <Image
+                source={{ uri: proofUri }}
+                style={[styles.preview, { borderRadius: radius.md, marginTop: spacing.md }]}
+              />
             ) : null}
-          </Pressable>
 
-          {proofUri ? <Image source={{ uri: proofUri }} style={styles.preview} /> : null}
-
-          <View style={{ gap: SPACING.sm, marginTop: SPACING.lg }}>
-            <PrimaryButton
-              title="Mark Return Picked Up"
-              variant="secondary"
-              loading={picking || updating}
-              onPress={() => void handleConfirmCustomerPickup()}
-            />
-            <PrimaryButton
-              title="Warehouse Handover OTP & Complete"
-              variant="success"
-              onPress={() => setOtpOpen(true)}
-            />
-          </View>
-        </SectionCard>
+            <View style={{ gap: spacing.sm, marginTop: spacing.lg }}>
+              <PrimaryButton
+                title="Mark Return Picked Up"
+                variant="secondary"
+                loading={picking || updating}
+                onPress={handleConfirmCustomerPickup}
+              />
+              <PrimaryButton
+                title="Warehouse Handover OTP & Complete"
+                variant="success"
+                onPress={() => setOtpOpen(true)}
+              />
+            </View>
+          </SectionCard>
+        </View>
       </ScrollView>
 
       <OtpPinModal
@@ -184,28 +234,17 @@ export default function ReturnPickupFlowScreen() {
 }
 
 const styles = StyleSheet.create({
-  scroll: { padding: SPACING.lg, paddingBottom: SPACING.xxxl },
-  label: { ...TYPOGRAPHY.micro, color: SHOPIXO_COLORS.textMuted },
-  addr: { ...TYPOGRAPHY.bodyRegular, color: SHOPIXO_COLORS.textPrimary, marginTop: 2 },
-  divider: { height: 1, backgroundColor: SHOPIXO_COLORS.border, marginVertical: SPACING.md },
-  title: { ...TYPOGRAPHY.h3, color: SHOPIXO_COLORS.textPrimary, marginBottom: SPACING.md },
   checkRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: SPACING.sm,
+    gap: 12,
   },
-  checkLabel: { ...TYPOGRAPHY.bodyRegular, color: SHOPIXO_COLORS.textPrimary, flex: 1 },
   cameraBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: SPACING.sm,
     height: 46,
-    borderRadius: RADIUS.md,
-    backgroundColor: SHOPIXO_COLORS.brandSky,
-    marginTop: SPACING.sm,
   },
-  cameraText: { ...TYPOGRAPHY.caption, fontWeight: '700', color: SHOPIXO_COLORS.brandNavy },
-  preview: { width: '100%', height: 150, borderRadius: RADIUS.md, marginTop: SPACING.md },
+  preview: { width: '100%', height: 150 },
 });

@@ -13,7 +13,7 @@ import { useDispatch, useSelector } from 'react-redux';
 import { useGetProfileQuery } from '@/store/deliveryApi';
 import { setDutyState } from '@/store/slices/dutySlice';
 import type { RootState } from '@/store/store';
-import { RADIUS, SHOPIXO_COLORS, SPACING, TYPOGRAPHY } from '@/theme/tokens';
+import { LIGHT_COLORS, RADIUS, SPACING, TYPOGRAPHY } from '@/theme/tokens';
 
 export default function SplashRouteScreen() {
   const router = useRouter();
@@ -43,7 +43,7 @@ export default function SplashRouteScreen() {
     if (!accessToken || !user) {
       const timer = setTimeout(() => {
         router.replace('/(auth)/login');
-      }, 350);
+      }, 300);
       return () => clearTimeout(timer);
     }
 
@@ -64,24 +64,29 @@ export default function SplashRouteScreen() {
       );
     }
 
-    const kyc = (profile?.partner?.kycStatus || profile?.application?.status || '').toUpperCase();
+    const kyc = (
+      profile?.partner?.status ||
+      profile?.partner?.kycStatus ||
+      profile?.application?.status ||
+      ''
+    ).toUpperCase();
     const onboarding = (profile?.partner?.onboardingStatus || '').toUpperCase();
 
-    if (onboarding === 'APPROVED' || kyc === 'APPROVED' || profile?.partner?.partnerCode) {
-      router.replace('/(tabs)/home');
-      return;
-    }
-
     if (
-      kyc === 'PENDING_APPROVAL' ||
-      kyc === 'UNDER_REVIEW' ||
-      kyc === 'SUBMITTED' ||
       kyc === 'REJECTED' ||
       kyc === 'RESUBMISSION_REQUIRED' ||
       kyc === 'SUSPENDED' ||
+      kyc === 'PENDING_APPROVAL' ||
+      kyc === 'UNDER_REVIEW' ||
+      kyc === 'SUBMITTED' ||
       kyc === 'SECURITY_DEPOSIT_PENDING'
     ) {
       router.replace('/onboarding/application-status');
+      return;
+    }
+
+    if (onboarding === 'APPROVED' || kyc === 'APPROVED' || kyc === 'ACTIVE') {
+      router.replace('/(tabs)/home');
       return;
     }
 
@@ -95,23 +100,23 @@ export default function SplashRouteScreen() {
 
   return (
     <LinearGradient
-      colors={[SHOPIXO_COLORS.brandNavy, SHOPIXO_COLORS.brandRoyal]}
+      colors={['#0B162C', '#10244A']}
       style={styles.container}
     >
       <Animated.View style={[styles.logoBox, logoAnim]}>
         <View style={styles.emblem}>
-          <Bike size={42} color={SHOPIXO_COLORS.brandNavy} />
+          <Bike size={42} color={LIGHT_COLORS.brandNavy} />
         </View>
-        <Text style={styles.brandTitle}>SAMIK RIDER</Text>
+        <Text style={styles.brandTitle}>SAMIK DELIVERY</Text>
         <View style={styles.partnerBadge}>
-          <ShieldCheck size={14} color={SHOPIXO_COLORS.dutyOnlineBg} />
+          <ShieldCheck size={14} color={LIGHT_COLORS.dutyOnlineBg} />
           <Text style={styles.partnerLabel}>DELIVERY PARTNER</Text>
         </View>
       </Animated.View>
 
       <View style={styles.footer}>
-        <ActivityIndicator color={SHOPIXO_COLORS.white} size="small" />
-        <Text style={styles.footerText}>Preparing fleet dispatch & live routes...</Text>
+        <ActivityIndicator color={LIGHT_COLORS.white} size="small" />
+        <Text style={styles.footerText}>Preparing fleet dispatch &amp; live routes...</Text>
       </View>
     </LinearGradient>
   );
@@ -131,30 +136,30 @@ const styles = StyleSheet.create({
     width: 84,
     height: 84,
     borderRadius: 24,
-    backgroundColor: SHOPIXO_COLORS.white,
+    backgroundColor: LIGHT_COLORS.white,
     justifyContent: 'center',
     alignItems: 'center',
     marginBottom: SPACING.lg,
   },
   brandTitle: {
-    fontSize: 34,
+    fontSize: 32,
     fontWeight: '900',
-    letterSpacing: 3,
-    color: SHOPIXO_COLORS.white,
+    letterSpacing: 2.5,
+    color: LIGHT_COLORS.white,
   },
   partnerBadge: {
     marginTop: SPACING.sm,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    backgroundColor: 'rgba(255,255,255,0.16)',
+    backgroundColor: 'rgba(255,255,255,0.14)',
     paddingHorizontal: SPACING.md,
     paddingVertical: SPACING.xs + 2,
     borderRadius: RADIUS.pill,
   },
   partnerLabel: {
     ...TYPOGRAPHY.micro,
-    color: SHOPIXO_COLORS.white,
+    color: LIGHT_COLORS.white,
     letterSpacing: 1.5,
   },
   footer: {

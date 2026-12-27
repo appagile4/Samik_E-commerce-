@@ -1,7 +1,8 @@
 import { useRouter } from 'expo-router';
 import { Clock, MapPin, Navigation, PackageCheck, Wallet } from 'lucide-react-native';
-import React, { useEffect, useState } from 'react';
+import React, { memo, useCallback, useEffect, useState } from 'react';
 import { Alert, Modal, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useDispatch, useSelector } from 'react-redux';
 import {
   useAcceptOrderMutation,
@@ -9,7 +10,7 @@ import {
 } from '@/store/deliveryApi';
 import { dismissOffer } from '@/store/slices/dutySlice';
 import type { RootState } from '@/store/store';
-import { RADIUS, SHADOWS, SHOPIXO_COLORS, SPACING, TYPOGRAPHY } from '@/theme/tokens';
+import { useAppTheme } from '@/theme/useAppTheme';
 import type { DeliveryJob } from '@/types/delivery';
 import {
   extractApiErrorMessage,
@@ -20,9 +21,16 @@ import {
 import { PrimaryButton } from './PrimaryButton';
 import { StatusPill } from './StatusPill';
 
-function OfferCountdownSheet({ offer }: { offer: DeliveryJob }) {
+const OfferCountdownSheet = memo(function OfferCountdownSheet({
+  offer,
+}: {
+  offer: DeliveryJob;
+}) {
   const dispatch = useDispatch();
   const router = useRouter();
+  const insets = useSafeAreaInsets();
+  const { colors, shadows, radius, spacing, typography, tabularNums, layout } =
+    useAppTheme();
 
   const [acceptOrder, { isLoading: isAccepting }] = useAcceptOrderMutation();
   const [rejectOrder, { isLoading: isRejecting }] = useRejectOrderMutation();
@@ -67,10 +75,13 @@ function OfferCountdownSheet({ offer }: { offer: DeliveryJob }) {
     };
   }, [dispatch, offer._id, offer.offerExpiresAt]);
 
-  const progressPct = Math.max(0, Math.min(100, (secondsLeft / Math.max(1, totalSeconds)) * 100));
+  const progressPct = Math.max(
+    0,
+    Math.min(100, (secondsLeft / Math.max(1, totalSeconds)) * 100),
+  );
   const estPayout = offer.payoutAmount ?? offer.estimatedEarning ?? 0;
 
-  const handleAccept = async () => {
+  const handleAccept = useCallback(async () => {
     try {
       await acceptOrder(offer._id).unwrap();
       const targetId = offer._id;
@@ -80,9 +91,9 @@ function OfferCountdownSheet({ offer }: { offer: DeliveryJob }) {
       Alert.alert('Offer Unavailable', extractApiErrorMessage(err));
       dispatch(dismissOffer(offer._id));
     }
-  };
+  }, [acceptOrder, dispatch, offer._id, router]);
 
-  const handleReject = async () => {
+  const handleReject = useCallback(async () => {
     try {
       await rejectOrder({
         deliveryId: offer._id,
@@ -93,144 +104,268 @@ function OfferCountdownSheet({ offer }: { offer: DeliveryJob }) {
     } finally {
       dispatch(dismissOffer(offer._id));
     }
-  };
+  }, [dispatch, offer._id, rejectOrder]);
 
   return (
-    <View style={[styles.sheet, SHADOWS.floating]}>
+    <View
+      style={[
+        styles.sheet,
+        shadows.floating,
+        {
+          backgroundColor: colors.surface,
+          borderColor: colors.border,
+          borderTopLeftRadius: radius.xl,
+          borderTopRightRadius: radius.xl,
+          padding: spacing.xl,
+          paddingBottom: Math.max(spacing.xxxl, insets.bottom + spacing.md),
+          maxWidth: layout.isTablet ? 540 : undefined,
+          width: layout.isTablet ? '100%' : undefined,
+          alignSelf: 'center',
+        },
+      ]}
+    >
       <View style={styles.topRow}>
-        <View style={styles.badgeRow}>
+        <View style={[styles.badgeRow, { gap: spacing.xs }]}>
           <StatusPill label={offer.taskKind || offer.jobType || 'NEW ORDER'} tone="info" />
           {offer.batchId ? <StatusPill label="MULTI-STOP BATCH" tone="brand" /> : null}
         </View>
-        <View style={styles.timerChip}>
-          <Clock size={14} color={SHOPIXO_COLORS.danger} />
-          <Text style={styles.timerText}>{secondsLeft}s</Text>
+        <View
+          style={[
+            styles.timerChip,
+            {
+              backgroundColor: colors.dangerSoft,
+              paddingHorizontal: spacing.sm + 2,
+              paddingVertical: spacing.xs,
+              borderRadius: radius.pill,
+            },
+          ]}
+        >
+          <Clock size={14} color={colors.danger} />
+          <Text style={[typography.caption, tabularNums, { fontWeight: '800', color: colors.danger }]}>
+            {secondsLeft}s
+          </Text>
         </View>
       </View>
 
-      <View style={styles.progressTrack}>
-        <View style={[styles.progressFill, { width: `${progressPct}%` }]} />
+      <View
+        style={[
+          styles.progressTrack,
+          {
+            backgroundColor: colors.surfaceMuted,
+            borderRadius: radius.pill,
+            marginTop: spacing.md,
+          },
+        ]}
+      >
+        <View
+          style={[
+            styles.progressFill,
+            { width: `${progressPct}%`, backgroundColor: colors.dutyOnline },
+          ]}
+        />
       </View>
 
-      <Text style={styles.heading}>New Delivery Offer</Text>
-      <Text style={styles.orderCode}>
+      <Text style={[typography.h1, { color: colors.textPrimary, marginTop: spacing.md }]}>
+        Incoming Delivery Dispatch
+      </Text>
+      <Text style={[typography.caption, tabularNums, { color: colors.brandRoyal, fontWeight: '700', marginTop: 2 }]}>
         {offer.deliveryNumber || offer.masterOrderNumber || `Order ${offer.orderId.slice(-6)}`}
       </Text>
 
-      <View style={styles.metricsRow}>
-        <View style={styles.metricBox}>
-          <Wallet size={16} color={SHOPIXO_COLORS.dutyOnline} />
-          <Text style={styles.metricVal}>{formatCurrency(estPayout)}</Text>
-          <Text style={styles.metricLabel}>Est. Earning</Text>
+      <View style={[styles.metricsRow, { gap: spacing.sm, marginTop: spacing.md }]}>
+        <View
+          style={[
+            styles.metricBox,
+            {
+              backgroundColor: colors.background,
+              borderColor: colors.border,
+              borderRadius: radius.md,
+              padding: spacing.sm + 2,
+            },
+          ]}
+        >
+          <Wallet size={16} color={colors.dutyOnline} />
+          <Text
+            style={[
+              typography.h3,
+              tabularNums,
+              { color: colors.textPrimary, marginTop: 4 },
+            ]}
+          >
+            {formatCurrency(estPayout)}
+          </Text>
+          <Text style={[typography.micro, { color: colors.textMuted }]}>Est. Earning</Text>
         </View>
-        <View style={styles.metricBox}>
-          <Navigation size={16} color={SHOPIXO_COLORS.brandRoyal} />
-          <Text style={styles.metricVal}>{formatDistanceKm(offer.distanceKm)}</Text>
-          <Text style={styles.metricLabel}>
-            {offer.partnerTravelMinutes
-              ? `${offer.partnerTravelMinutes}m to Shop`
-              : 'Distance'}
+        <View
+          style={[
+            styles.metricBox,
+            {
+              backgroundColor: colors.background,
+              borderColor: colors.border,
+              borderRadius: radius.md,
+              padding: spacing.sm + 2,
+            },
+          ]}
+        >
+          <Navigation size={16} color={colors.brandRoyal} />
+          <Text
+            style={[
+              typography.h3,
+              tabularNums,
+              { color: colors.textPrimary, marginTop: 4 },
+            ]}
+          >
+            {formatDistanceKm(offer.distanceKm)}
+          </Text>
+          <Text style={[typography.micro, { color: colors.textMuted }]} numberOfLines={1}>
+            {offer.partnerTravelMinutes ? `${offer.partnerTravelMinutes}m to Hub` : 'Distance'}
           </Text>
         </View>
-        <View style={styles.metricBox}>
-          <PackageCheck size={16} color={SHOPIXO_COLORS.accentAmber} />
-          <Text style={styles.metricVal}>
+        <View
+          style={[
+            styles.metricBox,
+            {
+              backgroundColor: colors.background,
+              borderColor: colors.border,
+              borderRadius: radius.md,
+              padding: spacing.sm + 2,
+            },
+          ]}
+        >
+          <PackageCheck size={16} color={colors.accentAmber} />
+          <Text
+            style={[
+              typography.h3,
+              tabularNums,
+              { color: colors.textPrimary, marginTop: 4 },
+            ]}
+          >
             {(offer.codAmountToCollect || 0) > 0
               ? formatCurrency(offer.codAmountToCollect)
               : 'Prepaid'}
           </Text>
-          <Text style={styles.metricLabel}>
+          <Text style={[typography.micro, { color: colors.textMuted }]}>
             {(offer.codAmountToCollect || 0) > 0 ? 'COD Collect' : 'Payment'}
           </Text>
         </View>
       </View>
 
       {offer.packingReadyAt || offer.preparationStatus ? (
-        <View style={{ marginTop: SPACING.sm, flexDirection: 'row', justifyContent: 'space-between', backgroundColor: '#F5F9FF', padding: SPACING.sm, borderRadius: RADIUS.sm }}>
-          <Text style={{ ...TYPOGRAPHY.micro, color: SHOPIXO_COLORS.brandNavy, fontWeight: '700' }}>
+        <View
+          style={[
+            styles.prepBanner,
+            {
+              marginTop: spacing.sm,
+              backgroundColor: colors.brandSky,
+              padding: spacing.sm,
+              borderRadius: radius.sm,
+            },
+          ]}
+        >
+          <Text style={[typography.micro, { color: colors.textPrimary }]}>
             Packing: {offer.preparationStatus || 'PACKING'}
           </Text>
           {offer.packingReadyAt ? (
-            <Text style={{ ...TYPOGRAPHY.micro, color: SHOPIXO_COLORS.brandRoyal, fontWeight: '700' }}>
-              Ready ~ {new Date(offer.packingReadyAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+            <Text style={[typography.micro, tabularNums, { color: colors.brandRoyal }]}>
+              Ready ~{' '}
+              {new Date(offer.packingReadyAt).toLocaleTimeString([], {
+                hour: '2-digit',
+                minute: '2-digit',
+              })}
             </Text>
           ) : null}
         </View>
       ) : null}
 
-      <View style={styles.routeCard}>
-        <View style={styles.stopRow}>
-          <View style={[styles.dot, { backgroundColor: SHOPIXO_COLORS.brandRoyal }]} />
+      <View
+        style={[
+          styles.routeCard,
+          {
+            marginTop: spacing.md,
+            backgroundColor: colors.background,
+            borderRadius: radius.md,
+            padding: spacing.md,
+            borderColor: colors.border,
+          },
+        ]}
+      >
+        <View style={[styles.stopRow, { gap: spacing.sm + 2 }]}>
+          <View style={[styles.dot, { backgroundColor: colors.brandRoyal }]} />
           <View style={styles.stopBody}>
-            <Text style={styles.stopLabel}>PICKUP · {offer.sellerName || 'Seller Hub'}</Text>
-            <Text style={styles.stopAddress} numberOfLines={2}>
+            <Text style={[typography.micro, { color: colors.textMuted }]}>
+              PICKUP · {offer.sellerName || 'Seller Hub'}
+            </Text>
+            <Text
+              style={[typography.bodyRegular, { color: colors.textPrimary, marginTop: 2 }]}
+              numberOfLines={2}
+            >
               {offer.pickupAddress}
             </Text>
           </View>
         </View>
-        <View style={styles.connector} />
-        <View style={styles.stopRow}>
-          <MapPin size={16} color={SHOPIXO_COLORS.dutyOnline} />
+        <View style={[styles.connector, { backgroundColor: colors.borderStrong }]} />
+        <View style={[styles.stopRow, { gap: spacing.sm + 2 }]}>
+          <MapPin size={15} color={colors.dutyOnline} />
           <View style={styles.stopBody}>
-            <Text style={styles.stopLabel}>
+            <Text style={[typography.micro, { color: colors.textMuted }]}>
               DROP · {offer.customerName || 'Customer'} ({formatDurationMin(offer.estimatedDurationMin)})
             </Text>
-            <Text style={styles.stopAddress} numberOfLines={2}>
+            <Text
+              style={[typography.bodyRegular, { color: colors.textPrimary, marginTop: 2 }]}
+              numberOfLines={2}
+            >
               {offer.dropAddress}
             </Text>
           </View>
         </View>
       </View>
 
-      <View style={styles.actions}>
+      <View style={[styles.actions, { gap: spacing.md, marginTop: spacing.lg }]}>
         <PrimaryButton
           title="Decline"
           variant="outline"
-          onPress={() => void handleReject()}
+          onPress={handleReject}
           loading={isRejecting}
           disabled={isAccepting}
-          style={styles.rejectBtn}
+          style={{ flex: 1 }}
         />
         <PrimaryButton
           title="Accept Order"
           variant="success"
-          onPress={() => void handleAccept()}
+          onPress={handleAccept}
           loading={isAccepting}
           disabled={isRejecting}
-          style={styles.acceptBtn}
+          style={{ flex: 1.6 }}
         />
       </View>
     </View>
   );
-}
+});
 
-export function IncomingOfferModal() {
+export const IncomingOfferModal = memo(function IncomingOfferModal() {
   const offer = useSelector((s: RootState) => s.duty.incomingOffer);
   const accessToken = useSelector((s: RootState) => s.auth.accessToken);
+  const { colors } = useAppTheme();
 
   if (!offer || !accessToken) return null;
 
   return (
     <Modal visible transparent animationType="slide" statusBarTranslucent>
-      <View style={styles.backdrop}>
+      <View style={[styles.backdrop, { backgroundColor: colors.overlay }]}>
         <OfferCountdownSheet key={offer._id} offer={offer} />
       </View>
     </Modal>
   );
-}
+});
 
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
-    backgroundColor: SHOPIXO_COLORS.overlay,
     justifyContent: 'flex-end',
   },
   sheet: {
-    backgroundColor: SHOPIXO_COLORS.surface,
-    borderTopLeftRadius: RADIUS.xl,
-    borderTopRightRadius: RADIUS.xl,
-    padding: SPACING.xl,
-    paddingBottom: SPACING.xxxl,
+    borderWidth: 1,
+    borderBottomWidth: 0,
   },
   topRow: {
     flexDirection: 'row',
@@ -239,115 +374,56 @@ const styles = StyleSheet.create({
   },
   badgeRow: {
     flexDirection: 'row',
-    gap: SPACING.xs,
+    flexWrap: 'wrap',
   },
   timerChip: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    backgroundColor: SHOPIXO_COLORS.dangerSoft,
-    paddingHorizontal: SPACING.sm + 2,
-    paddingVertical: SPACING.xs,
-    borderRadius: RADIUS.pill,
-  },
-  timerText: {
-    ...TYPOGRAPHY.caption,
-    fontWeight: '800',
-    color: SHOPIXO_COLORS.danger,
   },
   progressTrack: {
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: SHOPIXO_COLORS.surfaceMuted,
-    marginTop: SPACING.md,
+    height: 5,
     overflow: 'hidden',
   },
   progressFill: {
     height: '100%',
-    backgroundColor: SHOPIXO_COLORS.dutyOnline,
-  },
-  heading: {
-    ...TYPOGRAPHY.h1,
-    color: SHOPIXO_COLORS.textPrimary,
-    marginTop: SPACING.md,
-  },
-  orderCode: {
-    ...TYPOGRAPHY.caption,
-    color: SHOPIXO_COLORS.textSecondary,
-    marginTop: 2,
   },
   metricsRow: {
     flexDirection: 'row',
-    gap: SPACING.sm,
-    marginTop: SPACING.lg,
   },
   metricBox: {
     flex: 1,
-    backgroundColor: SHOPIXO_COLORS.background,
-    borderRadius: RADIUS.md,
-    padding: SPACING.md,
-    alignItems: 'center',
     borderWidth: 1,
-    borderColor: SHOPIXO_COLORS.border,
+    alignItems: 'center',
   },
-  metricVal: {
-    ...TYPOGRAPHY.h3,
-    color: SHOPIXO_COLORS.textPrimary,
-    marginTop: SPACING.xs,
-  },
-  metricLabel: {
-    ...TYPOGRAPHY.micro,
-    color: SHOPIXO_COLORS.textMuted,
-    marginTop: 2,
+  prepBanner: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
   },
   routeCard: {
-    backgroundColor: SHOPIXO_COLORS.background,
-    borderRadius: RADIUS.md,
-    padding: SPACING.md,
-    marginTop: SPACING.md,
     borderWidth: 1,
-    borderColor: SHOPIXO_COLORS.border,
   },
   stopRow: {
     flexDirection: 'row',
     alignItems: 'flex-start',
-    gap: SPACING.sm,
   },
   dot: {
-    width: 12,
-    height: 12,
-    borderRadius: 6,
+    width: 10,
+    height: 10,
+    borderRadius: 5,
     marginTop: 4,
-    marginLeft: 2,
   },
   connector: {
     width: 2,
     height: 16,
-    backgroundColor: SHOPIXO_COLORS.borderStrong,
-    marginLeft: 7,
-    marginVertical: 2,
+    marginLeft: 4,
+    marginVertical: 4,
   },
   stopBody: {
     flex: 1,
   },
-  stopLabel: {
-    ...TYPOGRAPHY.micro,
-    color: SHOPIXO_COLORS.textMuted,
-  },
-  stopAddress: {
-    ...TYPOGRAPHY.body,
-    color: SHOPIXO_COLORS.textPrimary,
-    marginTop: 2,
-  },
   actions: {
     flexDirection: 'row',
-    gap: SPACING.md,
-    marginTop: SPACING.xl,
-  },
-  rejectBtn: {
-    flex: 1,
-  },
-  acceptBtn: {
-    flex: 2,
   },
 });

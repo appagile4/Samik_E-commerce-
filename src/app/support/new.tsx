@@ -1,10 +1,9 @@
 import { useRouter } from 'expo-router';
 import { Paperclip } from 'lucide-react-native';
-import React, { useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import {
   Alert,
   KeyboardAvoidingView,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -17,7 +16,7 @@ import { ScreenHeader } from '@/components/ScreenHeader';
 import { SectionCard } from '@/components/SectionCard';
 import { pickImageAsset, uploadSupportOrProofMedia } from '@/services/cloudinaryUpload';
 import { useCreateSupportTicketMutation } from '@/store/deliveryApi';
-import { RADIUS, SHOPIXO_COLORS, SPACING, TYPOGRAPHY } from '@/theme/tokens';
+import { KEYBOARD_BEHAVIOR, useAppTheme } from '@/theme/useAppTheme';
 import { extractApiErrorMessage } from '@/utils/formatters';
 
 const CATEGORIES = [
@@ -33,6 +32,7 @@ const PRIORITIES = ['LOW', 'MEDIUM', 'HIGH', 'URGENT'] as const;
 
 export default function NewSupportTicketScreen() {
   const router = useRouter();
+  const { colors, radius, spacing, typography, layout } = useAppTheme();
   const [createTicket, { isLoading }] = useCreateSupportTicketMutation();
 
   const [category, setCategory] = useState<string>('ORDER_ASSIGNMENT');
@@ -43,7 +43,7 @@ export default function NewSupportTicketScreen() {
   const [attachments, setAttachments] = useState<string[]>([]);
   const [uploading, setUploading] = useState(false);
 
-  const handleAddAttachment = async () => {
+  const handleAddAttachment = useCallback(async () => {
     try {
       const file = await pickImageAsset('gallery');
       if (!file) return;
@@ -55,9 +55,9 @@ export default function NewSupportTicketScreen() {
     } finally {
       setUploading(false);
     }
-  };
+  }, []);
 
-  const handleSubmit = async () => {
+  const handleSubmit = useCallback(async () => {
     if (!subject.trim() || !description.trim()) {
       Alert.alert('Required Fields', 'Enter ticket subject and clear issue description.');
       return;
@@ -78,159 +78,245 @@ export default function NewSupportTicketScreen() {
     } catch (err) {
       Alert.alert('Creation Failed', extractApiErrorMessage(err));
     }
-  };
+  }, [attachments, category, createTicket, description, priority, relatedOrderId, router, subject]);
 
   return (
     <KeyboardAvoidingView
-      style={{ flex: 1, backgroundColor: SHOPIXO_COLORS.background }}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      style={{ flex: 1, backgroundColor: colors.background }}
+      behavior={KEYBOARD_BEHAVIOR}
     >
       <ScreenHeader
         title="New Support Ticket"
         subtitle="Routed strictly to Delivery Support"
-        dark
       />
 
       <ScrollView
-        contentContainerStyle={styles.scroll}
+        contentContainerStyle={{
+          paddingHorizontal: layout.horizontalPadding,
+          paddingTop: spacing.lg,
+          paddingBottom: spacing.xxxl,
+        }}
         keyboardShouldPersistTaps="handled"
       >
-        <SectionCard>
-          <Text style={styles.label}>Issue Category</Text>
-          <View style={styles.wrapRow}>
-            {CATEGORIES.map((c) => (
-              <Pressable
-                key={c}
-                onPress={() => setCategory(c)}
-                style={[styles.chip, category === c && styles.chipActive]}
-              >
-                <Text style={[styles.chipText, category === c && { color: SHOPIXO_COLORS.white }]}>
-                  {c.replace('_', ' ')}
-                </Text>
-              </Pressable>
-            ))}
-          </View>
-
-          <Text style={styles.label}>Priority</Text>
-          <View style={styles.row}>
-            {PRIORITIES.map((p) => (
-              <Pressable
-                key={p}
-                onPress={() => setPriority(p)}
-                style={[styles.prioChip, priority === p && styles.chipActive]}
-              >
-                <Text style={[styles.chipText, priority === p && { color: SHOPIXO_COLORS.white }]}>
-                  {p}
-                </Text>
-              </Pressable>
-            ))}
-          </View>
-
-          <Text style={styles.label}>Subject *</Text>
-          <TextInput
-            value={subject}
-            onChangeText={setSubject}
-            placeholder="Brief summary of the issue"
-            style={styles.input}
-          />
-
-          <Text style={styles.label}>Related Order / Suborder ID (Optional)</Text>
-          <TextInput
-            value={relatedOrderId}
-            onChangeText={setRelatedOrderId}
-            placeholder="e.g. ORD-..."
-            style={styles.input}
-          />
-
-          <Text style={styles.label}>Detailed Description *</Text>
-          <TextInput
-            value={description}
-            onChangeText={setDescription}
-            placeholder="Provide exact details, timings, or payout reference..."
-            multiline
-            style={styles.textArea}
-          />
-
-          <Pressable
-            disabled={uploading}
-            onPress={() => void handleAddAttachment()}
-            style={styles.attachBtn}
-          >
-            <Paperclip size={16} color={SHOPIXO_COLORS.brandNavy} />
-            <Text style={styles.attachText}>
-              {uploading
-                ? 'Uploading attachment...'
-                : `Attach Screenshot / Receipt (${attachments.length})`}
+        <View style={layout.contentContainerStyle}>
+          <SectionCard>
+            <Text style={[typography.caption, { fontWeight: '700', color: colors.textPrimary, marginBottom: spacing.xs }]}>
+              Issue Category
             </Text>
-          </Pressable>
+            <View style={[styles.wrapRow, { gap: spacing.xs + 2 }]}>
+              {CATEGORIES.map((c) => {
+                const active = category === c;
+                return (
+                  <Pressable
+                    key={c}
+                    onPress={() => setCategory(c)}
+                    style={[
+                      styles.chip,
+                      {
+                        paddingHorizontal: spacing.md,
+                        paddingVertical: spacing.xs + 3,
+                        borderRadius: radius.pill,
+                        backgroundColor: active ? colors.brandNavy : colors.surfaceMuted,
+                        borderColor: active ? colors.brandNavy : colors.border,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        typography.micro,
+                        { color: active ? colors.white : colors.textSecondary },
+                      ]}
+                    >
+                      {c.replace('_', ' ')}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
 
-          <PrimaryButton
-            title="Submit Support Ticket"
-            variant="success"
-            loading={isLoading}
-            onPress={() => void handleSubmit()}
-            style={{ marginTop: SPACING.xl }}
-          />
-        </SectionCard>
+            <Text
+              style={[
+                typography.caption,
+                {
+                  fontWeight: '700',
+                  color: colors.textPrimary,
+                  marginTop: spacing.md,
+                  marginBottom: spacing.xs,
+                },
+              ]}
+            >
+              Priority
+            </Text>
+            <View style={[styles.row, { gap: spacing.xs + 2 }]}>
+              {PRIORITIES.map((p) => {
+                const active = priority === p;
+                return (
+                  <Pressable
+                    key={p}
+                    onPress={() => setPriority(p)}
+                    style={[
+                      styles.prioChip,
+                      {
+                        paddingVertical: spacing.sm,
+                        borderRadius: radius.md,
+                        backgroundColor: active ? colors.brandNavy : colors.surfaceMuted,
+                        borderColor: active ? colors.brandNavy : colors.border,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        typography.micro,
+                        { color: active ? colors.white : colors.textSecondary },
+                      ]}
+                    >
+                      {p}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            <Text
+              style={[
+                typography.caption,
+                {
+                  fontWeight: '700',
+                  color: colors.textPrimary,
+                  marginTop: spacing.md,
+                  marginBottom: spacing.xs,
+                },
+              ]}
+            >
+              Subject *
+            </Text>
+            <TextInput
+              value={subject}
+              onChangeText={setSubject}
+              placeholder="Brief summary of the issue"
+              placeholderTextColor={colors.textMuted}
+              style={[
+                styles.input,
+                typography.bodyRegular,
+                {
+                  borderRadius: radius.md,
+                  borderColor: colors.borderStrong,
+                  backgroundColor: colors.background,
+                  paddingHorizontal: spacing.md,
+                  color: colors.textPrimary,
+                },
+              ]}
+            />
+
+            <Text
+              style={[
+                typography.caption,
+                {
+                  fontWeight: '700',
+                  color: colors.textPrimary,
+                  marginTop: spacing.md,
+                  marginBottom: spacing.xs,
+                },
+              ]}
+            >
+              Related Order / Suborder ID (Optional)
+            </Text>
+            <TextInput
+              value={relatedOrderId}
+              onChangeText={setRelatedOrderId}
+              placeholder="e.g. ORD-..."
+              placeholderTextColor={colors.textMuted}
+              style={[
+                styles.input,
+                typography.bodyRegular,
+                {
+                  borderRadius: radius.md,
+                  borderColor: colors.borderStrong,
+                  backgroundColor: colors.background,
+                  paddingHorizontal: spacing.md,
+                  color: colors.textPrimary,
+                },
+              ]}
+            />
+
+            <Text
+              style={[
+                typography.caption,
+                {
+                  fontWeight: '700',
+                  color: colors.textPrimary,
+                  marginTop: spacing.md,
+                  marginBottom: spacing.xs,
+                },
+              ]}
+            >
+              Detailed Description *
+            </Text>
+            <TextInput
+              value={description}
+              onChangeText={setDescription}
+              placeholder="Provide exact details, timings, or payout reference..."
+              placeholderTextColor={colors.textMuted}
+              multiline
+              style={[
+                styles.textArea,
+                typography.bodyRegular,
+                {
+                  borderRadius: radius.md,
+                  borderColor: colors.borderStrong,
+                  backgroundColor: colors.background,
+                  padding: spacing.md,
+                  color: colors.textPrimary,
+                },
+              ]}
+            />
+
+            <Pressable
+              disabled={uploading}
+              onPress={handleAddAttachment}
+              style={[
+                styles.attachBtn,
+                {
+                  marginTop: spacing.md,
+                  borderRadius: radius.md,
+                  backgroundColor: colors.brandSky,
+                },
+              ]}
+            >
+              <Paperclip size={16} color={colors.brandRoyal} />
+              <Text style={[typography.caption, { fontWeight: '700', color: colors.brandRoyal }]}>
+                {uploading
+                  ? 'Uploading attachment...'
+                  : `Attach Screenshot / Receipt (${attachments.length})`}
+              </Text>
+            </Pressable>
+
+            <PrimaryButton
+              title="Submit Support Ticket"
+              variant="success"
+              loading={isLoading}
+              onPress={handleSubmit}
+              style={{ marginTop: spacing.xl }}
+            />
+          </SectionCard>
+        </View>
       </ScrollView>
     </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
-  scroll: { padding: SPACING.lg, paddingBottom: SPACING.xxxl },
-  label: {
-    ...TYPOGRAPHY.caption,
-    fontWeight: '700',
-    color: SHOPIXO_COLORS.textPrimary,
-    marginTop: SPACING.md,
-    marginBottom: SPACING.xs,
-  },
-  wrapRow: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACING.xs + 2 },
-  row: { flexDirection: 'row', gap: SPACING.xs + 2 },
-  chip: {
-    paddingHorizontal: SPACING.md,
-    paddingVertical: SPACING.xs + 3,
-    borderRadius: RADIUS.pill,
-    backgroundColor: SHOPIXO_COLORS.surfaceMuted,
-  },
-  prioChip: {
-    flex: 1,
-    paddingVertical: SPACING.sm,
-    borderRadius: RADIUS.md,
-    backgroundColor: SHOPIXO_COLORS.surfaceMuted,
-    alignItems: 'center',
-  },
-  chipActive: { backgroundColor: SHOPIXO_COLORS.brandNavy },
-  chipText: { ...TYPOGRAPHY.micro, color: SHOPIXO_COLORS.textSecondary },
-  input: {
-    height: 46,
-    borderRadius: RADIUS.md,
-    borderWidth: 1,
-    borderColor: SHOPIXO_COLORS.borderStrong,
-    backgroundColor: SHOPIXO_COLORS.background,
-    paddingHorizontal: SPACING.md,
-    ...TYPOGRAPHY.bodyRegular,
-  },
-  textArea: {
-    minHeight: 110,
-    borderRadius: RADIUS.md,
-    borderWidth: 1,
-    borderColor: SHOPIXO_COLORS.borderStrong,
-    backgroundColor: SHOPIXO_COLORS.background,
-    padding: SPACING.md,
-    textAlignVertical: 'top',
-    ...TYPOGRAPHY.bodyRegular,
-  },
+  wrapRow: { flexDirection: 'row', flexWrap: 'wrap' },
+  row: { flexDirection: 'row' },
+  chip: { borderWidth: 1 },
+  prioChip: { flex: 1, alignItems: 'center', borderWidth: 1 },
+  input: { height: 46, borderWidth: 1 },
+  textArea: { minHeight: 110, borderWidth: 1, textAlignVertical: 'top' },
   attachBtn: {
-    marginTop: SPACING.md,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
     height: 44,
-    borderRadius: RADIUS.md,
-    backgroundColor: SHOPIXO_COLORS.brandSky,
   },
-  attachText: { ...TYPOGRAPHY.caption, fontWeight: '700', color: SHOPIXO_COLORS.brandNavy },
 });

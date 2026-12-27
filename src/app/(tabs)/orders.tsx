@@ -1,6 +1,7 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { memo, useCallback, useMemo, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
   FlatList,
   Pressable,
@@ -10,16 +11,20 @@ import {
   Text,
   View,
 } from 'react-native';
+import { useSelector } from 'react-redux';
 import { LoadingCardSkeleton } from '@/components/LoadingSkeleton';
 import { OrderListCard } from '@/components/OrderListCard';
 import { ScreenHeader } from '@/components/ScreenHeader';
 import { SectionCard } from '@/components/SectionCard';
+import { useManualRefresh } from '@/hooks/useManualRefresh';
 import {
   useAcceptOrderMutation,
   useGetOrdersQuery,
+  useGetProfileQuery,
   useRejectOrderMutation,
 } from '@/store/deliveryApi';
-import { RADIUS, SHOPIXO_COLORS, SPACING, TYPOGRAPHY } from '@/theme/tokens';
+import type { RootState } from '@/store/store';
+import { useAppTheme } from '@/theme/useAppTheme';
 import type { DeliveryJob } from '@/types/delivery';
 import { extractApiErrorMessage } from '@/utils/formatters';
 
@@ -33,9 +38,56 @@ const ORDER_BUCKETS = [
   { key: 'REPLACEMENTS', label: 'Replacements' },
 ] as const;
 
+const OrderBucketChip = memo(function OrderBucketChip({
+  bucketKey,
+  label,
+  active,
+  onSelect,
+}: {
+  bucketKey: string;
+  label: string;
+  active: boolean;
+  onSelect: (bucket: string) => void;
+}) {
+  const { colors, radius, spacing, typography } = useAppTheme();
+
+  return (
+    <Pressable
+      onPress={() => onSelect(bucketKey)}
+      style={[
+        styles.filterChip,
+        {
+          paddingHorizontal: spacing.md,
+          paddingVertical: spacing.xs + 3,
+          borderRadius: radius.pill,
+          backgroundColor: active ? colors.brandNavy : colors.surfaceMuted,
+          borderColor: active ? colors.brandNavy : colors.border,
+        },
+      ]}
+    >
+      <Text
+        style={[
+          typography.caption,
+          {
+            fontWeight: '700',
+            color: active ? colors.white : colors.textSecondary,
+          },
+        ]}
+      >
+        {label}
+      </Text>
+    </Pressable>
+  );
+});
+
 export default function OrdersListScreen() {
   const params = useLocalSearchParams<{ bucket?: string }>();
   const router = useRouter();
+  const { colors, spacing, typography, layout } = useAppTheme();
+
+  const socketConnected = useSelector((s: RootState) => s.duty.socketConnected);
+  const isOnline = useSelector((s: RootState) => s.duty.isOnline);
+
   const [bucketOverride, setBucketOverride] = useState<{
     paramKey?: string;
     value: string;
@@ -48,34 +100,39 @@ export default function OrdersListScreen() {
     params.bucket ||
     'AVAILABLE';
 
+  const { data: profile } = useGetProfileQuery();
+  const partnerStatus = (
+    profile?.partner?.status ||
+    profile?.partner?.kycStatus ||
+    profile?.application?.status ||
+    ''
+  ).toUpperCase();
+  const isRejected = partnerStatus === 'REJECTED';
+
+  const shouldFallbackPoll =
+    isOnline && !socketConnected && (bucket === 'AVAILABLE' || bucket === 'ACTIVE');
+
   const { data, isLoading, isFetching, refetch } = useGetOrdersQuery(
     { bucket },
     {
-      pollingInterval: bucket === 'AVAILABLE' || bucket === 'ACTIVE' ? 8000 : 0,
-      refetchOnFocus: true,
+      skip: isRejected,
+      pollingInterval: shouldFallbackPoll ? 20000 : 0,
       refetchOnReconnect: true,
     },
   );
   const [acceptOrder, { isLoading: accepting }] = useAcceptOrderMutation();
   const [rejectOrder] = useRejectOrderMutation();
-  const [nowMs, setNowMs] = useState(() => Date.now());
 
-  useEffect(() => {
-    if (bucket !== 'AVAILABLE') return;
-    const id = setInterval(() => setNowMs(Date.now()), 5000);
-    return () => clearInterval(id);
-  }, [bucket]);
+  const { refreshing, onRefresh } = useManualRefresh(refetch);
 
-  const jobs = (data?.jobs ?? []).filter((j) => {
-    if (
-      (j.status === 'ASSIGNMENT_OFFERED' || j.status === 'OFFERED') &&
-      j.offerExpiresAt &&
-      new Date(j.offerExpiresAt).getTime() <= nowMs
-    ) {
-      return false;
-    }
-    return true;
-  });
+  const jobs = useMemo(() => data?.jobs ?? [], [data?.jobs]);
+
+  const handleSelectBucket = useCallback(
+    (nextBucket: string) => {
+      setBucketOverride({ paramKey: params.bucket, value: nextBucket });
+    },
+    [params.bucket],
+  );
 
   const handleOpenJob = useCallback(
     (job: DeliveryJob) => {
@@ -100,88 +157,155 @@ export default function OrdersListScreen() {
     async (job: DeliveryJob) => {
       try {
         await rejectOrder({ deliveryId: job._id, reason: 'Rider declined from list' }).unwrap();
-        void refetch();
       } catch (err) {
         Alert.alert('Decline Failed', extractApiErrorMessage(err));
       }
     },
-    [refetch, rejectOrder],
+    [rejectOrder],
   );
+
+  const keyExtractor = useCallback((item: DeliveryJob) => item._id, []);
 
   const renderItem = useCallback(
     ({ item }: { item: DeliveryJob }) => (
-      <OrderListCard
-        job={item}
-        onPress={handleOpenJob}
-        onAccept={handleAccept}
-        onDecline={handleDecline}
-        accepting={accepting}
-      />
+      <View style={layout.contentContainerStyle}>
+        <OrderListCard
+          job={item}
+          onPress={handleOpenJob}
+          onAccept={handleAccept}
+          onDecline={handleDecline}
+          accepting={accepting}
+          showCountdown={bucket === 'AVAILABLE'}
+        />
+      </View>
     ),
-    [accepting, handleAccept, handleDecline, handleOpenJob],
+    [accepting, bucket, handleAccept, handleDecline, handleOpenJob, layout.contentContainerStyle],
+  );
+
+  const emptyComponent = useMemo(
+    () => (
+      <View style={layout.contentContainerStyle}>
+        {isLoading && jobs.length === 0 ? (
+          <LoadingCardSkeleton count={4} />
+        ) : (
+          <SectionCard>
+            <Text style={[typography.h3, { color: colors.textPrimary }]}>
+              No {bucket.toLowerCase()} orders right now
+            </Text>
+            <Text
+              style={[
+                typography.bodyRegular,
+                { color: colors.textSecondary, marginTop: 4 },
+              ]}
+            >
+              Switch ON DUTY on the Home tab or pull down to refresh incoming dispatches.
+            </Text>
+          </SectionCard>
+        )}
+      </View>
+    ),
+    [
+      bucket,
+      colors.textPrimary,
+      colors.textSecondary,
+      isLoading,
+      jobs.length,
+      layout.contentContainerStyle,
+      typography.bodyRegular,
+      typography.h3,
+    ],
   );
 
   return (
-    <View style={{ flex: 1, backgroundColor: SHOPIXO_COLORS.background }}>
+    <View style={{ flex: 1, backgroundColor: colors.background }}>
       <ScreenHeader
         title="Delivery Orders"
         subtitle={`${jobs.length} ${bucket.toLowerCase()} job(s)`}
         showBack={false}
-        dark
+        rightSlot={
+          isFetching && !refreshing ? (
+            <ActivityIndicator size="small" color={colors.brandRoyal} />
+          ) : null
+        }
       />
 
-      <View style={styles.filterBar}>
+      <View
+        style={[
+          styles.filterBar,
+          {
+            backgroundColor: colors.surface,
+            borderBottomColor: colors.border,
+          },
+        ]}
+      >
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.filterContent}
+          contentContainerStyle={[
+            styles.filterContent,
+            {
+              paddingHorizontal: layout.horizontalPadding,
+              paddingVertical: spacing.sm + 2,
+              gap: spacing.xs + 2,
+            },
+          ]}
         >
-          {ORDER_BUCKETS.map((b) => {
-            const active = bucket === b.key;
-            return (
-              <Pressable
-                key={b.key}
-                onPress={() => setBucketOverride({ paramKey: params.bucket, value: b.key })}
-                style={[styles.filterChip, active && styles.filterChipActive]}
-              >
-                <Text
-                  style={[
-                    styles.filterText,
-                    active && { color: SHOPIXO_COLORS.white },
-                  ]}
-                >
-                  {b.label}
-                </Text>
-              </Pressable>
-            );
-          })}
+          {ORDER_BUCKETS.map((b) => (
+            <OrderBucketChip
+              key={b.key}
+              bucketKey={b.key}
+              label={b.label}
+              active={bucket === b.key}
+              onSelect={handleSelectBucket}
+            />
+          ))}
         </ScrollView>
       </View>
 
-      {isLoading ? (
-        <View style={{ padding: SPACING.lg }}>
-          <LoadingCardSkeleton count={4} />
+      {isRejected ? (
+        <View style={[{ padding: layout.horizontalPadding }, layout.contentContainerStyle]}>
+          <SectionCard>
+            <Text style={[typography.h3, { color: colors.danger }]}>
+              Application Rejected — Dispatch Unavailable
+            </Text>
+            <Text style={[typography.bodyRegular, { color: colors.textSecondary, marginTop: 4 }]}>
+              {profile?.partner?.rejectionReason ||
+                profile?.rejectionDetails?.rejectionReason ||
+                'Your delivery rider application has been rejected.'}
+            </Text>
+            <Pressable
+              onPress={() => router.push('/onboarding/application-status')}
+              style={{ marginTop: spacing.md }}
+            >
+              <Text style={[typography.body, { fontWeight: '700', color: colors.brandRoyal }]}>
+                View Rejection &amp; Deposit Refund Details →
+              </Text>
+            </Pressable>
+          </SectionCard>
         </View>
       ) : (
         <FlatList
           data={jobs}
-          keyExtractor={(item) => item._id}
+          keyExtractor={keyExtractor}
           renderItem={renderItem}
-          contentContainerStyle={styles.listContent}
+          contentContainerStyle={{
+            paddingHorizontal: layout.horizontalPadding,
+            paddingTop: spacing.md,
+            paddingBottom: spacing.xxxl,
+            gap: spacing.md,
+          }}
           initialNumToRender={8}
           maxToRenderPerBatch={8}
           windowSize={7}
+          removeClippedSubviews
           refreshControl={
-            <RefreshControl refreshing={isFetching} onRefresh={() => void refetch()} />
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={onRefresh}
+              tintColor={colors.brandRoyal}
+            />
           }
-          ListEmptyComponent={
-            <SectionCard>
-              <Text style={styles.emptyTitle}>No {bucket.toLowerCase()} orders right now</Text>
-              <Text style={styles.emptySub}>
-                Switch ON DUTY on the Home tab or pull down to refresh incoming dispatches.
-              </Text>
-            </SectionCard>
-          }
+          ListEmptyComponent={emptyComponent}
         />
       )}
     </View>
@@ -190,34 +314,12 @@ export default function OrdersListScreen() {
 
 const styles = StyleSheet.create({
   filterBar: {
-    backgroundColor: SHOPIXO_COLORS.surface,
     borderBottomWidth: 1,
-    borderBottomColor: SHOPIXO_COLORS.border,
   },
   filterContent: {
-    paddingHorizontal: SPACING.md,
-    paddingVertical: SPACING.sm + 2,
-    gap: SPACING.xs + 2,
+    alignItems: 'center',
   },
   filterChip: {
-    paddingHorizontal: SPACING.md,
-    paddingVertical: SPACING.xs + 3,
-    borderRadius: RADIUS.pill,
-    backgroundColor: SHOPIXO_COLORS.surfaceMuted,
+    borderWidth: 1,
   },
-  filterChipActive: {
-    backgroundColor: SHOPIXO_COLORS.brandNavy,
-  },
-  filterText: {
-    ...TYPOGRAPHY.caption,
-    fontWeight: '700',
-    color: SHOPIXO_COLORS.textSecondary,
-  },
-  listContent: {
-    padding: SPACING.lg,
-    gap: SPACING.md,
-    paddingBottom: SPACING.xxxl,
-  },
-  emptyTitle: { ...TYPOGRAPHY.h3, color: SHOPIXO_COLORS.textPrimary },
-  emptySub: { ...TYPOGRAPHY.bodyRegular, color: SHOPIXO_COLORS.textSecondary, marginTop: 4 },
 });

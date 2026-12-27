@@ -1,7 +1,8 @@
 import * as Network from 'expo-network';
 import { WifiOff } from 'lucide-react-native';
-import React, { useEffect } from 'react';
+import React, { memo, useEffect } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useDispatch, useSelector } from 'react-redux';
 import { deliveryApi } from '@/store/deliveryApi';
 import {
@@ -10,12 +11,14 @@ import {
   setConnectivity,
 } from '@/store/slices/offlineQueueSlice';
 import type { AppDispatch, RootState } from '@/store/store';
-import { SHOPIXO_COLORS, SPACING, TYPOGRAPHY } from '@/theme/tokens';
+import { useAppTheme } from '@/theme/useAppTheme';
 
-export function OfflineBanner() {
+export const OfflineBanner = memo(function OfflineBanner() {
   const dispatch = useDispatch<AppDispatch>();
+  const insets = useSafeAreaInsets();
   const isConnected = useSelector((s: RootState) => s.offlineQueue.isConnected);
   const pendingActions = useSelector((s: RootState) => s.offlineQueue.pendingActions);
+  const { colors, spacing, typography } = useAppTheme();
 
   useEffect(() => {
     let active = true;
@@ -50,43 +53,47 @@ export function OfflineBanner() {
     if (!isConnected || pendingActions.length === 0) return;
 
     let cancelled = false;
-    const flushQueue = async () => {
-      for (const action of pendingActions) {
-        if (cancelled) break;
-        try {
-          if (action.type === 'STATUS_UPDATE' && action.deliveryId) {
-            await dispatch(
-              deliveryApi.endpoints.updateOrderStatus.initiate({
-                deliveryId: action.deliveryId,
-                status: String(action.payload.status || ''),
-              }),
-            ).unwrap();
-          } else if (action.type === 'LOCATION_PING') {
-            await dispatch(
-              deliveryApi.endpoints.sendHeartbeat.initiate({
-                lat: Number(action.payload.lat || 0),
-                lng: Number(action.payload.lng || 0),
-                heading:
-                  typeof action.payload.heading === 'number'
-                    ? action.payload.heading
-                    : undefined,
-                speedKmh:
-                  typeof action.payload.speedKmh === 'number'
-                    ? action.payload.speedKmh
-                    : undefined,
-              }),
-            ).unwrap();
+    const timer = setTimeout(() => {
+      const flushQueue = async () => {
+        for (const action of pendingActions) {
+          if (cancelled) break;
+          try {
+            if (action.type === 'STATUS_UPDATE' && action.deliveryId) {
+              await dispatch(
+                deliveryApi.endpoints.updateOrderStatus.initiate({
+                  deliveryId: action.deliveryId,
+                  status: String(action.payload.status || ''),
+                }),
+              ).unwrap();
+            } else if (action.type === 'LOCATION_PING') {
+              await dispatch(
+                deliveryApi.endpoints.sendHeartbeat.initiate({
+                  lat: Number(action.payload.lat || 0),
+                  lng: Number(action.payload.lng || 0),
+                  heading:
+                    typeof action.payload.heading === 'number'
+                      ? action.payload.heading
+                      : undefined,
+                  speedKmh:
+                    typeof action.payload.speedKmh === 'number'
+                      ? action.payload.speedKmh
+                      : undefined,
+                }),
+              ).unwrap();
+            }
+            dispatch(removeOfflineAction(action.id));
+          } catch {
+            dispatch(incrementActionAttempt(action.id));
           }
-          dispatch(removeOfflineAction(action.id));
-        } catch {
-          dispatch(incrementActionAttempt(action.id));
         }
-      }
-    };
+      };
 
-    void flushQueue();
+      void flushQueue();
+    }, 350);
+
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
   }, [dispatch, isConnected, pendingActions]);
 
@@ -95,30 +102,32 @@ export function OfflineBanner() {
   }
 
   return (
-    <View style={styles.bar}>
-      <WifiOff size={15} color={SHOPIXO_COLORS.white} />
-      <Text style={styles.text}>
+    <View
+      style={[
+        styles.bar,
+        {
+          backgroundColor: colors.accentOrange,
+          paddingTop: Math.max(spacing.xs + 2, insets.top > 0 ? insets.top : spacing.xs + 2),
+          paddingBottom: spacing.xs + 2,
+          paddingHorizontal: spacing.md,
+          gap: spacing.xs + 2,
+        },
+      ]}
+    >
+      <WifiOff size={15} color={colors.white} />
+      <Text style={[typography.caption, { color: colors.white, fontWeight: '700' }]}>
         {!isConnected
-          ? 'No internet connection · Critical completions wait for signal'
+          ? 'No internet connection · Queued completions wait for signal'
           : `Syncing ${pendingActions.length} queued update(s)...`}
       </Text>
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   bar: {
-    backgroundColor: SHOPIXO_COLORS.accentOrange,
-    paddingHorizontal: SPACING.md,
-    paddingVertical: SPACING.xs + 2,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: SPACING.xs + 2,
-  },
-  text: {
-    ...TYPOGRAPHY.caption,
-    color: SHOPIXO_COLORS.white,
-    fontWeight: '700',
   },
 });

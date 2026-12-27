@@ -1,8 +1,9 @@
 import { ArrowRight, MapPin, Navigation, Package, Wallet } from 'lucide-react-native';
-import React, { memo } from 'react';
+import React, { memo, useCallback } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { OfferCountdownChip } from '@/components/OfferCountdownChip';
 import { StatusPill } from '@/components/StatusPill';
-import { RADIUS, SHADOWS, SHOPIXO_COLORS, SPACING, TYPOGRAPHY } from '@/theme/tokens';
+import { useAppTheme } from '@/theme/useAppTheme';
 import type { DeliveryJob } from '@/types/delivery';
 import {
   formatCurrency,
@@ -17,6 +18,7 @@ interface OrderListCardProps {
   onAccept?: (job: DeliveryJob) => void;
   onDecline?: (job: DeliveryJob) => void;
   accepting?: boolean;
+  showCountdown?: boolean;
 }
 
 export const OrderListCard = memo(function OrderListCard({
@@ -25,85 +27,163 @@ export const OrderListCard = memo(function OrderListCard({
   onAccept,
   onDecline,
   accepting,
+  showCountdown = false,
 }: OrderListCardProps) {
+  const { colors, shadows, radius, spacing, typography, tabularNums } = useAppTheme();
   const isOffer = isOfferJobStatus(job.status);
   const payout = job.payoutAmount ?? job.estimatedEarning ?? 0;
 
+  const handleCardPress = useCallback(() => {
+    onPress(job);
+  }, [job, onPress]);
+
+  const handleAcceptPress = useCallback(() => {
+    onAccept?.(job);
+  }, [job, onAccept]);
+
+  const handleDeclinePress = useCallback(() => {
+    onDecline?.(job);
+  }, [job, onDecline]);
+
   return (
     <Pressable
-      onPress={() => onPress(job)}
+      onPress={handleCardPress}
       style={({ pressed }) => [
         styles.card,
-        SHADOWS.card,
-        pressed && { opacity: 0.92 },
+        shadows.card,
+        {
+          backgroundColor: colors.surface,
+          borderColor: isOffer ? colors.brandBorder : colors.border,
+          borderRadius: radius.lg,
+          padding: spacing.md + 2,
+          opacity: pressed ? 0.92 : 1,
+        },
       ]}
     >
-      <View style={styles.topRow}>
+      <View style={[styles.topRow, { gap: spacing.sm }]}>
         <View style={styles.idRow}>
-          <Package size={15} color={SHOPIXO_COLORS.brandNavy} />
-          <Text style={styles.orderNum}>
+          <Package size={15} color={colors.brandRoyal} />
+          <Text
+            style={[typography.body, tabularNums, { color: colors.textPrimary, fontWeight: '700' }]}
+            numberOfLines={1}
+          >
             {job.deliveryNumber || job.masterOrderNumber || `#${job.orderId.slice(-6)}`}
           </Text>
           {job.batchId ? <StatusPill label="BATCH" tone="brand" /> : null}
         </View>
-        <StatusPill label={job.status} />
+        <View style={styles.topRightRow}>
+          {showCountdown && isOffer ? <OfferCountdownChip expiresAt={job.offerExpiresAt} /> : null}
+          <StatusPill label={job.status} />
+        </View>
       </View>
 
-      <View style={styles.metaStrip}>
+      <View
+        style={[
+          styles.metaStrip,
+          {
+            gap: spacing.md,
+            marginTop: spacing.sm,
+            paddingBottom: spacing.sm,
+            borderBottomColor: colors.border,
+          },
+        ]}
+      >
         <View style={styles.metaChip}>
-          <Wallet size={13} color={SHOPIXO_COLORS.dutyOnline} />
-          <Text style={styles.metaVal}>{formatCurrency(payout)}</Text>
+          <Wallet size={13} color={colors.dutyOnline} />
+          <Text
+            style={[
+              typography.caption,
+              tabularNums,
+              { fontWeight: '800', color: colors.dutyOnline },
+            ]}
+          >
+            {formatCurrency(payout)}
+          </Text>
         </View>
         <View style={styles.metaChip}>
-          <Navigation size={13} color={SHOPIXO_COLORS.brandRoyal} />
-          <Text style={styles.metaText}>{formatDistanceKm(job.distanceKm)}</Text>
+          <Navigation size={13} color={colors.brandRoyal} />
+          <Text style={[typography.caption, tabularNums, { color: colors.textSecondary }]}>
+            {formatDistanceKm(job.distanceKm)}
+          </Text>
         </View>
-        <Text style={styles.metaText}>{formatDurationMin(job.estimatedDurationMin)}</Text>
+        <Text style={[typography.caption, tabularNums, { color: colors.textSecondary }]}>
+          {formatDurationMin(job.estimatedDurationMin)}
+        </Text>
         {(job.codAmountToCollect || 0) > 0 ? (
-          <View style={styles.codTag}>
-            <Text style={styles.codText}>
+          <View
+            style={[
+              styles.codTag,
+              {
+                backgroundColor: colors.warningSoft,
+                paddingHorizontal: spacing.sm,
+                borderRadius: radius.pill,
+              },
+            ]}
+          >
+            <Text style={[typography.micro, tabularNums, { color: colors.warning }]}>
               COD {formatCurrency(job.codAmountToCollect)}
             </Text>
           </View>
         ) : (
-          <Text style={styles.prepaidText}>Prepaid</Text>
+          <Text style={[typography.micro, { color: colors.success }]}>Prepaid</Text>
         )}
       </View>
 
-      <View style={styles.routeBlock}>
-        <Text style={styles.routeLine} numberOfLines={1}>
-          Pickup: {job.pickupAddress}
-        </Text>
+      <View style={[styles.routeBlock, { marginTop: spacing.sm }]}>
         <View style={styles.dropLine}>
-          <MapPin size={13} color={SHOPIXO_COLORS.dutyOnline} />
-          <Text style={styles.routeDrop} numberOfLines={1}>
-            Drop: {job.dropAddress}
+          <View style={[styles.pickupDot, { backgroundColor: colors.brandRoyal }]} />
+          <Text style={[typography.caption, { color: colors.textSecondary, flex: 1 }]} numberOfLines={1}>
+            {job.sellerName ? `${job.sellerName} · ` : ''}
+            {job.pickupAddress}
+          </Text>
+        </View>
+        <View style={styles.dropLine}>
+          <MapPin size={13} color={colors.dutyOnline} />
+          <Text
+            style={[typography.bodyRegular, { fontWeight: '600', color: colors.textPrimary, flex: 1 }]}
+            numberOfLines={1}
+          >
+            {job.dropAddress}
           </Text>
         </View>
       </View>
 
       {isOffer && onAccept && onDecline ? (
-        <View style={styles.offerActions}>
+        <View style={[styles.offerActions, { gap: spacing.sm, marginTop: spacing.md }]}>
           <Pressable
-            onPress={() => onDecline(job)}
-            style={styles.declineBtn}
+            onPress={handleDeclinePress}
+            style={[
+              styles.declineBtn,
+              { borderRadius: radius.md, borderColor: colors.borderStrong },
+            ]}
           >
-            <Text style={styles.declineText}>Decline</Text>
+            <Text style={[typography.caption, { fontWeight: '700', color: colors.textSecondary }]}>
+              Decline
+            </Text>
           </Pressable>
           <Pressable
             disabled={accepting}
-            onPress={() => onAccept(job)}
-            style={[styles.acceptBtn, accepting && { opacity: 0.6 }]}
+            onPress={handleAcceptPress}
+            style={[
+              styles.acceptBtn,
+              {
+                borderRadius: radius.md,
+                backgroundColor: colors.dutyOnline,
+                opacity: accepting ? 0.6 : 1,
+              },
+            ]}
           >
-            <Text style={styles.acceptText}>
+            <Text style={[typography.caption, { fontWeight: '800', color: colors.white }]}>
               {accepting ? 'Accepting...' : 'Accept Order'}
             </Text>
           </Pressable>
         </View>
       ) : (
-        <View style={styles.footerLink}>
-          <Text style={styles.openText}>Open Route & Details</Text>
-          <ArrowRight size={15} color={SHOPIXO_COLORS.brandRoyal} />
+        <View style={[styles.footerLink, { marginTop: spacing.sm }]}>
+          <Text style={[typography.caption, { fontWeight: '700', color: colors.brandRoyal }]}>
+            Open Route &amp; Details
+          </Text>
+          <ArrowRight size={15} color={colors.brandRoyal} />
         </View>
       )}
     </Pressable>
@@ -112,17 +192,12 @@ export const OrderListCard = memo(function OrderListCard({
 
 const styles = StyleSheet.create({
   card: {
-    backgroundColor: SHOPIXO_COLORS.surface,
-    borderRadius: RADIUS.lg,
-    padding: SPACING.md + 2,
     borderWidth: 1,
-    borderColor: SHOPIXO_COLORS.border,
   },
   topRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    gap: SPACING.sm,
   },
   idRow: {
     flexDirection: 'row',
@@ -130,71 +205,49 @@ const styles = StyleSheet.create({
     gap: 6,
     flex: 1,
   },
-  orderNum: {
-    ...TYPOGRAPHY.body,
-    fontWeight: '800',
-    color: SHOPIXO_COLORS.textPrimary,
+  topRightRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
   metaStrip: {
     flexDirection: 'row',
     alignItems: 'center',
     flexWrap: 'wrap',
-    gap: SPACING.md,
-    marginTop: SPACING.sm,
-    paddingBottom: SPACING.sm,
     borderBottomWidth: 1,
-    borderBottomColor: SHOPIXO_COLORS.border,
   },
   metaChip: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  metaVal: { ...TYPOGRAPHY.caption, fontWeight: '800', color: SHOPIXO_COLORS.dutyOnline },
-  metaText: { ...TYPOGRAPHY.caption, color: SHOPIXO_COLORS.textSecondary },
   codTag: {
-    backgroundColor: SHOPIXO_COLORS.warningSoft,
-    paddingHorizontal: SPACING.sm,
     paddingVertical: 2,
-    borderRadius: RADIUS.pill,
   },
-  codText: { ...TYPOGRAPHY.micro, color: SHOPIXO_COLORS.warning },
-  prepaidText: { ...TYPOGRAPHY.micro, color: SHOPIXO_COLORS.success },
-  routeBlock: { marginTop: SPACING.sm, gap: 4 },
-  routeLine: { ...TYPOGRAPHY.caption, color: SHOPIXO_COLORS.textSecondary },
-  dropLine: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  routeDrop: {
-    ...TYPOGRAPHY.bodyRegular,
-    fontWeight: '600',
-    color: SHOPIXO_COLORS.textPrimary,
-    flex: 1,
+  routeBlock: { gap: 5 },
+  dropLine: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  pickupDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    marginLeft: 2,
   },
   offerActions: {
     flexDirection: 'row',
-    gap: SPACING.sm,
-    marginTop: SPACING.md,
   },
   declineBtn: {
     flex: 1,
     height: 40,
-    borderRadius: RADIUS.md,
     borderWidth: 1,
-    borderColor: SHOPIXO_COLORS.borderStrong,
     justifyContent: 'center',
     alignItems: 'center',
   },
-  declineText: { ...TYPOGRAPHY.caption, fontWeight: '700', color: SHOPIXO_COLORS.textSecondary },
   acceptBtn: {
     flex: 2,
     height: 40,
-    borderRadius: RADIUS.md,
-    backgroundColor: SHOPIXO_COLORS.dutyOnline,
     justifyContent: 'center',
     alignItems: 'center',
   },
-  acceptText: { ...TYPOGRAPHY.caption, fontWeight: '800', color: SHOPIXO_COLORS.white },
   footerLink: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'flex-end',
     gap: 4,
-    marginTop: SPACING.sm,
   },
-  openText: { ...TYPOGRAPHY.caption, fontWeight: '700', color: SHOPIXO_COLORS.brandRoyal },
 });

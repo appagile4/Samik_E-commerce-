@@ -5,9 +5,10 @@ import {
   FileWarning,
   Shield,
 } from 'lucide-react-native';
-import React, { useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import {
   Alert,
+  KeyboardAvoidingView,
   Modal,
   RefreshControl,
   ScrollView,
@@ -16,17 +17,19 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LoadingCardSkeleton } from '@/components/LoadingSkeleton';
 import { PrimaryButton } from '@/components/PrimaryButton';
 import { ScreenHeader } from '@/components/ScreenHeader';
 import { SectionCard } from '@/components/SectionCard';
 import { StatusPill } from '@/components/StatusPill';
+import { useManualRefresh } from '@/hooks/useManualRefresh';
 import {
   useGetSecurityDepositQuery,
   useRequestDepositRefundMutation,
   useSubmitDepositDisputeMutation,
 } from '@/store/deliveryApi';
-import { RADIUS, SHOPIXO_COLORS, SPACING, TYPOGRAPHY } from '@/theme/tokens';
+import { getResponsiveTileWidth, KEYBOARD_BEHAVIOR, useAppTheme } from '@/theme/useAppTheme';
 import {
   extractApiErrorMessage,
   formatCurrency,
@@ -35,16 +38,19 @@ import {
 
 export default function WalletSecurityDepositScreen() {
   const router = useRouter();
-  const { data: deposit, isLoading, isFetching, refetch } = useGetSecurityDepositQuery();
+  const insets = useSafeAreaInsets();
+  const { colors, radius, spacing, typography, tabularNums, layout } = useAppTheme();
+  const { data: deposit, isLoading, refetch } = useGetSecurityDepositQuery();
   const [requestRefund, { isLoading: requestingRefund }] =
     useRequestDepositRefundMutation();
   const [submitDispute, { isLoading: disputing }] =
     useSubmitDepositDisputeMutation();
 
+  const { refreshing, onRefresh } = useManualRefresh(refetch);
   const [disputeOpen, setDisputeOpen] = useState(false);
   const [disputeReason, setDisputeReason] = useState('');
 
-  const handleRequestRefund = () => {
+  const handleRequestRefund = useCallback(() => {
     Alert.alert(
       'Request Security Deposit Refund',
       'Backend will verify zero active deliveries, zero unresolved COD cash, and zero open disputes.',
@@ -67,9 +73,9 @@ export default function WalletSecurityDepositScreen() {
         },
       ],
     );
-  };
+  }, [refetch, requestRefund]);
 
-  const handleSubmitDispute = async () => {
+  const handleSubmitDispute = useCallback(async () => {
     if (!disputeReason.trim()) {
       Alert.alert('Reason Required', 'Explain why you are disputing the deduction.');
       return;
@@ -83,137 +89,317 @@ export default function WalletSecurityDepositScreen() {
     } catch (err) {
       Alert.alert('Dispute Error', extractApiErrorMessage(err));
     }
-  };
+  }, [disputeReason, refetch, submitDispute]);
+
+  const cellWidth = getResponsiveTileWidth(
+    layout.width,
+    layout.horizontalPadding + spacing.lg,
+    spacing.sm,
+    layout.isTablet ? 4 : 2,
+    layout.contentMaxWidth - spacing.lg * 2,
+  );
 
   return (
-    <View style={{ flex: 1, backgroundColor: SHOPIXO_COLORS.background }}>
+    <View style={{ flex: 1, backgroundColor: colors.background }}>
       <ScreenHeader
         title="Security Deposit Center"
         subtitle="Liability ledger, deductions & refunds"
-        dark
       />
 
       <ScrollView
-        contentContainerStyle={styles.scroll}
+        contentContainerStyle={{
+          paddingHorizontal: layout.horizontalPadding,
+          paddingTop: spacing.lg,
+          paddingBottom: spacing.xxxl,
+        }}
         refreshControl={
-          <RefreshControl refreshing={isFetching} onRefresh={() => void refetch()} />
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={onRefresh}
+            tintColor={colors.brandRoyal}
+          />
         }
       >
-        {isLoading || !deposit ? (
-          <LoadingCardSkeleton count={3} />
-        ) : (
-          <>
-            <SectionCard elevated style={{ marginBottom: SPACING.md }}>
-              <View style={styles.topRow}>
-                <Shield size={22} color={SHOPIXO_COLORS.brandRoyal} />
-                <Text style={styles.title}>Deposit Summary</Text>
-                <StatusPill label={deposit.status} />
-              </View>
-
-              <View style={styles.grid}>
-                <View style={styles.cell}>
-                  <Text style={styles.cellLabel}>Held Balance</Text>
-                  <Text style={styles.cellVal}>
-                    {formatCurrency(deposit.currentHeldBalance)}
-                  </Text>
-                </View>
-                <View style={styles.cell}>
-                  <Text style={styles.cellLabel}>Required</Text>
-                  <Text style={styles.cellVal}>
-                    {formatCurrency(deposit.requiredAmount)}
-                  </Text>
-                </View>
-                <View style={styles.cell}>
-                  <Text style={styles.cellLabel}>Pending</Text>
-                  <Text style={[styles.cellVal, { color: SHOPIXO_COLORS.accentOrange }]}>
-                    {formatCurrency(deposit.pendingAmount)}
-                  </Text>
-                </View>
-                <View style={styles.cell}>
-                  <Text style={styles.cellLabel}>Deducted</Text>
-                  <Text style={[styles.cellVal, { color: SHOPIXO_COLORS.danger }]}>
-                    {formatCurrency(deposit.deductedAmount)}
-                  </Text>
-                </View>
-              </View>
-
-              {deposit.pendingAmount > 0 ? (
-                <PrimaryButton
-                  title={`Complete Deposit Payment (${formatCurrency(deposit.pendingAmount)})`}
-                  variant="success"
-                  onPress={() => router.push('/onboarding/security-deposit')}
-                  style={{ marginTop: SPACING.md }}
-                />
-              ) : null}
-            </SectionCard>
-
-            <SectionCard style={{ marginBottom: SPACING.md }}>
-              <View style={styles.topRow}>
-                {deposit.refundEligible ? (
-                  <CheckCircle2 size={20} color={SHOPIXO_COLORS.dutyOnline} />
-                ) : (
-                  <AlertCircle size={20} color={SHOPIXO_COLORS.warning} />
-                )}
-                <Text style={styles.title}>Refund Eligibility Check</Text>
-              </View>
-
-              <Text style={styles.eligibilityText}>
-                Active orders: {deposit.eligibilityDetails?.hasActiveOrders ? 'Yes (Block)' : 'Clear'} · Unresolved COD:{' '}
-                {formatCurrency(deposit.eligibilityDetails?.unresolvedCodAmount)}
+        <View style={layout.contentContainerStyle}>
+          {isLoading && !deposit ? (
+            <LoadingCardSkeleton count={3} />
+          ) : !deposit ? (
+            <SectionCard>
+              <Text style={[typography.bodyRegular, { color: colors.textSecondary }]}>
+                Security deposit summary unavailable right now.
               </Text>
-
-              <View style={styles.refundActions}>
-                <PrimaryButton
-                  title="Request Refund"
-                  variant="primary"
-                  loading={requestingRefund}
-                  disabled={!deposit.refundEligible || deposit.currentHeldBalance <= 0}
-                  onPress={handleRequestRefund}
-                  style={{ flex: 1 }}
-                />
-                <PrimaryButton
-                  title="Raise Dispute"
-                  variant="outline"
-                  icon={<FileWarning size={16} color={SHOPIXO_COLORS.brandNavy} />}
-                  onPress={() => setDisputeOpen(true)}
-                  style={{ flex: 1 }}
-                />
-              </View>
             </SectionCard>
+          ) : (
+            <>
+              <SectionCard elevated style={{ marginBottom: spacing.md }}>
+                <View style={[styles.topRow, { gap: spacing.sm }]}>
+                  <Shield size={22} color={colors.brandRoyal} />
+                  <Text style={[typography.h3, { color: colors.textPrimary, flex: 1 }]}>
+                    Deposit Summary
+                  </Text>
+                  <StatusPill label={deposit.status} />
+                </View>
 
-            <Text style={styles.ledgerHeading}>Liability Ledger Entries</Text>
-            <View style={{ gap: SPACING.sm }}>
-              {deposit.ledgerEntries.length === 0 ? (
-                <SectionCard>
-                  <Text style={styles.emptyText}>No ledger transactions yet.</Text>
+                <View style={[styles.grid, { gap: spacing.sm, marginTop: spacing.md }]}>
+                  <View
+                    style={[
+                      styles.cell,
+                      {
+                        width: cellWidth,
+                        backgroundColor: colors.background,
+                        padding: spacing.md,
+                        borderRadius: radius.md,
+                        borderColor: colors.border,
+                      },
+                    ]}
+                  >
+                    <Text style={[typography.micro, { color: colors.textMuted }]}>
+                      Held Balance
+                    </Text>
+                    <Text
+                      style={[
+                        typography.h3,
+                        tabularNums,
+                        { color: colors.textPrimary, marginTop: 2 },
+                      ]}
+                    >
+                      {formatCurrency(deposit.currentHeldBalance)}
+                    </Text>
+                  </View>
+                  <View
+                    style={[
+                      styles.cell,
+                      {
+                        width: cellWidth,
+                        backgroundColor: colors.background,
+                        padding: spacing.md,
+                        borderRadius: radius.md,
+                        borderColor: colors.border,
+                      },
+                    ]}
+                  >
+                    <Text style={[typography.micro, { color: colors.textMuted }]}>Required</Text>
+                    <Text
+                      style={[
+                        typography.h3,
+                        tabularNums,
+                        { color: colors.textPrimary, marginTop: 2 },
+                      ]}
+                    >
+                      {formatCurrency(deposit.requiredAmount)}
+                    </Text>
+                  </View>
+                  <View
+                    style={[
+                      styles.cell,
+                      {
+                        width: cellWidth,
+                        backgroundColor: colors.background,
+                        padding: spacing.md,
+                        borderRadius: radius.md,
+                        borderColor: colors.border,
+                      },
+                    ]}
+                  >
+                    <Text style={[typography.micro, { color: colors.textMuted }]}>Pending</Text>
+                    <Text
+                      style={[
+                        typography.h3,
+                        tabularNums,
+                        { color: colors.accentOrange, marginTop: 2 },
+                      ]}
+                    >
+                      {formatCurrency(deposit.pendingAmount)}
+                    </Text>
+                  </View>
+                  <View
+                    style={[
+                      styles.cell,
+                      {
+                        width: cellWidth,
+                        backgroundColor: colors.background,
+                        padding: spacing.md,
+                        borderRadius: radius.md,
+                        borderColor: colors.border,
+                      },
+                    ]}
+                  >
+                    <Text style={[typography.micro, { color: colors.textMuted }]}>Deducted</Text>
+                    <Text
+                      style={[
+                        typography.h3,
+                        tabularNums,
+                        { color: colors.danger, marginTop: 2 },
+                      ]}
+                    >
+                      {formatCurrency(deposit.deductedAmount)}
+                    </Text>
+                  </View>
+                </View>
+
+                {deposit.pendingAmount > 0 ? (
+                  <PrimaryButton
+                    title={`Complete Deposit Payment (${formatCurrency(deposit.pendingAmount)})`}
+                    variant="success"
+                    onPress={() => router.push('/onboarding/security-deposit')}
+                    style={{ marginTop: spacing.md }}
+                  />
+                ) : null}
+              </SectionCard>
+
+              <SectionCard style={{ marginBottom: spacing.md }}>
+                <View style={[styles.topRow, { gap: spacing.sm }]}>
+                  {deposit.refundEligible ? (
+                    <CheckCircle2 size={20} color={colors.dutyOnline} />
+                  ) : (
+                    <AlertCircle size={20} color={colors.warning} />
+                  )}
+                  <Text style={[typography.h3, { color: colors.textPrimary, flex: 1 }]}>
+                    Refund Eligibility Check
+                  </Text>
+                </View>
+
+                <Text
+                  style={[
+                    typography.caption,
+                    tabularNums,
+                    { color: colors.textSecondary, marginTop: spacing.sm },
+                  ]}
+                >
+                  Active orders: {deposit.eligibilityDetails?.hasActiveOrders ? 'Yes (Block)' : 'Clear'} · Unresolved COD:{' '}
+                  {formatCurrency(deposit.eligibilityDetails?.unresolvedCodAmount)}
+                </Text>
+
+                <View style={[styles.refundActions, { gap: spacing.sm, marginTop: spacing.md }]}>
+                  <PrimaryButton
+                    title="Request Refund"
+                    variant="primary"
+                    loading={requestingRefund}
+                    disabled={!deposit.refundEligible || deposit.currentHeldBalance <= 0}
+                    onPress={handleRequestRefund}
+                    style={{ flex: 1 }}
+                  />
+                  <PrimaryButton
+                    title="Raise Dispute"
+                    variant="outline"
+                    icon={<FileWarning size={16} color={colors.textPrimary} />}
+                    onPress={() => setDisputeOpen(true)}
+                    style={{ flex: 1 }}
+                  />
+                </View>
+              </SectionCard>
+
+              {deposit.latestRejection ? (
+                <SectionCard tone="danger" style={{ marginBottom: spacing.md }}>
+                  <Text style={[typography.h3, { color: colors.danger }]}>
+                    Application Rejection Notice
+                  </Text>
+                  <Text style={[typography.caption, { color: colors.textSecondary, marginTop: spacing.sm }]}>
+                    Category: {deposit.latestRejection.rejectionCategory.replace(/_/g, ' ')}
+                  </Text>
+                  <Text style={[typography.caption, { color: colors.textPrimary, marginTop: spacing.xs }]}>
+                    Reason: {deposit.latestRejection.rejectionReason}
+                  </Text>
                 </SectionCard>
-              ) : (
-                deposit.ledgerEntries.map((entry) => (
-                  <SectionCard key={entry.id}>
-                    <View style={styles.topRow}>
-                      <StatusPill label={entry.txType} />
-                      <Text style={styles.ledgerAmt}>
-                        {formatCurrency(entry.amount)}
-                      </Text>
-                    </View>
-                    {entry.reason ? (
-                      <Text style={styles.reasonText}>Reason: {entry.reason}</Text>
-                    ) : null}
-                    {entry.policyBasis ? (
-                      <Text style={styles.policyText}>
-                        Policy Basis: {entry.policyBasis}
-                      </Text>
-                    ) : null}
-                    <Text style={styles.dateText}>
-                      {formatDateTime(entry.createdAt)} · Balance After:{' '}
-                      {formatCurrency(entry.balanceAfter)}
+              ) : null}
+
+              {(deposit.refundRequests?.length ?? 0) > 0 ? (
+                <SectionCard style={{ marginBottom: spacing.md }}>
+                  <Text style={[typography.h3, { color: colors.textPrimary, marginBottom: spacing.sm }]}>
+                    Refund Tracking ({deposit.refundRequests.length})
+                  </Text>
+                  <View style={{ gap: spacing.sm }}>
+                    {deposit.refundRequests.map((req) => {
+                      const txRef = req.refundReference || req.gatewayRefundRef;
+                      return (
+                        <View
+                          key={req.id}
+                          style={{
+                            padding: spacing.sm,
+                            borderRadius: radius.md,
+                            backgroundColor: colors.background,
+                            borderWidth: 1,
+                            borderColor: colors.border,
+                            gap: 4,
+                          }}
+                        >
+                          <View style={[styles.topRow, { gap: spacing.sm }]}>
+                            <StatusPill label={req.status} />
+                            <Text style={[typography.h3, tabularNums, { color: colors.textPrimary }]}>
+                              {formatCurrency(req.approvedAmount || req.requestedAmount)}
+                            </Text>
+                          </View>
+                          {req.refundCode ? (
+                            <Text style={[typography.caption, { color: colors.textSecondary }]}>
+                              Refund ID: {req.refundCode}
+                            </Text>
+                          ) : null}
+                          {txRef ? (
+                            <Text
+                              style={[
+                                typography.caption,
+                                { fontWeight: '700', color: colors.textPrimary },
+                              ]}
+                            >
+                              Refund Reference: {txRef}
+                            </Text>
+                          ) : null}
+                          {req.failureReason ? (
+                            <Text style={[typography.caption, { color: colors.danger }]}>
+                              Failure Note: {req.failureReason}
+                            </Text>
+                          ) : null}
+                          <Text style={[typography.micro, { color: colors.textMuted }]}>
+                            Created: {formatDateTime(req.createdAt)}
+                            {req.refundedAt ? ` · Completed: ${formatDateTime(req.refundedAt)}` : ''}
+                          </Text>
+                        </View>
+                      );
+                    })}
+                  </View>
+                </SectionCard>
+              ) : null}
+
+              <Text style={[typography.h3, { color: colors.textPrimary, marginBottom: spacing.sm }]}>
+                Liability Ledger Entries
+              </Text>
+              <View style={{ gap: spacing.sm }}>
+                {deposit.ledgerEntries.length === 0 ? (
+                  <SectionCard>
+                    <Text style={[typography.bodyRegular, { color: colors.textSecondary }]}>
+                      No ledger transactions yet.
                     </Text>
                   </SectionCard>
-                ))
-              )}
-            </View>
-          </>
-        )}
+                ) : (
+                  deposit.ledgerEntries.map((entry) => (
+                    <SectionCard key={entry.id}>
+                      <View style={[styles.topRow, { gap: spacing.sm }]}>
+                        <StatusPill label={entry.txType} />
+                        <Text style={[typography.h3, tabularNums, { color: colors.textPrimary }]}>
+                          {formatCurrency(entry.amount)}
+                        </Text>
+                      </View>
+                      {entry.reason ? (
+                        <Text style={[typography.bodyRegular, { color: colors.textPrimary, marginTop: 4 }]}>
+                          Reason: {entry.reason}
+                        </Text>
+                      ) : null}
+                      {entry.policyBasis ? (
+                        <Text style={[typography.caption, { color: colors.brandRoyal, marginTop: 2 }]}>
+                          Policy Basis: {entry.policyBasis}
+                        </Text>
+                      ) : null}
+                      <Text style={[typography.micro, tabularNums, { color: colors.textMuted, marginTop: 4 }]}>
+                        {formatDateTime(entry.createdAt)} · Balance After:{' '}
+                        {formatCurrency(entry.balanceAfter)}
+                      </Text>
+                    </SectionCard>
+                  ))
+                )}
+              </View>
+            </>
+          )}
+        </View>
       </ScrollView>
 
       <Modal
@@ -222,17 +408,49 @@ export default function WalletSecurityDepositScreen() {
         animationType="slide"
         onRequestClose={() => setDisputeOpen(false)}
       >
-        <View style={styles.backdrop}>
-          <View style={styles.sheet}>
-            <Text style={styles.title}>Raise Deduction Dispute</Text>
+        <KeyboardAvoidingView
+          behavior={KEYBOARD_BEHAVIOR}
+          style={[styles.backdrop, { backgroundColor: colors.overlay }]}
+        >
+          <View
+            style={[
+              styles.sheet,
+              {
+                backgroundColor: colors.surface,
+                borderColor: colors.border,
+                borderTopLeftRadius: radius.xl,
+                borderTopRightRadius: radius.xl,
+                padding: spacing.xl,
+                paddingBottom: Math.max(spacing.xxxl, insets.bottom + spacing.md),
+                maxWidth: layout.isTablet ? 520 : undefined,
+                width: layout.isTablet ? '100%' : undefined,
+                alignSelf: 'center',
+              },
+            ]}
+          >
+            <Text style={[typography.h3, { color: colors.textPrimary }]}>
+              Raise Deduction Dispute
+            </Text>
             <TextInput
               value={disputeReason}
               onChangeText={setDisputeReason}
               placeholder="Explain why this deduction or hold is contested..."
+              placeholderTextColor={colors.textMuted}
               multiline
-              style={styles.textArea}
+              style={[
+                styles.textArea,
+                typography.bodyRegular,
+                {
+                  marginTop: spacing.md,
+                  borderRadius: radius.md,
+                  borderColor: colors.borderStrong,
+                  backgroundColor: colors.background,
+                  padding: spacing.md,
+                  color: colors.textPrimary,
+                },
+              ]}
             />
-            <View style={styles.refundActions}>
+            <View style={[styles.refundActions, { gap: spacing.sm, marginTop: spacing.md }]}>
               <PrimaryButton
                 title="Cancel"
                 variant="outline"
@@ -243,63 +461,27 @@ export default function WalletSecurityDepositScreen() {
                 title="Submit Dispute"
                 variant="primary"
                 loading={disputing}
-                onPress={() => void handleSubmitDispute()}
+                onPress={handleSubmitDispute}
                 style={{ flex: 1.4 }}
               />
             </View>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  scroll: { padding: SPACING.lg, paddingBottom: SPACING.xxxl },
-  topRow: { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm },
-  title: { ...TYPOGRAPHY.h3, color: SHOPIXO_COLORS.textPrimary, flex: 1 },
-  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACING.sm, marginTop: SPACING.md },
-  cell: {
-    width: '48.5%',
-    backgroundColor: SHOPIXO_COLORS.background,
-    padding: SPACING.md,
-    borderRadius: RADIUS.md,
-  },
-  cellLabel: { ...TYPOGRAPHY.micro, color: SHOPIXO_COLORS.textMuted },
-  cellVal: { ...TYPOGRAPHY.h3, color: SHOPIXO_COLORS.textPrimary, marginTop: 2 },
-  eligibilityText: {
-    ...TYPOGRAPHY.caption,
-    color: SHOPIXO_COLORS.textSecondary,
-    marginTop: SPACING.sm,
-  },
-  refundActions: { flexDirection: 'row', gap: SPACING.sm, marginTop: SPACING.md },
-  ledgerHeading: {
-    ...TYPOGRAPHY.h3,
-    color: SHOPIXO_COLORS.textPrimary,
-    marginBottom: SPACING.sm,
-  },
-  ledgerAmt: { ...TYPOGRAPHY.h3, color: SHOPIXO_COLORS.textPrimary },
-  reasonText: { ...TYPOGRAPHY.bodyRegular, color: SHOPIXO_COLORS.textPrimary, marginTop: 4 },
-  policyText: { ...TYPOGRAPHY.caption, color: SHOPIXO_COLORS.brandRoyal, marginTop: 2 },
-  dateText: { ...TYPOGRAPHY.micro, color: SHOPIXO_COLORS.textMuted, marginTop: 4 },
-  emptyText: { ...TYPOGRAPHY.bodyRegular, color: SHOPIXO_COLORS.textSecondary },
-  backdrop: { flex: 1, backgroundColor: SHOPIXO_COLORS.overlay, justifyContent: 'flex-end' },
-  sheet: {
-    backgroundColor: SHOPIXO_COLORS.surface,
-    borderTopLeftRadius: RADIUS.xl,
-    borderTopRightRadius: RADIUS.xl,
-    padding: SPACING.xl,
-    paddingBottom: SPACING.xxxl,
-  },
+  topRow: { flexDirection: 'row', alignItems: 'center' },
+  grid: { flexDirection: 'row', flexWrap: 'wrap' },
+  cell: { borderWidth: 1 },
+  refundActions: { flexDirection: 'row' },
+  backdrop: { flex: 1, justifyContent: 'flex-end' },
+  sheet: { borderWidth: 1, borderBottomWidth: 0 },
   textArea: {
-    marginTop: SPACING.md,
     minHeight: 100,
-    borderRadius: RADIUS.md,
     borderWidth: 1,
-    borderColor: SHOPIXO_COLORS.borderStrong,
-    backgroundColor: SHOPIXO_COLORS.background,
-    padding: SPACING.md,
     textAlignVertical: 'top',
-    ...TYPOGRAPHY.bodyRegular,
   },
 });

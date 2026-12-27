@@ -4,79 +4,137 @@ import { RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native
 import { LoadingCardSkeleton } from '@/components/LoadingSkeleton';
 import { ScreenHeader } from '@/components/ScreenHeader';
 import { SectionCard } from '@/components/SectionCard';
+import { useManualRefresh } from '@/hooks/useManualRefresh';
 import { useGetPerformanceQuery } from '@/store/deliveryApi';
-import { RADIUS, SHOPIXO_COLORS, SPACING, TYPOGRAPHY } from '@/theme/tokens';
+import { getResponsiveTileWidth, useAppTheme } from '@/theme/useAppTheme';
 
 export default function PerformanceMetricsScreen() {
-  const { data, isLoading, isFetching, refetch } = useGetPerformanceQuery();
+  const { colors, radius, spacing, typography, tabularNums, layout } = useAppTheme();
+  const { data, isLoading, refetch } = useGetPerformanceQuery();
+  const { refreshing, onRefresh } = useManualRefresh(refetch);
+
+  const cols = layout.isTablet ? 4 : 2;
+  const tileWidth = getResponsiveTileWidth(
+    layout.width,
+    layout.horizontalPadding,
+    spacing.md,
+    cols,
+    layout.contentMaxWidth,
+  );
 
   return (
-    <View style={{ flex: 1, backgroundColor: SHOPIXO_COLORS.background }}>
+    <View style={{ flex: 1, backgroundColor: colors.background }}>
       <ScreenHeader
         title="Performance & Ratings"
         subtitle={data?.partnerCode ? `Partner ${data.partnerCode}` : 'Operational KPIs'}
-        dark
       />
 
       <ScrollView
-        contentContainerStyle={styles.scroll}
+        contentContainerStyle={{
+          paddingHorizontal: layout.horizontalPadding,
+          paddingTop: spacing.lg,
+          paddingBottom: spacing.xxxl,
+        }}
         refreshControl={
-          <RefreshControl refreshing={isFetching} onRefresh={() => void refetch()} />
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={onRefresh}
+            tintColor={colors.brandRoyal}
+          />
         }
       >
-        {isLoading || !data ? (
-          <LoadingCardSkeleton count={3} />
-        ) : (
-          <View style={styles.grid}>
-            <SectionCard style={styles.tile}>
-              <Star size={22} color={SHOPIXO_COLORS.accentAmber} />
-              <Text style={styles.val}>{data.customerRating?.toFixed(1) || '5.0'}</Text>
-              <Text style={styles.lbl}>Customer Rating</Text>
+        <View style={layout.contentContainerStyle}>
+          {isLoading && !data ? (
+            <LoadingCardSkeleton count={3} />
+          ) : !data ? (
+            <SectionCard>
+              <Text style={[typography.bodyRegular, { color: colors.textSecondary }]}>
+                Performance metrics will appear once deliveries are recorded.
+              </Text>
             </SectionCard>
-            <SectionCard style={styles.tile}>
-              <TrendingUp size={22} color={SHOPIXO_COLORS.brandRoyal} />
-              <Text style={styles.val}>{Math.round(data.acceptanceRatePct || 0)}%</Text>
-              <Text style={styles.lbl}>Acceptance Rate</Text>
-            </SectionCard>
-            <SectionCard style={styles.tile}>
-              <CheckCircle2 size={22} color={SHOPIXO_COLORS.dutyOnline} />
-              <Text style={styles.val}>{Math.round(data.onTimeRatePct || 0)}%</Text>
-              <Text style={styles.lbl}>On-Time SLA</Text>
-            </SectionCard>
-            <SectionCard style={styles.tile}>
-              <Clock size={22} color={SHOPIXO_COLORS.brandNavy} />
-              <Text style={styles.val}>{Math.round(data.avgDeliveryMinutes || 0)}m</Text>
-              <Text style={styles.lbl}>Avg Delivery Time</Text>
-            </SectionCard>
+          ) : (
+            <View style={[styles.grid, { gap: spacing.md }]}>
+              <SectionCard style={[styles.tile, { width: tileWidth, paddingVertical: spacing.lg }]}>
+                <Star size={22} color={colors.accentAmber} />
+                <Text
+                  style={[
+                    typography.hero,
+                    tabularNums,
+                    { color: colors.textPrimary, marginTop: spacing.sm },
+                  ]}
+                >
+                  {data.customerRating?.toFixed(1) || '5.0'}
+                </Text>
+                <Text style={[typography.caption, { color: colors.textMuted, marginTop: 2 }]}>
+                  Customer Rating
+                </Text>
+              </SectionCard>
+              <SectionCard style={[styles.tile, { width: tileWidth, paddingVertical: spacing.lg }]}>
+                <TrendingUp size={22} color={colors.brandRoyal} />
+                <Text
+                  style={[
+                    typography.hero,
+                    tabularNums,
+                    { color: colors.textPrimary, marginTop: spacing.sm },
+                  ]}
+                >
+                  {Math.round(data.acceptanceRatePct || 0)}%
+                </Text>
+                <Text style={[typography.caption, { color: colors.textMuted, marginTop: 2 }]}>
+                  Acceptance Rate
+                </Text>
+              </SectionCard>
+              <SectionCard style={[styles.tile, { width: tileWidth, paddingVertical: spacing.lg }]}>
+                <CheckCircle2 size={22} color={colors.dutyOnline} />
+                <Text
+                  style={[
+                    typography.hero,
+                    tabularNums,
+                    { color: colors.textPrimary, marginTop: spacing.sm },
+                  ]}
+                >
+                  {Math.round(data.onTimeRatePct || 0)}%
+                </Text>
+                <Text style={[typography.caption, { color: colors.textMuted, marginTop: 2 }]}>
+                  On-Time SLA
+                </Text>
+              </SectionCard>
+              <SectionCard style={[styles.tile, { width: tileWidth, paddingVertical: spacing.lg }]}>
+                <Clock size={22} color={colors.brandRoyal} />
+                <Text
+                  style={[
+                    typography.hero,
+                    tabularNums,
+                    { color: colors.textPrimary, marginTop: spacing.sm },
+                  ]}
+                >
+                  {Math.round(data.avgDeliveryMinutes || 0)}m
+                </Text>
+                <Text style={[typography.caption, { color: colors.textMuted, marginTop: 2 }]}>
+                  Avg Delivery Time
+                </Text>
+              </SectionCard>
 
-            <SectionCard style={styles.fullTile}>
-              <Text style={styles.rowText}>
-                Completed Deliveries: {data.completedDeliveriesCount}
-              </Text>
-              <Text style={styles.rowText}>
-                Failed / Undelivered: {data.failedDeliveriesCount}
-              </Text>
-              <Text style={styles.rowText}>
-                Online Time Today: {data.totalOnlineMinutesToday} mins
-              </Text>
-            </SectionCard>
-          </View>
-        )}
+              <SectionCard style={{ width: '100%', gap: spacing.sm, borderRadius: radius.lg }}>
+                <Text style={[typography.body, tabularNums, { color: colors.textPrimary }]}>
+                  Completed Deliveries: {data.completedDeliveriesCount}
+                </Text>
+                <Text style={[typography.body, tabularNums, { color: colors.textPrimary }]}>
+                  Failed / Undelivered: {data.failedDeliveriesCount}
+                </Text>
+                <Text style={[typography.body, tabularNums, { color: colors.textPrimary }]}>
+                  Online Time Today: {data.totalOnlineMinutesToday} mins
+                </Text>
+              </SectionCard>
+            </View>
+          )}
+        </View>
       </ScrollView>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  scroll: { padding: SPACING.lg, paddingBottom: SPACING.xxxl },
-  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: SPACING.md },
-  tile: {
-    width: '47.5%',
-    alignItems: 'center',
-    paddingVertical: SPACING.lg,
-  },
-  val: { ...TYPOGRAPHY.hero, color: SHOPIXO_COLORS.textPrimary, marginTop: SPACING.sm },
-  lbl: { ...TYPOGRAPHY.caption, color: SHOPIXO_COLORS.textMuted, marginTop: 2 },
-  fullTile: { width: '100%', gap: SPACING.sm, borderRadius: RADIUS.lg },
-  rowText: { ...TYPOGRAPHY.body, color: SHOPIXO_COLORS.textPrimary },
+  grid: { flexDirection: 'row', flexWrap: 'wrap' },
+  tile: { alignItems: 'center' },
 });

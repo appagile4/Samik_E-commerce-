@@ -1,10 +1,11 @@
-import React from 'react';
+import React, { memo, useCallback, useMemo } from 'react';
 import {
   ActivityIndicator,
   Pressable,
   StyleSheet,
   Text,
   View,
+  type StyleProp,
   type ViewStyle,
 } from 'react-native';
 import Animated, {
@@ -12,7 +13,7 @@ import Animated, {
   useSharedValue,
   withSpring,
 } from 'react-native-reanimated';
-import { RADIUS, SHOPIXO_COLORS, SPACING, TYPOGRAPHY } from '@/theme/tokens';
+import { useAppTheme } from '@/theme/useAppTheme';
 
 type ButtonVariant = 'primary' | 'secondary' | 'success' | 'danger' | 'outline';
 
@@ -23,23 +24,12 @@ interface PrimaryButtonProps {
   loading?: boolean;
   disabled?: boolean;
   icon?: React.ReactNode;
-  style?: ViewStyle;
+  style?: StyleProp<ViewStyle>;
+  compact?: boolean;
   accessibilityLabel?: string;
 }
 
-const VARIANT_STYLES: Record<ButtonVariant, { bg: string; text: string; border?: string }> = {
-  primary: { bg: SHOPIXO_COLORS.brandNavy, text: SHOPIXO_COLORS.white },
-  secondary: { bg: SHOPIXO_COLORS.brandRoyal, text: SHOPIXO_COLORS.white },
-  success: { bg: SHOPIXO_COLORS.dutyOnline, text: SHOPIXO_COLORS.white },
-  danger: { bg: SHOPIXO_COLORS.danger, text: SHOPIXO_COLORS.white },
-  outline: {
-    bg: SHOPIXO_COLORS.surface,
-    text: SHOPIXO_COLORS.brandNavy,
-    border: SHOPIXO_COLORS.borderStrong,
-  },
-};
-
-export function PrimaryButton({
+export const PrimaryButton = memo(function PrimaryButton({
   title,
   onPress,
   variant = 'primary',
@@ -47,15 +37,41 @@ export function PrimaryButton({
   disabled = false,
   icon,
   style,
+  compact = false,
   accessibilityLabel,
 }: PrimaryButtonProps) {
+  const { colors, radius, spacing, typography, layout } = useAppTheme();
   const scale = useSharedValue(1);
-  const palette = VARIANT_STYLES[variant];
   const isDisabled = disabled || loading;
+
+  const palette = useMemo(() => {
+    switch (variant) {
+      case 'secondary':
+        return { bg: colors.brandRoyal, text: colors.white, border: colors.brandRoyal };
+      case 'success':
+        return { bg: colors.dutyOnline, text: colors.white, border: colors.dutyOnline };
+      case 'danger':
+        return { bg: colors.danger, text: colors.white, border: colors.danger };
+      case 'outline':
+        return { bg: colors.surface, text: colors.textPrimary, border: colors.borderStrong };
+      default:
+        return { bg: colors.brandNavy, text: colors.white, border: colors.brandNavy };
+    }
+  }, [colors, variant]);
 
   const animatedStyle = useAnimatedStyle(() => ({
     transform: [{ scale: scale.value }],
   }));
+
+  const handlePressIn = useCallback(() => {
+    scale.set(withSpring(0.98, { damping: 20, stiffness: 320 }));
+  }, [scale]);
+
+  const handlePressOut = useCallback(() => {
+    scale.set(withSpring(1, { damping: 20, stiffness: 320 }));
+  }, [scale]);
+
+  const buttonHeight = compact || layout.isCompact ? 44 : 48;
 
   return (
     <Animated.View style={[animatedStyle, style]}>
@@ -64,18 +80,17 @@ export function PrimaryButton({
         accessibilityLabel={accessibilityLabel || title}
         disabled={isDisabled}
         onPress={onPress}
-        onPressIn={() => {
-          scale.set(withSpring(0.97, { damping: 18, stiffness: 280 }));
-        }}
-        onPressOut={() => {
-          scale.set(withSpring(1, { damping: 18, stiffness: 280 }));
-        }}
+        onPressIn={handlePressIn}
+        onPressOut={handlePressOut}
         style={[
           styles.button,
           {
+            minHeight: buttonHeight,
+            borderRadius: radius.md,
+            paddingHorizontal: spacing.lg,
             backgroundColor: palette.bg,
-            borderColor: palette.border || palette.bg,
-            borderWidth: variant === 'outline' ? 1.5 : 0,
+            borderColor: palette.border,
+            borderWidth: variant === 'outline' ? 1 : 0,
             opacity: isDisabled ? 0.55 : 1,
           },
         ]}
@@ -84,8 +99,8 @@ export function PrimaryButton({
           <ActivityIndicator color={palette.text} size="small" />
         ) : (
           <View style={styles.content}>
-            {icon ? <View style={styles.icon}>{icon}</View> : null}
-            <Text style={[styles.label, { color: palette.text }]} numberOfLines={1}>
+            {icon ? <View style={[styles.icon, { marginRight: spacing.sm }]}>{icon}</View> : null}
+            <Text style={[typography.h3, { color: palette.text }]} numberOfLines={1}>
               {title}
             </Text>
           </View>
@@ -93,13 +108,10 @@ export function PrimaryButton({
       </Pressable>
     </Animated.View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   button: {
-    minHeight: 50,
-    borderRadius: RADIUS.md,
-    paddingHorizontal: SPACING.lg,
     justifyContent: 'center',
     alignItems: 'center',
   },
@@ -109,9 +121,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   icon: {
-    marginRight: SPACING.sm,
-  },
-  label: {
-    ...TYPOGRAPHY.h3,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 });

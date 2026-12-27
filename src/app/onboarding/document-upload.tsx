@@ -1,9 +1,10 @@
 import { useRouter } from 'expo-router';
 import { Camera, CheckCircle, Upload } from 'lucide-react-native';
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  KeyboardAvoidingView,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -20,7 +21,7 @@ import {
   useGetProfileQuery,
   useSubmitOnboardingStepMutation,
 } from '@/store/deliveryApi';
-import { RADIUS, SHOPIXO_COLORS, SPACING, TYPOGRAPHY } from '@/theme/tokens';
+import { KEYBOARD_BEHAVIOR, useAppTheme } from '@/theme/useAppTheme';
 import { VEHICLE_CATEGORY_OPTIONS } from '@/types/delivery';
 import { extractApiErrorMessage } from '@/utils/formatters';
 
@@ -32,6 +33,7 @@ interface DocItemDef {
 
 export default function DocumentUploadScreen() {
   const router = useRouter();
+  const { colors, radius, spacing, typography, layout } = useAppTheme();
   const { data: profile } = useGetProfileQuery();
   const [submitStep, { isLoading }] = useSubmitOnboardingStepMutation();
 
@@ -42,7 +44,10 @@ export default function DocumentUploadScreen() {
   const [uploadedDocs, setUploadedDocs] = useState<
     Record<string, { cloudinaryPublicId: string; originalFileName?: string; status: string }>
   >(() => {
-    const init: Record<string, { cloudinaryPublicId: string; originalFileName?: string; status: string }> = {};
+    const init: Record<
+      string,
+      { cloudinaryPublicId: string; originalFileName?: string; status: string }
+    > = {};
     profile?.application?.documents?.forEach((d) => {
       if (d.cloudinaryPublicId) {
         init[d.docType] = {
@@ -83,7 +88,7 @@ export default function DocumentUploadScreen() {
     return base;
   }, [requiresMotorized]);
 
-  const handleUploadDoc = async (docType: string, source: 'camera' | 'gallery') => {
+  const handleUploadDoc = useCallback(async (docType: string, source: 'camera' | 'gallery') => {
     try {
       const file = await pickImageAsset(source);
       if (!file) return;
@@ -102,9 +107,9 @@ export default function DocumentUploadScreen() {
     } finally {
       setUploadingKey(null);
     }
-  };
+  }, []);
 
-  const handleSave = async () => {
+  const handleSave = useCallback(async () => {
     if (!nationalId.trim()) {
       Alert.alert('ID Number Required', 'Please enter your Aadhaar / National ID number.');
       return;
@@ -138,136 +143,169 @@ export default function DocumentUploadScreen() {
     } catch (err) {
       Alert.alert('Save Error', extractApiErrorMessage(err));
     }
-  };
+  }, [docDefinitions, nationalId, panNumber, router, submitStep, uploadedDocs]);
+
+  const inputStyle = [
+    styles.input,
+    typography.bodyRegular,
+    {
+      borderRadius: radius.md,
+      borderColor: colors.borderStrong,
+      backgroundColor: colors.background,
+      paddingHorizontal: spacing.md,
+      color: colors.textPrimary,
+    },
+  ];
 
   return (
-    <View style={{ flex: 1, backgroundColor: SHOPIXO_COLORS.background }}>
+    <KeyboardAvoidingView
+      style={{ flex: 1, backgroundColor: colors.background }}
+      behavior={KEYBOARD_BEHAVIOR}
+    >
       <ScreenHeader
         title="Step 3 · KYC Documents"
         subtitle="Encrypted private storage · Reviewed by Super Admin"
       />
       <ScrollView
-        contentContainerStyle={styles.scroll}
+        contentContainerStyle={{
+          paddingHorizontal: layout.horizontalPadding,
+          paddingTop: spacing.lg,
+          paddingBottom: spacing.xxxl,
+        }}
         keyboardShouldPersistTaps="handled"
       >
-        <SectionCard style={{ marginBottom: SPACING.md }}>
-          <Text style={styles.label}>Aadhaar / Citizenship / National ID Number *</Text>
-          <TextInput
-            value={nationalId}
-            onChangeText={setNationalId}
-            placeholder="Enter ID number"
-            style={styles.input}
-          />
-          <Text style={styles.label}>PAN Number (Optional / Recommended)</Text>
-          <TextInput
-            value={panNumber}
-            onChangeText={setPanNumber}
-            placeholder="9-digit or 10-char PAN"
-            autoCapitalize="characters"
-            style={styles.input}
-          />
-        </SectionCard>
+        <View style={layout.contentContainerStyle}>
+          <SectionCard style={{ marginBottom: spacing.md }}>
+            <Text
+              style={[
+                typography.caption,
+                {
+                  fontWeight: '700',
+                  color: colors.textPrimary,
+                  marginTop: spacing.xs,
+                  marginBottom: spacing.xs,
+                },
+              ]}
+            >
+              Aadhaar / Citizenship / National ID Number *
+            </Text>
+            <TextInput
+              value={nationalId}
+              onChangeText={setNationalId}
+              placeholder="Enter ID number"
+              placeholderTextColor={colors.textMuted}
+              style={inputStyle}
+            />
 
-        <View style={styles.docList}>
-          {docDefinitions.map((doc) => {
-            const uploaded = uploadedDocs[doc.docType];
-            const remoteMatch = profile?.application?.documents?.find(
-              (x) => x.docType === doc.docType,
-            );
-            const busy = uploadingKey === doc.docType;
+            <Text
+              style={[
+                typography.caption,
+                {
+                  fontWeight: '700',
+                  color: colors.textPrimary,
+                  marginTop: spacing.md,
+                  marginBottom: spacing.xs,
+                },
+              ]}
+            >
+              PAN Number (Optional / Recommended)
+            </Text>
+            <TextInput
+              value={panNumber}
+              onChangeText={setPanNumber}
+              placeholder="9-digit or 10-char PAN"
+              placeholderTextColor={colors.textMuted}
+              autoCapitalize="characters"
+              style={inputStyle}
+            />
+          </SectionCard>
 
-            return (
-              <SectionCard key={doc.docType}>
-                <View style={styles.docHeader}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.docTitle}>
-                      {doc.label} {doc.required ? '*' : ''}
-                    </Text>
-                    {remoteMatch?.rejectionReason ? (
-                      <Text style={styles.rejectReason}>
-                        Admin note: {remoteMatch.rejectionReason}
+          <View style={{ gap: spacing.md }}>
+            {docDefinitions.map((doc) => {
+              const uploaded = uploadedDocs[doc.docType];
+              const remoteMatch = profile?.application?.documents?.find(
+                (x) => x.docType === doc.docType,
+              );
+              const busy = uploadingKey === doc.docType;
+
+              return (
+                <SectionCard key={doc.docType}>
+                  <View style={[styles.docHeader, { gap: spacing.sm }]}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={[typography.body, { fontWeight: '700', color: colors.textPrimary }]}>
+                        {doc.label} {doc.required ? '*' : ''}
                       </Text>
-                    ) : null}
+                      {remoteMatch?.rejectionReason ? (
+                        <Text style={[typography.caption, { color: colors.danger, marginTop: 4 }]}>
+                          Admin note: {remoteMatch.rejectionReason}
+                        </Text>
+                      ) : null}
+                    </View>
+                    <StatusPill label={remoteMatch?.status || uploaded?.status || 'NOT_SUBMITTED'} />
                   </View>
-                  <StatusPill label={remoteMatch?.status || uploaded?.status || 'NOT_SUBMITTED'} />
-                </View>
 
-                <View style={styles.uploadRow}>
-                  <Pressable
-                    disabled={busy}
-                    onPress={() => void handleUploadDoc(doc.docType, 'camera')}
-                    style={styles.actionBtn}
-                  >
-                    {busy ? (
-                      <ActivityIndicator size="small" color={SHOPIXO_COLORS.brandNavy} />
-                    ) : (
-                      <>
-                        <Camera size={16} color={SHOPIXO_COLORS.brandNavy} />
-                        <Text style={styles.actionText}>Capture Photo</Text>
-                      </>
-                    )}
-                  </Pressable>
-                  <Pressable
-                    disabled={busy}
-                    onPress={() => void handleUploadDoc(doc.docType, 'gallery')}
-                    style={styles.actionBtn}
-                  >
-                    <Upload size={16} color={SHOPIXO_COLORS.brandNavy} />
-                    <Text style={styles.actionText}>Select File</Text>
-                  </Pressable>
-                  {uploaded ? (
-                    <CheckCircle size={20} color={SHOPIXO_COLORS.dutyOnline} />
-                  ) : null}
-                </View>
-              </SectionCard>
-            );
-          })}
+                  <View style={[styles.uploadRow, { gap: spacing.sm, marginTop: spacing.md }]}>
+                    <Pressable
+                      disabled={busy}
+                      onPress={() => void handleUploadDoc(doc.docType, 'camera')}
+                      style={[
+                        styles.actionBtn,
+                        { borderRadius: radius.md, backgroundColor: colors.brandSky },
+                      ]}
+                    >
+                      {busy ? (
+                        <ActivityIndicator size="small" color={colors.brandRoyal} />
+                      ) : (
+                        <>
+                          <Camera size={16} color={colors.brandRoyal} />
+                          <Text style={[typography.caption, { fontWeight: '700', color: colors.brandRoyal }]}>
+                            Capture Photo
+                          </Text>
+                        </>
+                      )}
+                    </Pressable>
+                    <Pressable
+                      disabled={busy}
+                      onPress={() => void handleUploadDoc(doc.docType, 'gallery')}
+                      style={[
+                        styles.actionBtn,
+                        { borderRadius: radius.md, backgroundColor: colors.brandSky },
+                      ]}
+                    >
+                      <Upload size={16} color={colors.brandRoyal} />
+                      <Text style={[typography.caption, { fontWeight: '700', color: colors.brandRoyal }]}>
+                        Select File
+                      </Text>
+                    </Pressable>
+                    {uploaded ? <CheckCircle size={20} color={colors.dutyOnline} /> : null}
+                  </View>
+                </SectionCard>
+              );
+            })}
+          </View>
+
+          <PrimaryButton
+            title="Save & Add Bank Account"
+            onPress={handleSave}
+            loading={isLoading}
+            style={{ marginTop: spacing.xl }}
+          />
         </View>
-
-        <PrimaryButton
-          title="Save & Add Bank Account"
-          onPress={handleSave}
-          loading={isLoading}
-          style={{ marginTop: SPACING.xl }}
-        />
       </ScrollView>
-    </View>
+    </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
-  scroll: { padding: SPACING.lg, paddingBottom: SPACING.xxxl },
-  label: {
-    ...TYPOGRAPHY.caption,
-    fontWeight: '700',
-    color: SHOPIXO_COLORS.textPrimary,
-    marginTop: SPACING.sm,
-    marginBottom: SPACING.xs,
-  },
-  input: {
-    height: 46,
-    borderRadius: RADIUS.md,
-    borderWidth: 1,
-    borderColor: SHOPIXO_COLORS.borderStrong,
-    backgroundColor: SHOPIXO_COLORS.background,
-    paddingHorizontal: SPACING.md,
-    ...TYPOGRAPHY.bodyRegular,
-    color: SHOPIXO_COLORS.textPrimary,
-  },
-  docList: { gap: SPACING.md },
+  input: { height: 46, borderWidth: 1 },
   docHeader: {
     flexDirection: 'row',
     alignItems: 'flex-start',
     justifyContent: 'space-between',
-    gap: SPACING.sm,
   },
-  docTitle: { ...TYPOGRAPHY.body, fontWeight: '700', color: SHOPIXO_COLORS.textPrimary },
-  rejectReason: { ...TYPOGRAPHY.caption, color: SHOPIXO_COLORS.danger, marginTop: 4 },
   uploadRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: SPACING.sm,
-    marginTop: SPACING.md,
   },
   actionBtn: {
     flex: 1,
@@ -276,8 +314,5 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 6,
     height: 42,
-    borderRadius: RADIUS.md,
-    backgroundColor: SHOPIXO_COLORS.brandSky,
   },
-  actionText: { ...TYPOGRAPHY.caption, fontWeight: '700', color: SHOPIXO_COLORS.brandNavy },
 });

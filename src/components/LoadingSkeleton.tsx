@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { memo, useEffect } from 'react';
 import { StyleSheet, View, type DimensionValue } from 'react-native';
 import Animated, {
   useAnimatedStyle,
@@ -6,7 +6,7 @@ import Animated, {
   withRepeat,
   withTiming,
 } from 'react-native-reanimated';
-import { RADIUS, SHOPIXO_COLORS, SPACING } from '@/theme/tokens';
+import { useAppTheme } from '@/theme/useAppTheme';
 
 interface SkeletonBoxProps {
   width?: DimensionValue;
@@ -14,15 +14,16 @@ interface SkeletonBoxProps {
   borderRadius?: number;
 }
 
-export function SkeletonBox({
+export const SkeletonBox = memo(function SkeletonBox({
   width = '100%',
   height = 18,
-  borderRadius = RADIUS.sm,
+  borderRadius = 8,
 }: SkeletonBoxProps) {
-  const opacity = useSharedValue(0.45);
+  const { colors } = useAppTheme();
+  const opacity = useSharedValue(0.42);
 
   useEffect(() => {
-    opacity.value = withRepeat(withTiming(0.85, { duration: 780 }), -1, true);
+    opacity.value = withRepeat(withTiming(0.82, { duration: 760 }), -1, true);
   }, [opacity]);
 
   const animStyle = useAnimatedStyle(() => ({
@@ -32,45 +33,53 @@ export function SkeletonBox({
   return (
     <Animated.View
       style={[
-        styles.box,
-        { width, height, borderRadius },
+        {
+          width,
+          height,
+          borderRadius,
+          backgroundColor: colors.borderStrong,
+        },
         animStyle,
       ]}
     />
   );
-}
+});
 
-export function LoadingCardSkeleton({ count = 3 }: { count?: number }) {
+export const LoadingCardSkeleton = memo(function LoadingCardSkeleton({
+  count = 3,
+}: {
+  count?: number;
+}) {
+  const { colors, radius, spacing } = useAppTheme();
+
   return (
-    <View style={styles.list}>
+    <View style={{ gap: spacing.md }}>
       {Array.from({ length: count }).map((_, idx) => (
-        <View key={idx} style={styles.card}>
+        <View
+          key={idx}
+          style={[
+            styles.card,
+            {
+              backgroundColor: colors.surface,
+              borderRadius: radius.lg,
+              padding: spacing.lg,
+              borderColor: colors.border,
+            },
+          ]}
+        >
           <SkeletonBox width="45%" height={16} />
-          <View style={styles.gapSm} />
+          <View style={{ height: spacing.sm }} />
           <SkeletonBox width="85%" height={14} />
-          <View style={styles.gapSm} />
+          <View style={{ height: spacing.sm }} />
           <SkeletonBox width="65%" height={14} />
         </View>
       ))}
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
-  box: {
-    backgroundColor: SHOPIXO_COLORS.border,
-  },
-  list: {
-    gap: SPACING.md,
-  },
   card: {
-    backgroundColor: SHOPIXO_COLORS.surface,
-    borderRadius: RADIUS.lg,
-    padding: SPACING.lg,
     borderWidth: 1,
-    borderColor: SHOPIXO_COLORS.border,
-  },
-  gapSm: {
-    height: SPACING.sm,
   },
 });

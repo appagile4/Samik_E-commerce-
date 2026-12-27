@@ -1,18 +1,19 @@
 import { useRouter } from 'expo-router';
 import { Bell, X } from 'lucide-react-native';
-import React, { useEffect } from 'react';
+import React, { memo, useCallback, useEffect } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useDispatch, useSelector } from 'react-redux';
 import { clearToast } from '@/store/slices/notificationSlice';
 import type { RootState } from '@/store/store';
-import { RADIUS, SHADOWS, SHOPIXO_COLORS, SPACING, TYPOGRAPHY } from '@/theme/tokens';
+import { useAppTheme } from '@/theme/useAppTheme';
 
-export function ToastBanner() {
+export const ToastBanner = memo(function ToastBanner() {
   const toast = useSelector((s: RootState) => s.notifications.latestToast);
   const dispatch = useDispatch();
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const { colors, shadows, radius, spacing, typography, layout } = useAppTheme();
 
   useEffect(() => {
     if (!toast) return;
@@ -22,56 +23,69 @@ export function ToastBanner() {
     return () => clearTimeout(timer);
   }, [dispatch, toast]);
 
+  const handleOpen = useCallback(() => {
+    if (!toast) return;
+    const route = toast.route;
+    dispatch(clearToast());
+    if (route) {
+      router.push(route as never);
+    }
+  }, [dispatch, router, toast]);
+
+  const handleDismiss = useCallback(() => {
+    dispatch(clearToast());
+  }, [dispatch]);
+
   if (!toast) return null;
 
   return (
     <Pressable
-      onPress={() => {
-        const route = toast.route;
-        dispatch(clearToast());
-        if (route) {
-          router.push(route as never);
-        }
-      }}
+      onPress={handleOpen}
       style={[
         styles.banner,
-        SHADOWS.floating,
-        { top: insets.top + SPACING.sm },
+        shadows.floating,
+        {
+          top: insets.top + spacing.sm,
+          left: layout.isTablet ? (layout.width - 520) / 2 : spacing.md,
+          right: layout.isTablet ? (layout.width - 520) / 2 : spacing.md,
+          backgroundColor: colors.surfaceElevated,
+          borderRadius: radius.lg,
+          borderColor: colors.brandBorder,
+          padding: spacing.md,
+        },
       ]}
     >
-      <View style={styles.iconWrap}>
-        <Bell size={18} color={SHOPIXO_COLORS.white} />
+      <View
+        style={[
+          styles.iconWrap,
+          { backgroundColor: colors.brandRoyal, marginRight: spacing.md },
+        ]}
+      >
+        <Bell size={18} color={colors.white} />
       </View>
       <View style={styles.content}>
-        <Text style={styles.title} numberOfLines={1}>
+        <Text style={[typography.body, { color: colors.textPrimary }]} numberOfLines={1}>
           {toast.title}
         </Text>
-        <Text style={styles.body} numberOfLines={2}>
+        <Text
+          style={[typography.caption, { color: colors.textSecondary, marginTop: 2 }]}
+          numberOfLines={2}
+        >
           {toast.message}
         </Text>
       </View>
-      <Pressable
-        hitSlop={10}
-        onPress={() => dispatch(clearToast())}
-        style={styles.closeBtn}
-      >
-        <X size={16} color={SHOPIXO_COLORS.textMuted} />
+      <Pressable hitSlop={10} onPress={handleDismiss} style={{ padding: spacing.xs }}>
+        <X size={16} color={colors.textMuted} />
       </Pressable>
     </Pressable>
   );
-}
+});
 
 const styles = StyleSheet.create({
   banner: {
     position: 'absolute',
-    left: SPACING.md,
-    right: SPACING.md,
     zIndex: 99,
-    backgroundColor: SHOPIXO_COLORS.surface,
-    borderRadius: RADIUS.lg,
     borderWidth: 1,
-    borderColor: SHOPIXO_COLORS.brandSky,
-    padding: SPACING.md,
     flexDirection: 'row',
     alignItems: 'center',
   },
@@ -79,26 +93,10 @@ const styles = StyleSheet.create({
     width: 36,
     height: 36,
     borderRadius: 10,
-    backgroundColor: SHOPIXO_COLORS.brandRoyal,
     justifyContent: 'center',
     alignItems: 'center',
-    marginRight: SPACING.md,
   },
   content: {
     flex: 1,
-  },
-  title: {
-    ...TYPOGRAPHY.body,
-    fontWeight: '700',
-    color: SHOPIXO_COLORS.textPrimary,
-  },
-  body: {
-    ...TYPOGRAPHY.caption,
-    color: SHOPIXO_COLORS.textSecondary,
-    marginTop: 2,
-  },
-  closeBtn: {
-    padding: SPACING.xs,
-    marginLeft: SPACING.xs,
   },
 });

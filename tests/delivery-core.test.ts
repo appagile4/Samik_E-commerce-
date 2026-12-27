@@ -12,7 +12,10 @@ import dutyReducer, {
   enqueueOffer,
   resetDutyState,
   setDutyState,
+  setSocketStatus,
 } from '../src/store/slices/dutySlice';
+import themeReducer, { setThemeMode } from '../src/store/slices/themeSlice';
+import { DARK_COLORS, getThemeColors, LIGHT_COLORS } from '../src/theme/tokens';
 import offlineQueueReducer, {
   enqueueOfflineAction,
   incrementActionAttempt,
@@ -21,6 +24,7 @@ import offlineQueueReducer, {
 import type { DeliveryJob } from '../src/types/delivery';
 import {
   decodePolyline,
+  extractApiErrorMessage,
   formatCurrency,
   formatDistanceKm,
   formatPhoneNumber,
@@ -146,4 +150,76 @@ test('offlineQueueSlice tracks pending offline pings and prunes max-failed items
   );
   state = offlineQueueReducer(state, removeOfflineAction('act-2'));
   assert.equal(state.pendingActions.length, 0);
+});
+
+test('extractApiErrorMessage sanitizes technical failures and preserves specific auth messages', () => {
+  assert.equal(
+    extractApiErrorMessage({ status: 'FETCH_ERROR', error: 'TypeError: Network request failed' }),
+    'Network error or server timeout. Please check your internet connection and try again.',
+  );
+  assert.equal(
+    extractApiErrorMessage({ status: 'TIMEOUT_ERROR', error: 'AbortError: Aborted' }),
+    'Network error or server timeout. Please check your internet connection and try again.',
+  );
+  assert.equal(
+    extractApiErrorMessage({ status: 'PARSING_ERROR', error: 'SyntaxError: Unexpected token <' }),
+    'We received an unexpected response from the server. Please try again in a moment.',
+  );
+  assert.equal(
+    extractApiErrorMessage({
+      status: 401,
+      data: { message: 'Incorrect credentials. Please check your details and try again.' },
+    }),
+    'Incorrect credentials. Please check your details and try again.',
+  );
+  assert.equal(
+    extractApiErrorMessage({ status: 401, data: { message: 'Unauthorized' } }),
+    'Your session has expired. Please sign in again to continue.',
+  );
+  assert.equal(
+    extractApiErrorMessage({
+      status: 429,
+      data: { message: 'ThrottlerException: Too Many Requests' },
+    }),
+    'Too many requests right now. Please wait a moment and try again.',
+  );
+  assert.equal(
+    extractApiErrorMessage({
+      status: 400,
+      data: {
+        message: 'Validation failed',
+        errors: [{ field: 'password', constraints: ['Please enter your password.'] }],
+      },
+    }),
+    'Please enter your password.',
+  );
+});
+
+test('themeSlice and tokens toggle cleanly between system, light, and dark modes', () => {
+  let themeState = themeReducer(undefined, { type: '@@INIT' });
+  assert.equal(themeState.mode, 'system');
+
+  themeState = themeReducer(themeState, setThemeMode('dark'));
+  assert.equal(themeState.mode, 'dark');
+
+  themeState = themeReducer(themeState, setThemeMode('light'));
+  assert.equal(themeState.mode, 'light');
+
+  assert.equal(getThemeColors(false), LIGHT_COLORS);
+  assert.equal(getThemeColors(true), DARK_COLORS);
+  assert.notEqual(LIGHT_COLORS.background, DARK_COLORS.background);
+  assert.notEqual(LIGHT_COLORS.headerBg, DARK_COLORS.headerBg);
+});
+
+test('dutySlice tracks real-time socket connectivity and resets cleanly', () => {
+  let state = dutyReducer(
+    undefined,
+    setSocketStatus({ connected: true, syncedAt: '2026-12-27T10:00:00.000Z' }),
+  );
+  assert.equal(state.socketConnected, true);
+  assert.equal(state.lastSocketSyncAt, '2026-12-27T10:00:00.000Z');
+
+  state = dutyReducer(state, resetDutyState());
+  assert.equal(state.socketConnected, false);
+  assert.equal(state.lastSocketSyncAt, null);
 });

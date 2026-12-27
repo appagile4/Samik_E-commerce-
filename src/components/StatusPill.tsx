@@ -1,17 +1,9 @@
-import React from 'react';
+import React, { memo, useMemo } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
-import { RADIUS, SHOPIXO_COLORS, SPACING, TYPOGRAPHY } from '@/theme/tokens';
+import { RADIUS, SPACING, TYPOGRAPHY } from '@/theme/tokens';
+import { useAppTheme } from '@/theme/useAppTheme';
 
-type PillTone = 'neutral' | 'success' | 'warning' | 'danger' | 'info' | 'brand';
-
-const TONE_MAP: Record<PillTone, { bg: string; fg: string }> = {
-  neutral: { bg: SHOPIXO_COLORS.surfaceMuted, fg: SHOPIXO_COLORS.textSecondary },
-  success: { bg: SHOPIXO_COLORS.successSoft, fg: SHOPIXO_COLORS.success },
-  warning: { bg: SHOPIXO_COLORS.warningSoft, fg: SHOPIXO_COLORS.warning },
-  danger: { bg: SHOPIXO_COLORS.dangerSoft, fg: SHOPIXO_COLORS.danger },
-  info: { bg: SHOPIXO_COLORS.infoSoft, fg: SHOPIXO_COLORS.info },
-  brand: { bg: SHOPIXO_COLORS.brandSky, fg: SHOPIXO_COLORS.brandNavy },
-};
+export type PillTone = 'neutral' | 'success' | 'warning' | 'danger' | 'info' | 'brand';
 
 export function inferStatusTone(status?: string | null): PillTone {
   const s = (status || '').toUpperCase();
@@ -24,7 +16,8 @@ export function inferStatusTone(status?: string | null): PillTone {
     s.includes('RESOLVED') ||
     s.includes('SETTLED') ||
     s.includes('VERIFIED') ||
-    s === 'NOT_REQUIRED'
+    s === 'NOT_REQUIRED' ||
+    s === 'DONE'
   ) {
     return 'success';
   }
@@ -44,7 +37,8 @@ export function inferStatusTone(status?: string | null): PillTone {
     s.includes('FAIL') ||
     s.includes('DISPUTE') ||
     s.includes('CANCEL') ||
-    s.includes('EXPIRED')
+    s.includes('EXPIRED') ||
+    s.includes('DENIED')
   ) {
     return 'danger';
   }
@@ -56,7 +50,9 @@ export function inferStatusTone(status?: string | null): PillTone {
     s.includes('IN_PROGRESS') ||
     s.includes('OPEN') ||
     s.includes('RETURN') ||
-    s.includes('REPLACE')
+    s.includes('REPLACE') ||
+    s.includes('ACCEPTED') ||
+    s.includes('GRANTED')
   ) {
     return 'info';
   }
@@ -68,19 +64,36 @@ interface StatusPillProps {
   tone?: PillTone;
 }
 
-export function StatusPill({ label, tone }: StatusPillProps) {
+export const StatusPill = memo(function StatusPill({ label, tone }: StatusPillProps) {
+  const { colors } = useAppTheme();
   const safeLabel = (label || 'UNKNOWN').toString();
   const resolved = tone || inferStatusTone(safeLabel);
-  const colors = TONE_MAP[resolved];
+
+  const toneColors = useMemo(() => {
+    switch (resolved) {
+      case 'success':
+        return { bg: colors.successSoft, fg: colors.success };
+      case 'warning':
+        return { bg: colors.warningSoft, fg: colors.warning };
+      case 'danger':
+        return { bg: colors.dangerSoft, fg: colors.danger };
+      case 'info':
+        return { bg: colors.infoSoft, fg: colors.info };
+      case 'brand':
+        return { bg: colors.brandSky, fg: colors.brandRoyal };
+      default:
+        return { bg: colors.surfaceMuted, fg: colors.textSecondary };
+    }
+  }, [colors, resolved]);
 
   return (
-    <View style={[styles.pill, { backgroundColor: colors.bg }]}>
-      <Text style={[styles.text, { color: colors.fg }]} numberOfLines={1}>
+    <View style={[styles.pill, { backgroundColor: toneColors.bg }]}>
+      <Text style={[styles.text, { color: toneColors.fg }]} numberOfLines={1}>
         {safeLabel.replace(/_/g, ' ')}
       </Text>
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   pill: {
@@ -91,6 +104,6 @@ const styles = StyleSheet.create({
   },
   text: {
     ...TYPOGRAPHY.micro,
-    letterSpacing: 0.3,
+    letterSpacing: 0.25,
   },
 });

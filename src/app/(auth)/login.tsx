@@ -1,7 +1,6 @@
-import { LinearGradient } from 'expo-linear-gradient';
 import { Link, useRouter } from 'expo-router';
-import { Bike, Eye, EyeOff, Lock, ShieldAlert, User } from 'lucide-react-native';
-import React, { useState } from 'react';
+import { Bike, Eye, EyeOff, Lock, Moon, ShieldAlert, Sun, User } from 'lucide-react-native';
+import React, { useCallback, useState } from 'react';
 import {
   KeyboardAvoidingView,
   Platform,
@@ -12,19 +11,22 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useDispatch, useSelector } from 'react-redux';
 import { PrimaryButton } from '@/components/PrimaryButton';
 import { SectionCard } from '@/components/SectionCard';
 import { useLoginPartnerMutation } from '@/store/deliveryApi';
 import { setCredentials } from '@/store/slices/authSlice';
 import type { RootState } from '@/store/store';
-import { RADIUS, SHOPIXO_COLORS, SPACING, TYPOGRAPHY } from '@/theme/tokens';
+import { KEYBOARD_BEHAVIOR, useAppTheme } from '@/theme/useAppTheme';
 import { extractApiErrorMessage } from '@/utils/formatters';
 import { secureTokenStorage } from '@/utils/secureStorage';
 
 export default function DeliveryLoginScreen() {
   const router = useRouter();
   const dispatch = useDispatch();
+  const insets = useSafeAreaInsets();
+  const { isDark, colors, radius, spacing, typography, layout, cycleMode } = useAppTheme();
   const expiredMsg = useSelector((s: RootState) => s.auth.sessionExpiredReason);
 
   const [identifier, setIdentifier] = useState('');
@@ -34,7 +36,7 @@ export default function DeliveryLoginScreen() {
 
   const [loginPartner, { isLoading }] = useLoginPartnerMutation();
 
-  const handleLogin = async () => {
+  const handleLogin = useCallback(async () => {
     setErrorMsg(null);
     if (!identifier.trim() || !password) {
       setErrorMsg('Enter your registered email or mobile number and password.');
@@ -71,88 +73,185 @@ export default function DeliveryLoginScreen() {
     } catch (err) {
       setErrorMsg(extractApiErrorMessage(err, 'Invalid delivery partner credentials.'));
     }
-  };
+  }, [dispatch, identifier, loginPartner, password, router]);
 
   return (
     <KeyboardAvoidingView
-      style={{ flex: 1, backgroundColor: SHOPIXO_COLORS.background }}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      style={{ flex: 1, backgroundColor: colors.background }}
+      behavior={KEYBOARD_BEHAVIOR}
     >
       <ScrollView
-        contentContainerStyle={styles.scroll}
+        contentContainerStyle={{
+          flexGrow: 1,
+          paddingTop: insets.top + spacing.md,
+          paddingHorizontal: layout.horizontalPadding,
+          paddingBottom: spacing.xxxl,
+        }}
         keyboardShouldPersistTaps="handled"
       >
-        <LinearGradient
-          colors={[SHOPIXO_COLORS.brandNavy, SHOPIXO_COLORS.brandRoyal]}
-          style={styles.hero}
-        >
-          <View style={styles.iconCircle}>
-            <Bike size={30} color={SHOPIXO_COLORS.brandNavy} />
+        <View style={[layout.contentContainerStyle, { maxWidth: 480 }]}>
+          <View style={styles.topUtilityRow}>
+            <View style={styles.brandLockup}>
+              <View style={[styles.brandIcon, { backgroundColor: colors.brandNavy }]}>
+                <Bike size={22} color={colors.white} />
+              </View>
+              <View>
+                <Text style={[typography.h2, { color: colors.textPrimary }]}>
+                  Samik Delivery
+                </Text>
+                <Text style={[typography.caption, { color: colors.textSecondary }]}>
+                  Partner Dispatch &amp; Earnings
+                </Text>
+              </View>
+            </View>
+            <Pressable
+              onPress={cycleMode}
+              hitSlop={8}
+              accessibilityLabel="Switch light or dark theme"
+              style={[
+                styles.themeBtn,
+                { backgroundColor: colors.surface, borderColor: colors.border },
+              ]}
+            >
+              {isDark ? (
+                <Sun size={18} color={colors.accentAmber} />
+              ) : (
+                <Moon size={18} color={colors.textPrimary} />
+              )}
+            </Pressable>
           </View>
-          <Text style={styles.heroTitle}>Samik Rider</Text>
-          <Text style={styles.heroSubtitle}>
-            Partner Sign In · Fleet Operations & Payouts
-          </Text>
-        </LinearGradient>
 
-        <View style={styles.body}>
           {expiredMsg ? (
-            <View style={styles.warningBox}>
-              <ShieldAlert size={18} color={SHOPIXO_COLORS.warning} />
-              <Text style={styles.warningText}>{expiredMsg}</Text>
+            <View
+              style={[
+                styles.warningBox,
+                {
+                  backgroundColor: colors.warningSoft,
+                  borderColor: colors.warningBorder,
+                  borderRadius: radius.md,
+                  padding: spacing.md,
+                  marginBottom: spacing.md,
+                },
+              ]}
+            >
+              <ShieldAlert size={18} color={colors.warning} />
+              <Text style={[typography.caption, { color: colors.warning, flex: 1 }]}>
+                {expiredMsg}
+              </Text>
             </View>
           ) : null}
 
           <SectionCard elevated>
-            <Text style={styles.cardHeading}>Partner Sign In</Text>
-            <Text style={styles.cardHint}>
-              Only registered Delivery Partner accounts can sign in here.
+            <Text style={[typography.h2, { color: colors.textPrimary }]}>Partner Sign In</Text>
+            <Text
+              style={[
+                typography.caption,
+                { color: colors.textSecondary, marginTop: 2, marginBottom: spacing.lg },
+              ]}
+            >
+              Restricted strictly to registered Delivery Partner accounts.
             </Text>
 
             {errorMsg ? (
-              <View style={styles.errorBox}>
-                <Text style={styles.errorText}>{errorMsg}</Text>
+              <View
+                style={[
+                  styles.errorBox,
+                  {
+                    backgroundColor: colors.dangerSoft,
+                    borderColor: colors.dangerBorder,
+                    borderRadius: radius.md,
+                    padding: spacing.md,
+                    marginBottom: spacing.md,
+                  },
+                ]}
+              >
+                <Text style={[typography.caption, { color: colors.danger, fontWeight: '600' }]}>
+                  {errorMsg}
+                </Text>
               </View>
             ) : null}
 
-            <Text style={styles.label}>Mobile Number or Email</Text>
-            <View style={styles.inputWrap}>
-              <User size={18} color={SHOPIXO_COLORS.textMuted} />
+            <Text
+              style={[
+                typography.caption,
+                { fontWeight: '700', color: colors.textPrimary, marginBottom: spacing.xs },
+              ]}
+            >
+              Mobile Number or Email
+            </Text>
+            <View
+              style={[
+                styles.inputWrap,
+                {
+                  borderColor: colors.borderStrong,
+                  backgroundColor: colors.background,
+                  borderRadius: radius.md,
+                  paddingHorizontal: spacing.md,
+                },
+              ]}
+            >
+              <User size={18} color={colors.textMuted} />
               <TextInput
                 value={identifier}
                 onChangeText={setIdentifier}
                 placeholder="+97798... or partner@email.com"
-                placeholderTextColor={SHOPIXO_COLORS.textMuted}
+                placeholderTextColor={colors.textMuted}
                 autoCapitalize="none"
                 keyboardType="email-address"
-                style={styles.input}
+                style={[typography.body, { flex: 1, color: colors.textPrimary }]}
               />
             </View>
 
-            <Text style={[styles.label, { marginTop: SPACING.md }]}>Password</Text>
-            <View style={styles.inputWrap}>
-              <Lock size={18} color={SHOPIXO_COLORS.textMuted} />
+            <Text
+              style={[
+                typography.caption,
+                {
+                  fontWeight: '700',
+                  color: colors.textPrimary,
+                  marginTop: spacing.md,
+                  marginBottom: spacing.xs,
+                },
+              ]}
+            >
+              Password
+            </Text>
+            <View
+              style={[
+                styles.inputWrap,
+                {
+                  borderColor: colors.borderStrong,
+                  backgroundColor: colors.background,
+                  borderRadius: radius.md,
+                  paddingHorizontal: spacing.md,
+                },
+              ]}
+            >
+              <Lock size={18} color={colors.textMuted} />
               <TextInput
                 value={password}
                 onChangeText={setPassword}
                 placeholder="Enter password"
-                placeholderTextColor={SHOPIXO_COLORS.textMuted}
+                placeholderTextColor={colors.textMuted}
                 secureTextEntry={!showPassword}
-                style={styles.input}
+                style={[typography.body, { flex: 1, color: colors.textPrimary }]}
               />
               <Pressable onPress={() => setShowPassword((p) => !p)} hitSlop={8}>
                 {showPassword ? (
-                  <EyeOff size={18} color={SHOPIXO_COLORS.textMuted} />
+                  <EyeOff size={18} color={colors.textMuted} />
                 ) : (
-                  <Eye size={18} color={SHOPIXO_COLORS.textMuted} />
+                  <Eye size={18} color={colors.textMuted} />
                 )}
               </Pressable>
             </View>
 
             <View style={styles.forgotRow}>
               <Link href="/(auth)/forgot-password" asChild>
-                <Pressable>
-                  <Text style={styles.linkText}>Forgot password?</Text>
+                <Pressable hitSlop={8}>
+                  <Text
+                    style={[typography.caption, { fontWeight: '700', color: colors.brandRoyal }]}
+                  >
+                    Forgot password?
+                  </Text>
                 </Pressable>
               </Link>
             </View>
@@ -165,10 +264,23 @@ export default function DeliveryLoginScreen() {
           </SectionCard>
 
           <View style={styles.footerCard}>
-            <Text style={styles.footerPrompt}>Want to deliver with Samik Rider?</Text>
+            <Text style={[typography.bodyRegular, { color: colors.textSecondary }]}>
+              New to Samik Delivery?
+            </Text>
             <Link href="/(auth)/register" asChild>
-              <Pressable style={styles.registerBtn}>
-                <Text style={styles.registerText}>Register as Delivery Partner</Text>
+              <Pressable
+                style={[
+                  styles.registerBtn,
+                  {
+                    backgroundColor: colors.surface,
+                    borderColor: colors.borderStrong,
+                    borderRadius: radius.pill,
+                  },
+                ]}
+              >
+                <Text style={[typography.body, { fontWeight: '700', color: colors.brandRoyal }]}>
+                  Register as Delivery Partner
+                </Text>
               </Pressable>
             </Link>
           </View>
@@ -179,125 +291,62 @@ export default function DeliveryLoginScreen() {
 }
 
 const styles = StyleSheet.create({
-  scroll: {
-    flexGrow: 1,
-    paddingBottom: SPACING.xxxl,
-  },
-  hero: {
-    paddingTop: 64,
-    paddingBottom: 44,
-    paddingHorizontal: SPACING.xl,
-    borderBottomLeftRadius: 28,
-    borderBottomRightRadius: 28,
+  topUtilityRow: {
+    flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 12,
+    marginBottom: 24,
   },
-  iconCircle: {
-    width: 60,
-    height: 60,
-    borderRadius: 18,
-    backgroundColor: SHOPIXO_COLORS.white,
+  brandLockup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  brandIcon: {
+    width: 44,
+    height: 44,
+    borderRadius: 12,
     justifyContent: 'center',
     alignItems: 'center',
-    marginBottom: SPACING.md,
   },
-  heroTitle: {
-    ...TYPOGRAPHY.hero,
-    color: SHOPIXO_COLORS.white,
-  },
-  heroSubtitle: {
-    ...TYPOGRAPHY.caption,
-    color: 'rgba(255,255,255,0.82)',
-    marginTop: 4,
-  },
-  body: {
-    paddingHorizontal: SPACING.lg,
-    marginTop: -24,
+  themeBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 10,
+    borderWidth: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   warningBox: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: SPACING.sm,
-    backgroundColor: SHOPIXO_COLORS.warningSoft,
-    padding: SPACING.md,
-    borderRadius: RADIUS.md,
-    marginBottom: SPACING.md,
-  },
-  warningText: {
-    ...TYPOGRAPHY.caption,
-    color: SHOPIXO_COLORS.warning,
-    flex: 1,
-  },
-  cardHeading: {
-    ...TYPOGRAPHY.h2,
-    color: SHOPIXO_COLORS.textPrimary,
-  },
-  cardHint: {
-    ...TYPOGRAPHY.caption,
-    color: SHOPIXO_COLORS.textSecondary,
-    marginTop: 2,
-    marginBottom: SPACING.lg,
+    gap: 8,
+    borderWidth: 1,
   },
   errorBox: {
-    backgroundColor: SHOPIXO_COLORS.dangerSoft,
-    padding: SPACING.md,
-    borderRadius: RADIUS.md,
-    marginBottom: SPACING.md,
-  },
-  errorText: {
-    ...TYPOGRAPHY.caption,
-    color: SHOPIXO_COLORS.danger,
-    fontWeight: '600',
-  },
-  label: {
-    ...TYPOGRAPHY.caption,
-    fontWeight: '700',
-    color: SHOPIXO_COLORS.textPrimary,
-    marginBottom: SPACING.xs,
+    borderWidth: 1,
   },
   inputWrap: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: SPACING.sm,
+    gap: 8,
     borderWidth: 1,
-    borderColor: SHOPIXO_COLORS.borderStrong,
-    backgroundColor: SHOPIXO_COLORS.background,
-    borderRadius: RADIUS.md,
-    paddingHorizontal: SPACING.md,
-    height: 50,
-  },
-  input: {
-    flex: 1,
-    ...TYPOGRAPHY.body,
-    color: SHOPIXO_COLORS.textPrimary,
+    height: 48,
   },
   forgotRow: {
     alignItems: 'flex-end',
-    marginTop: SPACING.sm,
-    marginBottom: SPACING.lg,
-  },
-  linkText: {
-    ...TYPOGRAPHY.caption,
-    fontWeight: '700',
-    color: SHOPIXO_COLORS.brandRoyal,
+    marginTop: 10,
+    marginBottom: 18,
   },
   footerCard: {
-    marginTop: SPACING.xl,
+    marginTop: 24,
     alignItems: 'center',
-    gap: SPACING.sm,
-  },
-  footerPrompt: {
-    ...TYPOGRAPHY.bodyRegular,
-    color: SHOPIXO_COLORS.textSecondary,
+    gap: 10,
   },
   registerBtn: {
-    paddingVertical: SPACING.sm,
-    paddingHorizontal: SPACING.lg,
-    borderRadius: RADIUS.pill,
-    backgroundColor: SHOPIXO_COLORS.brandSky,
-  },
-  registerText: {
-    ...TYPOGRAPHY.body,
-    fontWeight: '700',
-    color: SHOPIXO_COLORS.brandNavy,
+    paddingVertical: 10,
+    paddingHorizontal: 18,
+    borderWidth: 1,
   },
 });

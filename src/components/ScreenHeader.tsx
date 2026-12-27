@@ -1,9 +1,9 @@
 import { useRouter } from 'expo-router';
 import { ChevronLeft } from 'lucide-react-native';
-import React from 'react';
+import React, { memo, useCallback } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { SHOPIXO_COLORS, SPACING, TYPOGRAPHY } from '@/theme/tokens';
+import { useAppTheme } from '@/theme/useAppTheme';
 
 interface ScreenHeaderProps {
   title: string;
@@ -14,18 +14,18 @@ interface ScreenHeaderProps {
   dark?: boolean;
 }
 
-export function ScreenHeader({
+export const ScreenHeader = memo(function ScreenHeader({
   title,
   subtitle,
   showBack = true,
   onBack,
   rightSlot,
-  dark = false,
 }: ScreenHeaderProps) {
   const insets = useSafeAreaInsets();
   const router = useRouter();
+  const { colors, spacing, typography, layout } = useAppTheme();
 
-  const handleBack = () => {
+  const handleBack = useCallback(() => {
     if (onBack) {
       onBack();
       return;
@@ -35,49 +35,44 @@ export function ScreenHeader({
     } else {
       router.replace('/(tabs)/home');
     }
-  };
+  }, [onBack, router]);
 
   return (
     <View
       style={[
         styles.container,
         {
-          paddingTop: insets.top + SPACING.sm,
-          backgroundColor: dark ? SHOPIXO_COLORS.brandNavy : SHOPIXO_COLORS.surface,
-          borderBottomColor: dark ? 'transparent' : SHOPIXO_COLORS.border,
+          paddingTop: insets.top + spacing.sm,
+          paddingHorizontal: layout.horizontalPadding,
+          paddingBottom: spacing.md,
+          backgroundColor: colors.headerBg,
+          borderBottomColor: colors.headerBorder,
         },
       ]}
     >
-      <View style={styles.row}>
+      <View style={[styles.row, layout.contentContainerStyle]}>
         {showBack ? (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Go back"
             onPress={handleBack}
-            style={[
+            hitSlop={8}
+            style={({ pressed }) => [
               styles.backBtn,
               {
-                backgroundColor: dark
-                  ? 'rgba(255,255,255,0.14)'
-                  : SHOPIXO_COLORS.surfaceMuted,
+                backgroundColor: colors.surfaceMuted,
+                borderColor: colors.border,
+                opacity: pressed ? 0.72 : 1,
               },
             ]}
           >
-            <ChevronLeft
-              size={22}
-              color={dark ? SHOPIXO_COLORS.white : SHOPIXO_COLORS.textPrimary}
-            />
+            <ChevronLeft size={20} color={colors.headerText} />
           </Pressable>
-        ) : (
-          <View style={styles.spacer} />
-        )}
+        ) : null}
 
-        <View style={styles.titleBlock}>
+        <View style={[styles.titleBlock, showBack && { marginLeft: spacing.md }]}>
           <Text
-            style={[
-              styles.title,
-              { color: dark ? SHOPIXO_COLORS.white : SHOPIXO_COLORS.textPrimary },
-            ]}
+            style={[typography.h2, { color: colors.headerText }]}
             numberOfLines={1}
           >
             {title}
@@ -85,12 +80,8 @@ export function ScreenHeader({
           {subtitle ? (
             <Text
               style={[
-                styles.subtitle,
-                {
-                  color: dark
-                    ? 'rgba(255,255,255,0.75)'
-                    : SHOPIXO_COLORS.textSecondary,
-                },
+                typography.caption,
+                { color: colors.headerSubtext, marginTop: 1 },
               ]}
               numberOfLines={1}
             >
@@ -99,45 +90,36 @@ export function ScreenHeader({
           ) : null}
         </View>
 
-        <View style={styles.right}>{rightSlot}</View>
+        {rightSlot ? <View style={styles.right}>{rightSlot}</View> : null}
       </View>
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   container: {
-    paddingHorizontal: SPACING.lg,
-    paddingBottom: SPACING.md,
     borderBottomWidth: 1,
   },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-    minHeight: 44,
+    minHeight: 42,
   },
   backBtn: {
-    width: 40,
-    height: 40,
-    borderRadius: 12,
+    width: 38,
+    height: 38,
+    borderRadius: 10,
+    borderWidth: 1,
     justifyContent: 'center',
     alignItems: 'center',
-    marginRight: SPACING.md,
-  },
-  spacer: {
-    width: 0,
   },
   titleBlock: {
     flex: 1,
   },
-  title: {
-    ...TYPOGRAPHY.h2,
-  },
-  subtitle: {
-    ...TYPOGRAPHY.caption,
-    marginTop: 2,
-  },
   right: {
-    marginLeft: SPACING.sm,
+    marginLeft: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
   },
 });

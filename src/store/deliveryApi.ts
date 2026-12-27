@@ -157,6 +157,7 @@ const PUBLIC_AUTH_PATHS = new Set([
   '/delivery/auth/forgot-password',
   '/delivery/auth/reset-password',
   '/delivery/auth/refresh',
+  '/delivery/auth/logout',
 ]);
 
 const baseQueryWithReauth: BaseQueryFn<
@@ -179,7 +180,8 @@ const baseQueryWithReauth: BaseQueryFn<
     }
   }
 
-  const errCode = (result.error?.data as { errorCode?: string } | undefined)?.errorCode;
+  const errDataObj = result.error?.data as { errorCode?: string; message?: string } | undefined;
+  const errCode = errDataObj?.errorCode;
   if (
     !isAuthBypass &&
     result.error &&
@@ -188,7 +190,13 @@ const baseQueryWithReauth: BaseQueryFn<
       errCode === 'SESSION_INVALIDATED')
   ) {
     await secureTokenStorage.clearTokens();
-    api.dispatch({ type: 'auth/sessionExpired' });
+    api.dispatch({
+      type: 'auth/sessionExpired',
+      payload:
+        typeof errDataObj?.message === 'string' && errDataObj.message.trim()
+          ? errDataObj.message.trim()
+          : undefined,
+    });
   }
 
   if (result.data !== undefined) {
@@ -218,7 +226,8 @@ export const deliveryApi = createApi({
   reducerPath: 'deliveryApi',
   baseQuery: baseQueryWithReauth,
   tagTypes: [...DELIVERY_API_TAGS],
-  keepUnusedDataFor: 45,
+  keepUnusedDataFor: 300,
+  refetchOnFocus: false,
   refetchOnReconnect: true,
   endpoints: (builder) => ({
     loginPartner: builder.mutation<

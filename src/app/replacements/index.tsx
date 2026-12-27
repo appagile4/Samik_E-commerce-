@@ -1,63 +1,83 @@
 import { useRouter } from 'expo-router';
-import React from 'react';
-import { FlatList, RefreshControl, StyleSheet, Text, View } from 'react-native';
+import React, { useCallback, useMemo } from 'react';
+import { FlatList, RefreshControl, Text, View } from 'react-native';
 import { LoadingCardSkeleton } from '@/components/LoadingSkeleton';
 import { OrderListCard } from '@/components/OrderListCard';
 import { ScreenHeader } from '@/components/ScreenHeader';
 import { SectionCard } from '@/components/SectionCard';
+import { useManualRefresh } from '@/hooks/useManualRefresh';
 import { useGetOrdersQuery } from '@/store/deliveryApi';
-import { SHOPIXO_COLORS, SPACING, TYPOGRAPHY } from '@/theme/tokens';
+import { useAppTheme } from '@/theme/useAppTheme';
+import type { DeliveryJob } from '@/types/delivery';
 
 export default function ReplacementsQueueScreen() {
   const router = useRouter();
-  const { data, isLoading, isFetching, refetch } = useGetOrdersQuery({
+  const { colors, spacing, typography, layout } = useAppTheme();
+  const { data, isLoading, refetch } = useGetOrdersQuery({
     bucket: 'REPLACEMENTS',
   });
 
-  const jobs = data?.jobs ?? [];
+  const { refreshing, onRefresh } = useManualRefresh(refetch);
+  const jobs = useMemo(() => data?.jobs ?? [], [data?.jobs]);
+
+  const handleOpen = useCallback(
+    (job: DeliveryJob) => router.push(`/replacements/${job._id}` as never),
+    [router],
+  );
+  const keyExtractor = useCallback((item: DeliveryJob) => item._id, []);
+  const renderItem = useCallback(
+    ({ item }: { item: DeliveryJob }) => (
+      <View style={layout.contentContainerStyle}>
+        <OrderListCard job={item} onPress={handleOpen} />
+      </View>
+    ),
+    [handleOpen, layout.contentContainerStyle],
+  );
 
   return (
-    <View style={{ flex: 1, backgroundColor: SHOPIXO_COLORS.background }}>
+    <View style={{ flex: 1, backgroundColor: colors.background }}>
       <ScreenHeader
         title="Replacement Swaps"
-        subtitle="2-step: Collect Old Item -> Deliver Replacement"
-        dark
+        subtitle="2-step: Collect Old Item → Deliver Replacement"
       />
 
-      {isLoading ? (
-        <View style={{ padding: SPACING.lg }}>
-          <LoadingCardSkeleton count={3} />
-        </View>
-      ) : (
-        <FlatList
-          data={jobs}
-          keyExtractor={(item) => item._id}
-          contentContainerStyle={styles.listContent}
-          refreshControl={
-            <RefreshControl refreshing={isFetching} onRefresh={() => void refetch()} />
-          }
-          renderItem={({ item }) => (
-            <OrderListCard
-              job={item}
-              onPress={(j) => router.push(`/replacements/${j._id}` as never)}
-            />
-          )}
-          ListEmptyComponent={
-            <SectionCard>
-              <Text style={styles.emptyTitle}>No replacement swaps assigned</Text>
-              <Text style={styles.emptySub}>
-                Approved exchange dispatches will appear here.
-              </Text>
-            </SectionCard>
-          }
-        />
-      )}
+      <FlatList
+        data={jobs}
+        keyExtractor={keyExtractor}
+        renderItem={renderItem}
+        contentContainerStyle={{
+          paddingHorizontal: layout.horizontalPadding,
+          paddingTop: spacing.lg,
+          paddingBottom: spacing.xxxl,
+          gap: spacing.md,
+        }}
+        initialNumToRender={8}
+        maxToRenderPerBatch={8}
+        windowSize={7}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={onRefresh}
+            tintColor={colors.brandRoyal}
+          />
+        }
+        ListEmptyComponent={
+          <View style={layout.contentContainerStyle}>
+            {isLoading && !data ? (
+              <LoadingCardSkeleton count={3} />
+            ) : (
+              <SectionCard>
+                <Text style={[typography.h3, { color: colors.textPrimary }]}>
+                  No replacement swaps assigned
+                </Text>
+                <Text style={[typography.bodyRegular, { color: colors.textSecondary, marginTop: 4 }]}>
+                  Approved exchange dispatches will appear here.
+                </Text>
+              </SectionCard>
+            )}
+          </View>
+        }
+      />
     </View>
   );
 }
-
-const styles = StyleSheet.create({
-  listContent: { padding: SPACING.lg, gap: SPACING.md, paddingBottom: SPACING.xxxl },
-  emptyTitle: { ...TYPOGRAPHY.h3, color: SHOPIXO_COLORS.textPrimary },
-  emptySub: { ...TYPOGRAPHY.bodyRegular, color: SHOPIXO_COLORS.textSecondary, marginTop: 4 },
-});

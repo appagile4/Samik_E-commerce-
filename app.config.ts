@@ -31,7 +31,7 @@ export default ({ config }: ConfigContext): ExpoConfig => {
 
   return {
     ...config,
-    name: config.name ?? 'Samik Rider',
+    name: config.name ?? 'Samik Delivery',
     slug: config.slug ?? 'samik-rider',
     ios: {
       ...config.ios,

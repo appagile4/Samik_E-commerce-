@@ -18,6 +18,7 @@ import authReducer, { setCredentials, setHydrated } from './slices/authSlice';
 import dutyReducer from './slices/dutySlice';
 import notificationReducer from './slices/notificationSlice';
 import offlineQueueReducer from './slices/offlineQueueSlice';
+import themeReducer from './slices/themeSlice';
 
 const authPersistConfig = {
   key: 'delivery_auth',
@@ -38,10 +39,17 @@ const offlinePersistConfig = {
   whitelist: ['pendingActions', 'lastSyncedAt'],
 };
 
+const themePersistConfig = {
+  key: 'delivery_theme',
+  storage: AsyncStorage,
+  whitelist: ['mode'],
+};
+
 const rootReducer = combineReducers({
   auth: persistReducer(authPersistConfig, authReducer),
   duty: persistReducer(dutyPersistConfig, dutyReducer),
   offlineQueue: persistReducer(offlinePersistConfig, offlineQueueReducer),
+  theme: persistReducer(themePersistConfig, themeReducer),
   notifications: notificationReducer,
   [deliveryApi.reducerPath]: deliveryApi.reducer,
 });

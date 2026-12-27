@@ -1,9 +1,10 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Camera, CheckCircle2, Lock, RefreshCcw } from 'lucide-react-native';
-import React, { useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import {
   Alert,
   Image,
+  KeyboardAvoidingView,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -23,12 +24,13 @@ import {
   useCompleteDeliveryMutation,
   useGetOrderDetailQuery,
 } from '@/store/deliveryApi';
-import { RADIUS, SHOPIXO_COLORS, SPACING, TYPOGRAPHY } from '@/theme/tokens';
+import { KEYBOARD_BEHAVIOR, useAppTheme } from '@/theme/useAppTheme';
 import { extractApiErrorMessage } from '@/utils/formatters';
 
 export default function ReplacementSwapScreen() {
   const { replacementId } = useLocalSearchParams<{ replacementId: string }>();
   const router = useRouter();
+  const { colors, radius, spacing, typography, layout } = useAppTheme();
 
   const { data: job, refetch } = useGetOrderDetailQuery(replacementId || '', {
     skip: !replacementId,
@@ -46,7 +48,7 @@ export default function ReplacementSwapScreen() {
 
   const oldCollected = Boolean(job?.oldItemCollected);
 
-  const handleUploadProof = async (kind: 'OLD' | 'NEW') => {
+  const handleUploadProof = useCallback(async (kind: 'OLD' | 'NEW') => {
     try {
       const file = await pickImageAsset('camera');
       if (!file) return;
@@ -63,9 +65,9 @@ export default function ReplacementSwapScreen() {
     } finally {
       setUploading(false);
     }
-  };
+  }, []);
 
-  const handleConfirmOldCollected = async () => {
+  const handleConfirmOldCollected = useCallback(async () => {
     if (!replacementId) return;
     try {
       await collectOld({
@@ -78,124 +80,185 @@ export default function ReplacementSwapScreen() {
     } catch (err) {
       Alert.alert('Collect Failed', extractApiErrorMessage(err));
     }
-  };
+  }, [collectOld, notes, oldProofUrl, refetch, replacementId]);
 
-  const handleCompleteReplacement = async (otp: string) => {
-    if (!replacementId) return;
-    try {
-      const coords = await captureCurrentCoordinates();
-      await completeSwap({
-        deliveryId: replacementId,
-        otp,
-        deliveryProofUrl: newProofUrl || oldProofUrl || undefined,
-        gpsLat: coords?.lat,
-        gpsLng: coords?.lng,
-      }).unwrap();
-      setOtpOpen(false);
-      Alert.alert('Swap Completed', 'Replacement exchange finished cleanly.');
-      router.replace('/replacements');
-    } catch (err) {
-      Alert.alert('OTP Verification Failed', extractApiErrorMessage(err));
-    }
-  };
+  const handleCompleteReplacement = useCallback(
+    async (otp: string) => {
+      if (!replacementId) return;
+      try {
+        const coords = await captureCurrentCoordinates();
+        await completeSwap({
+          deliveryId: replacementId,
+          otp,
+          deliveryProofUrl: newProofUrl || oldProofUrl || undefined,
+          gpsLat: coords?.lat,
+          gpsLng: coords?.lng,
+        }).unwrap();
+        setOtpOpen(false);
+        Alert.alert('Swap Completed', 'Replacement exchange finished cleanly.');
+        router.replace('/replacements');
+      } catch (err) {
+        Alert.alert('OTP Verification Failed', extractApiErrorMessage(err));
+      }
+    },
+    [completeSwap, newProofUrl, oldProofUrl, replacementId, router],
+  );
 
   return (
-    <View style={{ flex: 1, backgroundColor: SHOPIXO_COLORS.background }}>
+    <KeyboardAvoidingView
+      style={{ flex: 1, backgroundColor: colors.background }}
+      behavior={KEYBOARD_BEHAVIOR}
+    >
       <ScreenHeader
         title="2-Step Replacement Swap"
         subtitle={job?.customerName || 'Customer Exchange'}
-        dark
         rightSlot={job ? <StatusPill label={job.status} /> : null}
       />
 
-      <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
-        <SectionCard style={{ marginBottom: SPACING.md }}>
-          <View style={styles.stepHead}>
-            <RefreshCcw size={18} color={SHOPIXO_COLORS.brandRoyal} />
-            <Text style={styles.stepTitle}>Step 1 · Collect & Inspect Old Item</Text>
-            <StatusPill label={oldCollected ? 'DONE' : 'PENDING'} />
-          </View>
+      <ScrollView
+        contentContainerStyle={{
+          paddingHorizontal: layout.horizontalPadding,
+          paddingTop: spacing.lg,
+          paddingBottom: spacing.xxxl,
+        }}
+        keyboardShouldPersistTaps="handled"
+      >
+        <View style={layout.contentContainerStyle}>
+          <SectionCard style={{ marginBottom: spacing.md }}>
+            <View style={[styles.stepHead, { gap: spacing.sm }]}>
+              <RefreshCcw size={18} color={colors.brandRoyal} />
+              <Text style={[typography.h3, { color: colors.textPrimary, flex: 1 }]}>
+                Step 1 · Collect &amp; Inspect Old Item
+              </Text>
+              <StatusPill label={oldCollected ? 'DONE' : 'PENDING'} />
+            </View>
 
-          <Text style={styles.subText}>
-            Customer drop: {job?.dropAddress}
-          </Text>
+            <Text style={[typography.bodyRegular, { color: colors.textSecondary, marginTop: spacing.xs + 2 }]}>
+              Customer drop: {job?.dropAddress}
+            </Text>
 
-          {!oldCollected ? (
-            <>
-              <TextInput
-                value={notes}
-                onChangeText={setNotes}
-                placeholder="Condition notes on returned old item"
-                style={styles.input}
-              />
-              <Pressable
-                disabled={uploading}
-                onPress={() => void handleUploadProof('OLD')}
-                style={styles.cameraBtn}
-              >
-                <Camera size={17} color={SHOPIXO_COLORS.brandNavy} />
-                <Text style={styles.cameraText}>
-                  {uploading ? 'Uploading...' : 'Photo Proof of Old Item'}
-                </Text>
-                {oldProofUrl ? (
-                  <CheckCircle2 size={17} color={SHOPIXO_COLORS.dutyOnline} />
+            {!oldCollected ? (
+              <>
+                <TextInput
+                  value={notes}
+                  onChangeText={setNotes}
+                  placeholder="Condition notes on returned old item"
+                  placeholderTextColor={colors.textMuted}
+                  style={[
+                    styles.input,
+                    typography.bodyRegular,
+                    {
+                      marginTop: spacing.md,
+                      borderRadius: radius.md,
+                      borderColor: colors.borderStrong,
+                      backgroundColor: colors.background,
+                      paddingHorizontal: spacing.md,
+                      color: colors.textPrimary,
+                    },
+                  ]}
+                />
+                <Pressable
+                  disabled={uploading}
+                  onPress={() => void handleUploadProof('OLD')}
+                  style={[
+                    styles.cameraBtn,
+                    {
+                      marginTop: spacing.md,
+                      borderRadius: radius.md,
+                      backgroundColor: colors.brandSky,
+                      gap: spacing.sm,
+                    },
+                  ]}
+                >
+                  <Camera size={17} color={colors.brandRoyal} />
+                  <Text style={[typography.caption, { fontWeight: '700', color: colors.brandRoyal }]}>
+                    {uploading ? 'Uploading...' : 'Photo Proof of Old Item'}
+                  </Text>
+                  {oldProofUrl ? <CheckCircle2 size={17} color={colors.dutyOnline} /> : null}
+                </Pressable>
+                {oldProofUri ? (
+                  <Image
+                    source={{ uri: oldProofUri }}
+                    style={[styles.preview, { borderRadius: radius.md, marginTop: spacing.md }]}
+                  />
                 ) : null}
-              </Pressable>
-              {oldProofUri ? (
-                <Image source={{ uri: oldProofUri }} style={styles.preview} />
-              ) : null}
 
-              <PrimaryButton
-                title="Confirm Old Item Collected"
-                variant="secondary"
-                loading={collecting}
-                onPress={() => void handleConfirmOldCollected()}
-                style={{ marginTop: SPACING.md }}
-              />
-            </>
-          ) : (
-            <View style={styles.doneBanner}>
-              <CheckCircle2 size={18} color={SHOPIXO_COLORS.dutyOnline} />
-              <Text style={styles.doneText}>
-                Old item collected and logged on server.
+                <PrimaryButton
+                  title="Confirm Old Item Collected"
+                  variant="secondary"
+                  loading={collecting}
+                  onPress={handleConfirmOldCollected}
+                  style={{ marginTop: spacing.md }}
+                />
+              </>
+            ) : (
+              <View
+                style={[
+                  styles.doneBanner,
+                  {
+                    gap: spacing.sm,
+                    backgroundColor: colors.successSoft,
+                    padding: spacing.md,
+                    borderRadius: radius.md,
+                    marginTop: spacing.md,
+                  },
+                ]}
+              >
+                <CheckCircle2 size={18} color={colors.dutyOnline} />
+                <Text style={[typography.caption, { fontWeight: '700', color: colors.success }]}>
+                  Old item collected and logged on server.
+                </Text>
+              </View>
+            )}
+          </SectionCard>
+
+          <SectionCard style={!oldCollected ? { opacity: 0.65 } : undefined}>
+            <View style={[styles.stepHead, { gap: spacing.sm }]}>
+              {!oldCollected ? (
+                <Lock size={18} color={colors.textMuted} />
+              ) : (
+                <CheckCircle2 size={18} color={colors.dutyOnline} />
+              )}
+              <Text style={[typography.h3, { color: colors.textPrimary, flex: 1 }]}>
+                Step 2 · Hand Over New Replacement
               </Text>
             </View>
-          )}
-        </SectionCard>
 
-        <SectionCard style={!oldCollected ? { opacity: 0.65 } : undefined}>
-          <View style={styles.stepHead}>
-            {!oldCollected ? (
-              <Lock size={18} color={SHOPIXO_COLORS.textMuted} />
-            ) : (
-              <CheckCircle2 size={18} color={SHOPIXO_COLORS.dutyOnline} />
-            )}
-            <Text style={styles.stepTitle}>Step 2 · Hand Over New Replacement</Text>
-          </View>
+            <Text style={[typography.bodyRegular, { color: colors.textSecondary, marginTop: spacing.xs + 2 }]}>
+              {oldCollected
+                ? 'Verify customer 6-digit OTP after handing over the new replacement parcel.'
+                : 'Unlocks automatically once Step 1 (Collect Old Item) is confirmed.'}
+            </Text>
 
-          <Text style={styles.subText}>
-            {oldCollected
-              ? 'Verify customer 6-digit OTP after handing over the new replacement parcel.'
-              : 'Unlocks automatically once Step 1 (Collect Old Item) is confirmed.'}
-          </Text>
+            <Pressable
+              disabled={!oldCollected || uploading}
+              onPress={() => void handleUploadProof('NEW')}
+              style={[
+                styles.cameraBtn,
+                {
+                  marginTop: spacing.md,
+                  borderRadius: radius.md,
+                  backgroundColor: colors.brandSky,
+                  gap: spacing.sm,
+                  opacity: !oldCollected ? 0.5 : 1,
+                },
+              ]}
+            >
+              <Camera size={17} color={colors.brandRoyal} />
+              <Text style={[typography.caption, { fontWeight: '700', color: colors.brandRoyal }]}>
+                Photo Proof of New Handover (Optional)
+              </Text>
+            </Pressable>
 
-          <Pressable
-            disabled={!oldCollected || uploading}
-            onPress={() => void handleUploadProof('NEW')}
-            style={[styles.cameraBtn, !oldCollected && { opacity: 0.5 }]}
-          >
-            <Camera size={17} color={SHOPIXO_COLORS.brandNavy} />
-            <Text style={styles.cameraText}>Photo Proof of New Handover (Optional)</Text>
-          </Pressable>
-
-          <PrimaryButton
-            title="Verify Customer OTP & Complete Swap"
-            variant="success"
-            disabled={!oldCollected}
-            onPress={() => setOtpOpen(true)}
-            style={{ marginTop: SPACING.md }}
-          />
-        </SectionCard>
+            <PrimaryButton
+              title="Verify Customer OTP & Complete Swap"
+              variant="success"
+              disabled={!oldCollected}
+              onPress={() => setOtpOpen(true)}
+              style={{ marginTop: spacing.md }}
+            />
+          </SectionCard>
+        </View>
       </ScrollView>
 
       <OtpPinModal
@@ -206,49 +269,25 @@ export default function ReplacementSwapScreen() {
         onClose={() => setOtpOpen(false)}
         onSubmit={(otp) => void handleCompleteReplacement(otp)}
       />
-    </View>
+    </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
-  scroll: { padding: SPACING.lg, paddingBottom: SPACING.xxxl },
-  stepHead: { flexDirection: 'row', alignItems: 'center', gap: SPACING.sm },
-  stepTitle: { ...TYPOGRAPHY.h3, color: SHOPIXO_COLORS.textPrimary, flex: 1 },
-  subText: {
-    ...TYPOGRAPHY.bodyRegular,
-    color: SHOPIXO_COLORS.textSecondary,
-    marginTop: SPACING.xs + 2,
-  },
+  stepHead: { flexDirection: 'row', alignItems: 'center' },
   input: {
-    marginTop: SPACING.md,
     height: 46,
-    borderRadius: RADIUS.md,
     borderWidth: 1,
-    borderColor: SHOPIXO_COLORS.borderStrong,
-    backgroundColor: SHOPIXO_COLORS.background,
-    paddingHorizontal: SPACING.md,
-    ...TYPOGRAPHY.bodyRegular,
   },
   cameraBtn: {
-    marginTop: SPACING.md,
     height: 46,
-    borderRadius: RADIUS.md,
-    backgroundColor: SHOPIXO_COLORS.brandSky,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: SPACING.sm,
   },
-  cameraText: { ...TYPOGRAPHY.caption, fontWeight: '700', color: SHOPIXO_COLORS.brandNavy },
-  preview: { width: '100%', height: 140, borderRadius: RADIUS.md, marginTop: SPACING.md },
+  preview: { width: '100%', height: 140 },
   doneBanner: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: SPACING.sm,
-    backgroundColor: SHOPIXO_COLORS.successSoft,
-    padding: SPACING.md,
-    borderRadius: RADIUS.md,
-    marginTop: SPACING.md,
   },
-  doneText: { ...TYPOGRAPHY.caption, fontWeight: '700', color: SHOPIXO_COLORS.success },
 });

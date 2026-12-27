@@ -233,6 +233,7 @@ export interface DeliveryPartnerProfile {
   partner: {
     _id?: string;
     partnerCode?: string;
+    status?: string;
     fullName?: string;
     mobile?: string;
     email?: string;
@@ -242,6 +243,10 @@ export interface DeliveryPartnerProfile {
     vehicleModel?: string;
     kycStatus?: KycDocStatus | string;
     onboardingStatus?: string;
+    rejectionCategory?: string | null;
+    rejectionCategoryLabel?: string | null;
+    rejectionReason?: string | null;
+    rejectedAt?: string | null;
     dutyStatus?: DeliveryDutyStatus;
     isOnline?: boolean;
     assignedZone?: string;
@@ -258,6 +263,21 @@ export interface DeliveryPartnerProfile {
       promotions?: boolean;
       soundEnabled?: boolean;
     };
+  } | null;
+  rejectionDetails?: {
+    rejected?: boolean;
+    rejectionCategory?: string | null;
+    rejectionCategoryLabel?: string | null;
+    rejectionReason?: string | null;
+    rejectedAt?: string | null;
+  } | null;
+  depositRefundSummary?: {
+    hasVerifiedDeposit?: boolean;
+    verifiedPaidAmount?: string | number;
+    refundableAmount?: string | number;
+    originalGateway?: string | null;
+    originalPaymentTxId?: string | null;
+    latestRefund?: DepositRefundRequest | null;
   } | null;
   stats?: {
     completedDeliveries?: number;
@@ -280,13 +300,22 @@ export interface DepositLedgerEntry {
 
 export interface DepositRefundRequest {
   id: string;
+  refundCode?: string | null;
   status: string;
   requestedAmount: number;
   deductedAmount?: number;
+  deductionAmount?: number;
   approvedAmount?: number;
+  refundReference?: string | null;
+  gatewayRefundRef?: string | null;
+  manualPaymentMethod?: string | null;
+  refundGateway?: string | null;
+  failureReason?: string | null;
   reason?: string;
   adminNotes?: string;
   createdAt: string;
+  initiatedAt?: string | null;
+  refundedAt?: string | null;
   processedAt?: string;
 }
 
@@ -301,11 +330,15 @@ export interface SecurityDepositOverview {
   } | null;
   requiredAmount: number;
   paidAmount: number;
+  verifiedPaidAmount?: string | number;
   pendingAmount: number;
   deductedAmount: number;
   refundedAmount: number;
   currentHeldBalance: number;
   status: SecurityDepositStatus;
+  originalPaymentGateway?: string | null;
+  originalPaymentTxId?: string | null;
+  originalPaymentStatus?: string | null;
   dueDate?: string | null;
   refundEligible: boolean;
   eligibilityDetails?: {
@@ -315,6 +348,12 @@ export interface SecurityDepositOverview {
     unreturnedAssetsCount?: number;
     reasons?: string[];
   };
+  latestRejection?: {
+    id: string;
+    rejectionCategory: string;
+    rejectionReason: string;
+    rejectedAt: string;
+  } | null;
   isBlockingActiveDuty: boolean;
   bannerAlert?: string | null;
   ledgerEntries: DepositLedgerEntry[];
@@ -507,6 +546,17 @@ export interface PayoutRecord {
   rejectionReason?: string;
 }
 
+export interface CodLedgerItem {
+  suborderId: string;
+  masterOrderNumber?: string;
+  expectedAmount: number;
+  collectedAmount?: number;
+  status: string;
+  collectedAt?: string;
+  settledAt?: string;
+  depositReference?: string;
+}
+
 export interface CodSummaryResponse {
   summary: {
     pendingCashInHand: number;
@@ -514,16 +564,7 @@ export interface CodSummaryResponse {
     settledTotal: number;
     settledCount: number;
   };
-  items: {
-    suborderId: string;
-    masterOrderNumber?: string;
-    expectedAmount: number;
-    collectedAmount?: number;
-    status: string;
-    collectedAt?: string;
-    settledAt?: string;
-    depositReference?: string;
-  }[];
+  items: CodLedgerItem[];
   meta?: { total: number; page: number; limit: number; totalPages?: number };
 }
 

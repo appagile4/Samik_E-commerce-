@@ -1,5 +1,5 @@
 import { KeyRound, X } from 'lucide-react-native';
-import React, { useState } from 'react';
+import React, { memo, useCallback, useEffect, useState } from 'react';
 import {
   KeyboardAvoidingView,
   Modal,
@@ -10,7 +10,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { RADIUS, SHOPIXO_COLORS, SPACING, TYPOGRAPHY } from '@/theme/tokens';
+import { useAppTheme } from '@/theme/useAppTheme';
 import { PrimaryButton } from './PrimaryButton';
 
 interface OtpPinModalProps {
@@ -23,7 +23,7 @@ interface OtpPinModalProps {
   onSubmit: (otp: string) => void;
 }
 
-export function OtpPinModal({
+export const OtpPinModal = memo(function OtpPinModal({
   visible,
   title,
   subtitle,
@@ -32,45 +32,93 @@ export function OtpPinModal({
   onClose,
   onSubmit,
 }: OtpPinModalProps) {
+  const { colors, radius, spacing, typography, tabularNums, layout } = useAppTheme();
   const [otp, setOtp] = useState('');
 
-  const handleConfirm = () => {
+  useEffect(() => {
+    if (!visible) {
+      setOtp('');
+    }
+  }, [visible]);
+
+  const handleChange = useCallback((txt: string) => {
+    setOtp(txt.replace(/\D/g, '').slice(0, 6));
+  }, []);
+
+  const handleConfirm = useCallback(() => {
     const clean = otp.replace(/\D/g, '').slice(0, 6);
     if (clean.length < 4) return;
     onSubmit(clean);
-  };
+  }, [onSubmit, otp]);
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
       <KeyboardAvoidingView
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        style={styles.backdrop}
+        style={[styles.backdrop, { backgroundColor: colors.overlay, padding: spacing.xl }]}
       >
-        <View style={styles.card}>
-          <View style={styles.header}>
-            <View style={styles.iconCircle}>
-              <KeyRound size={20} color={SHOPIXO_COLORS.brandNavy} />
+        <View
+          style={[
+            styles.card,
+            {
+              maxWidth: layout.isTablet ? 460 : undefined,
+              width: layout.isTablet ? '100%' : undefined,
+              alignSelf: 'center',
+              backgroundColor: colors.surface,
+              borderColor: colors.border,
+              borderRadius: radius.xl,
+              padding: spacing.xl,
+            },
+          ]}
+        >
+          <View style={[styles.header, { marginBottom: spacing.md }]}>
+            <View
+              style={[
+                styles.iconCircle,
+                { backgroundColor: colors.brandSky },
+              ]}
+            >
+              <KeyRound size={20} color={colors.brandRoyal} />
             </View>
             <Pressable onPress={onClose} hitSlop={10}>
-              <X size={20} color={SHOPIXO_COLORS.textMuted} />
+              <X size={20} color={colors.textMuted} />
             </Pressable>
           </View>
 
-          <Text style={styles.title}>{title}</Text>
-          {subtitle ? <Text style={styles.subtitle}>{subtitle}</Text> : null}
+          <Text style={[typography.h2, { color: colors.textPrimary }]}>{title}</Text>
+          {subtitle ? (
+            <Text
+              style={[
+                typography.bodyRegular,
+                { color: colors.textSecondary, marginTop: spacing.xs },
+              ]}
+            >
+              {subtitle}
+            </Text>
+          ) : null}
 
           <TextInput
             value={otp}
-            onChangeText={(txt) => setOtp(txt.replace(/\D/g, '').slice(0, 6))}
+            onChangeText={handleChange}
             keyboardType="number-pad"
             maxLength={6}
             placeholder="Enter 6-digit OTP"
-            placeholderTextColor={SHOPIXO_COLORS.textMuted}
-            style={styles.input}
+            placeholderTextColor={colors.textMuted}
+            style={[
+              styles.input,
+              tabularNums,
+              {
+                marginTop: spacing.lg,
+                borderRadius: radius.md,
+                borderColor: colors.brandRoyal,
+                backgroundColor: colors.background,
+                color: colors.textPrimary,
+              },
+            ]}
             autoFocus
           />
 
-          <View style={styles.actions}>
+          <View style={[styles.actions, { gap: spacing.md, marginTop: spacing.xl }]}>
             <PrimaryButton
               title="Cancel"
               variant="outline"
@@ -82,7 +130,7 @@ export function OtpPinModal({
               variant="success"
               onPress={handleConfirm}
               loading={loading}
-              disabled={otp.replace(/\D/g, '').length < 4}
+              disabled={otp.length < 4}
               style={{ flex: 1.5 }}
             />
           </View>
@@ -90,59 +138,37 @@ export function OtpPinModal({
       </KeyboardAvoidingView>
     </Modal>
   );
-}
+});
 
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
-    backgroundColor: SHOPIXO_COLORS.overlay,
     justifyContent: 'center',
-    padding: SPACING.xl,
   },
   card: {
-    backgroundColor: SHOPIXO_COLORS.surface,
-    borderRadius: RADIUS.xl,
-    padding: SPACING.xl,
+    borderWidth: 1,
   },
   header: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: SPACING.md,
   },
   iconCircle: {
     width: 44,
     height: 44,
     borderRadius: 12,
-    backgroundColor: SHOPIXO_COLORS.brandSky,
     justifyContent: 'center',
     alignItems: 'center',
   },
-  title: {
-    ...TYPOGRAPHY.h2,
-    color: SHOPIXO_COLORS.textPrimary,
-  },
-  subtitle: {
-    ...TYPOGRAPHY.bodyRegular,
-    color: SHOPIXO_COLORS.textSecondary,
-    marginTop: SPACING.xs,
-  },
   input: {
-    marginTop: SPACING.lg,
-    height: 56,
-    borderRadius: RADIUS.md,
+    height: 54,
     borderWidth: 1.5,
-    borderColor: SHOPIXO_COLORS.brandRoyal,
-    backgroundColor: SHOPIXO_COLORS.background,
     textAlign: 'center',
-    fontSize: 24,
+    fontSize: 22,
     fontWeight: '800',
     letterSpacing: 8,
-    color: SHOPIXO_COLORS.textPrimary,
   },
   actions: {
     flexDirection: 'row',
-    gap: SPACING.md,
-    marginTop: SPACING.xl,
   },
 });

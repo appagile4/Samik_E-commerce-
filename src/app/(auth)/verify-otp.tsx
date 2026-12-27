@@ -1,8 +1,9 @@
 import { useRouter } from 'expo-router';
 import { ShieldCheck } from 'lucide-react-native';
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Alert,
+  KeyboardAvoidingView,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -17,13 +18,14 @@ import { SectionCard } from '@/components/SectionCard';
 import { useSendOtpMutation, useVerifyOtpMutation } from '@/store/deliveryApi';
 import { updateUserProfile } from '@/store/slices/authSlice';
 import type { RootState } from '@/store/store';
-import { RADIUS, SHOPIXO_COLORS, SPACING, TYPOGRAPHY } from '@/theme/tokens';
+import { KEYBOARD_BEHAVIOR, useAppTheme } from '@/theme/useAppTheme';
 import { extractApiErrorMessage } from '@/utils/formatters';
 
 export default function VerifyOtpScreen() {
   const user = useSelector((s: RootState) => s.auth.user);
   const dispatch = useDispatch();
   const router = useRouter();
+  const { colors, radius, spacing, typography, tabularNums, layout } = useAppTheme();
 
   const [channel, setChannel] = useState<'MOBILE' | 'EMAIL'>('MOBILE');
   const [otp, setOtp] = useState('');
@@ -43,7 +45,7 @@ export default function VerifyOtpScreen() {
     return () => clearTimeout(t);
   }, [secondsLeft]);
 
-  const handleSendOtp = async () => {
+  const handleSendOtp = useCallback(async () => {
     if (!target) {
       setErrorMsg(`No ${channel.toLowerCase()} found on your profile.`);
       return;
@@ -62,14 +64,19 @@ export default function VerifyOtpScreen() {
       setSecondsLeft(45);
       setInfoMsg(`A 6-digit verification code was sent to ${target}.`);
     } catch (err) {
-      setErrorMsg(extractApiErrorMessage(err));
+      setErrorMsg(
+        extractApiErrorMessage(
+          err,
+          'Unable to send the verification code right now. Please try again.',
+        ),
+      );
     }
-  };
+  }, [channel, sendOtp, target]);
 
-  const handleVerify = async () => {
+  const handleVerify = useCallback(async () => {
     setErrorMsg(null);
-    if (otp.trim().length < 4) {
-      setErrorMsg('Enter the 6-digit verification OTP.');
+    if (otp.trim().length < 6) {
+      setErrorMsg('Please enter the 6-digit verification code.');
       return;
     }
     try {
@@ -98,197 +105,212 @@ export default function VerifyOtpScreen() {
         }
       }
     } catch (err) {
-      setErrorMsg(extractApiErrorMessage(err, 'Invalid or expired OTP code.'));
+      setErrorMsg(
+        extractApiErrorMessage(
+          err,
+          'The verification code is incorrect or expired. Please try again.',
+        ),
+      );
     }
-  };
+  }, [channel, dispatch, otp, router, target, user, verifyOtp]);
 
   return (
-    <View style={{ flex: 1, backgroundColor: SHOPIXO_COLORS.background }}>
+    <KeyboardAvoidingView
+      style={{ flex: 1, backgroundColor: colors.background }}
+      behavior={KEYBOARD_BEHAVIOR}
+    >
       <ScreenHeader
         title="OTP Verification"
         subtitle="Mandatory contact verification"
         showBack={false}
       />
-      <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
-        <SectionCard>
-          <View style={styles.iconRow}>
-            <View style={styles.badge}>
-              <ShieldCheck size={24} color={SHOPIXO_COLORS.brandRoyal} />
+      <ScrollView
+        contentContainerStyle={{
+          paddingHorizontal: layout.horizontalPadding,
+          paddingTop: spacing.lg,
+          paddingBottom: spacing.xxxl,
+        }}
+        keyboardShouldPersistTaps="handled"
+      >
+        <View style={[layout.contentContainerStyle, { maxWidth: 480 }]}>
+          <SectionCard>
+            <View style={[styles.iconRow, { gap: spacing.md, marginBottom: spacing.lg }]}>
+              <View style={[styles.badge, { backgroundColor: colors.brandSky }]}>
+                <ShieldCheck size={24} color={colors.brandRoyal} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={[typography.h3, { color: colors.textPrimary }]}>
+                  Verify Your {channel === 'MOBILE' ? 'Mobile' : 'Email'}
+                </Text>
+                <Text style={[typography.bodyRegular, { color: colors.textSecondary, marginTop: 2 }]}>
+                  {target || 'Not set'}
+                </Text>
+              </View>
             </View>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.title}>Verify Your {channel === 'MOBILE' ? 'Mobile' : 'Email'}</Text>
-              <Text style={styles.target}>{target || 'Not set'}</Text>
-            </View>
-          </View>
 
-          <View style={styles.tabRow}>
-            <Pressable
-              onPress={() => {
-                setChannel('MOBILE');
-                setOtp('');
-              }}
-              style={[styles.tab, channel === 'MOBILE' && styles.tabActive]}
+            <View style={[styles.tabRow, { gap: spacing.sm, marginBottom: spacing.md }]}>
+              <Pressable
+                onPress={() => {
+                  setChannel('MOBILE');
+                  setOtp('');
+                  setErrorMsg(null);
+                  setInfoMsg(null);
+                }}
+                style={[
+                  styles.tab,
+                  {
+                    paddingVertical: spacing.sm + 2,
+                    borderRadius: radius.md,
+                    backgroundColor: channel === 'MOBILE' ? colors.brandNavy : colors.surfaceMuted,
+                    borderColor: channel === 'MOBILE' ? colors.brandNavy : colors.border,
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    typography.caption,
+                    {
+                      fontWeight: '700',
+                      color: channel === 'MOBILE' ? colors.white : colors.textSecondary,
+                    },
+                  ]}
+                >
+                  Mobile OTP
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => {
+                  setChannel('EMAIL');
+                  setOtp('');
+                  setErrorMsg(null);
+                  setInfoMsg(null);
+                }}
+                style={[
+                  styles.tab,
+                  {
+                    paddingVertical: spacing.sm + 2,
+                    borderRadius: radius.md,
+                    backgroundColor: channel === 'EMAIL' ? colors.brandNavy : colors.surfaceMuted,
+                    borderColor: channel === 'EMAIL' ? colors.brandNavy : colors.border,
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    typography.caption,
+                    {
+                      fontWeight: '700',
+                      color: channel === 'EMAIL' ? colors.white : colors.textSecondary,
+                    },
+                  ]}
+                >
+                  Email OTP
+                </Text>
+              </Pressable>
+            </View>
+
+            {infoMsg ? (
+              <View
+                style={{
+                  backgroundColor: colors.infoSoft,
+                  padding: spacing.md,
+                  borderRadius: radius.md,
+                  marginBottom: spacing.md,
+                }}
+              >
+                <Text style={[typography.caption, { color: colors.info }]}>{infoMsg}</Text>
+              </View>
+            ) : null}
+
+            {errorMsg ? (
+              <View
+                style={{
+                  backgroundColor: colors.dangerSoft,
+                  padding: spacing.md,
+                  borderRadius: radius.md,
+                  marginBottom: spacing.md,
+                }}
+              >
+                <Text style={[typography.caption, { color: colors.danger }]}>{errorMsg}</Text>
+              </View>
+            ) : null}
+
+            <Text
+              style={[
+                typography.caption,
+                { fontWeight: '700', color: colors.textPrimary, marginBottom: spacing.xs },
+              ]}
             >
-              <Text style={[styles.tabText, channel === 'MOBILE' && styles.tabTextActive]}>
-                Mobile OTP
-              </Text>
-            </Pressable>
-            <Pressable
-              onPress={() => {
-                setChannel('EMAIL');
-                setOtp('');
-              }}
-              style={[styles.tab, channel === 'EMAIL' && styles.tabActive]}
-            >
-              <Text style={[styles.tabText, channel === 'EMAIL' && styles.tabTextActive]}>
-                Email OTP
-              </Text>
-            </Pressable>
-          </View>
-
-          {infoMsg ? (
-            <View style={styles.infoBox}>
-              <Text style={styles.infoText}>{infoMsg}</Text>
-            </View>
-          ) : null}
-
-          {errorMsg ? (
-            <View style={styles.errorBox}>
-              <Text style={styles.errorText}>{errorMsg}</Text>
-            </View>
-          ) : null}
-
-          <Text style={styles.label}>6-Digit Code</Text>
-          <TextInput
-            value={otp}
-            onChangeText={(txt) => setOtp(txt.replace(/\D/g, '').slice(0, 6))}
-            keyboardType="number-pad"
-            maxLength={6}
-            placeholder="000000"
-            placeholderTextColor={SHOPIXO_COLORS.textMuted}
-            style={styles.otpInput}
-          />
-
-          <PrimaryButton
-            title="Verify & Continue"
-            onPress={handleVerify}
-            loading={verifying}
-            style={{ marginTop: SPACING.lg }}
-          />
-
-          <Pressable
-            disabled={secondsLeft > 0 || sending}
-            onPress={handleSendOtp}
-            style={styles.resendBtn}
-          >
-            <Text style={styles.resendText}>
-              {secondsLeft > 0
-                ? `Resend OTP in ${secondsLeft}s`
-                : 'Send / Resend Verification OTP'}
+              6-Digit Code
             </Text>
-          </Pressable>
-        </SectionCard>
+            <TextInput
+              value={otp}
+              onChangeText={(txt) => setOtp(txt.replace(/\D/g, '').slice(0, 6))}
+              keyboardType="number-pad"
+              maxLength={6}
+              placeholder="000000"
+              placeholderTextColor={colors.textMuted}
+              style={[
+                styles.otpInput,
+                tabularNums,
+                {
+                  borderRadius: radius.md,
+                  borderColor: colors.brandRoyal,
+                  backgroundColor: colors.background,
+                  color: colors.textPrimary,
+                },
+              ]}
+            />
+
+            <PrimaryButton
+              title="Verify & Continue"
+              onPress={handleVerify}
+              loading={verifying}
+              style={{ marginTop: spacing.lg }}
+            />
+
+            <Pressable
+              disabled={secondsLeft > 0 || sending}
+              onPress={handleSendOtp}
+              style={[styles.resendBtn, { paddingVertical: spacing.md, marginTop: spacing.sm }]}
+            >
+              <Text
+                style={[
+                  typography.caption,
+                  tabularNums,
+                  { fontWeight: '700', color: colors.brandRoyal },
+                ]}
+              >
+                {secondsLeft > 0
+                  ? `Resend OTP in ${secondsLeft}s`
+                  : 'Send / Resend Verification OTP'}
+              </Text>
+            </Pressable>
+          </SectionCard>
+        </View>
       </ScrollView>
-    </View>
+    </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
-  scroll: {
-    padding: SPACING.lg,
-  },
-  iconRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: SPACING.md,
-    marginBottom: SPACING.lg,
-  },
+  iconRow: { flexDirection: 'row', alignItems: 'center' },
   badge: {
     width: 48,
     height: 48,
-    borderRadius: 14,
-    backgroundColor: SHOPIXO_COLORS.brandSky,
+    borderRadius: 12,
     justifyContent: 'center',
     alignItems: 'center',
   },
-  title: {
-    ...TYPOGRAPHY.h3,
-    color: SHOPIXO_COLORS.textPrimary,
-  },
-  target: {
-    ...TYPOGRAPHY.bodyRegular,
-    color: SHOPIXO_COLORS.textSecondary,
-    marginTop: 2,
-  },
-  tabRow: {
-    flexDirection: 'row',
-    gap: SPACING.sm,
-    marginBottom: SPACING.md,
-  },
-  tab: {
-    flex: 1,
-    paddingVertical: SPACING.sm + 2,
-    borderRadius: RADIUS.md,
-    backgroundColor: SHOPIXO_COLORS.surfaceMuted,
-    alignItems: 'center',
-  },
-  tabActive: {
-    backgroundColor: SHOPIXO_COLORS.brandNavy,
-  },
-  tabText: {
-    ...TYPOGRAPHY.caption,
-    fontWeight: '700',
-    color: SHOPIXO_COLORS.textSecondary,
-  },
-  tabTextActive: {
-    color: SHOPIXO_COLORS.white,
-  },
-  infoBox: {
-    backgroundColor: SHOPIXO_COLORS.infoSoft,
-    padding: SPACING.md,
-    borderRadius: RADIUS.md,
-    marginBottom: SPACING.md,
-  },
-  infoText: {
-    ...TYPOGRAPHY.caption,
-    color: SHOPIXO_COLORS.info,
-  },
-  errorBox: {
-    backgroundColor: SHOPIXO_COLORS.dangerSoft,
-    padding: SPACING.md,
-    borderRadius: RADIUS.md,
-    marginBottom: SPACING.md,
-  },
-  errorText: {
-    ...TYPOGRAPHY.caption,
-    color: SHOPIXO_COLORS.danger,
-  },
-  label: {
-    ...TYPOGRAPHY.caption,
-    fontWeight: '700',
-    color: SHOPIXO_COLORS.textPrimary,
-    marginBottom: SPACING.xs,
-  },
+  tabRow: { flexDirection: 'row' },
+  tab: { flex: 1, alignItems: 'center', borderWidth: 1 },
   otpInput: {
     height: 54,
-    borderRadius: RADIUS.md,
     borderWidth: 1.5,
-    borderColor: SHOPIXO_COLORS.brandRoyal,
-    backgroundColor: SHOPIXO_COLORS.background,
     textAlign: 'center',
     fontSize: 22,
     fontWeight: '800',
     letterSpacing: 8,
-    color: SHOPIXO_COLORS.textPrimary,
   },
-  resendBtn: {
-    alignItems: 'center',
-    paddingVertical: SPACING.md,
-    marginTop: SPACING.sm,
-  },
-  resendText: {
-    ...TYPOGRAPHY.caption,
-    fontWeight: '700',
-    color: SHOPIXO_COLORS.brandRoyal,
-  },
+  resendBtn: { alignItems: 'center' },
 });

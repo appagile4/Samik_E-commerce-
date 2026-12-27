@@ -20,6 +20,8 @@ export interface DutyState {
   offerQueue: DeliveryJob[];
   activeBatchId: string | null;
   soundAlertsEnabled: boolean;
+  socketConnected: boolean;
+  lastSocketSyncAt: string | null;
 }
 
 const initialState: DutyState = {
@@ -32,6 +34,8 @@ const initialState: DutyState = {
   offerQueue: [],
   activeBatchId: null,
   soundAlertsEnabled: true,
+  socketConnected: false,
+  lastSocketSyncAt: null,
 };
 
 const dutySlice = createSlice({
@@ -90,6 +94,17 @@ const dutySlice = createSlice({
     setSoundAlertsEnabled(state, action: PayloadAction<boolean>) {
       state.soundAlertsEnabled = action.payload;
     },
+    setSocketStatus(
+      state,
+      action: PayloadAction<{ connected: boolean; syncedAt?: string | null }>,
+    ) {
+      state.socketConnected = action.payload.connected;
+      if (action.payload.syncedAt !== undefined) {
+        state.lastSocketSyncAt = action.payload.syncedAt;
+      } else if (action.payload.connected) {
+        state.lastSocketSyncAt = new Date().toISOString();
+      }
+    },
     resetDutyState(state) {
       state.dutyStatus = 'OFFLINE';
       state.isOnline = false;
@@ -97,6 +112,8 @@ const dutySlice = createSlice({
       state.incomingOffer = null;
       state.offerQueue = [];
       state.activeBatchId = null;
+      state.socketConnected = false;
+      state.lastSocketSyncAt = null;
     },
   },
 });
@@ -109,6 +126,7 @@ export const {
   dismissOffer,
   setActiveBatchId,
   setSoundAlertsEnabled,
+  setSocketStatus,
   resetDutyState,
 } = dutySlice.actions;
 

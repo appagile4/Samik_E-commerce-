@@ -1,7 +1,7 @@
 import { MapPin } from 'lucide-react-native';
-import React from 'react';
+import React, { memo } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
-import { RADIUS, SHOPIXO_COLORS, SPACING, TYPOGRAPHY } from '@/theme/tokens';
+import { useAppTheme } from '@/theme/useAppTheme';
 
 export interface MapStopMarker {
   id: string;
@@ -20,37 +20,47 @@ interface RouteMapViewProps {
   height?: number;
 }
 
-export function RouteMapView({ stops, height = 240 }: RouteMapViewProps) {
+export const RouteMapView = memo(function RouteMapView({
+  stops,
+  height = 240,
+}: RouteMapViewProps) {
+  const { colors, radius, spacing, typography, tabularNums } = useAppTheme();
+
   return (
-    <View style={[styles.container, { minHeight: height }]}>
-      <MapPin size={24} color={SHOPIXO_COLORS.brandRoyal} />
-      <Text style={styles.title}>Route Coordinates Overview (Native Maps on iOS/Android)</Text>
+    <View
+      style={[
+        styles.container,
+        {
+          minHeight: height,
+          padding: spacing.lg,
+          backgroundColor: colors.brandSky,
+          borderRadius: radius.lg,
+          borderColor: colors.brandBorder,
+          borderWidth: 1,
+          gap: spacing.xs,
+        },
+      ]}
+    >
+      <MapPin size={22} color={colors.brandRoyal} />
+      <Text style={[typography.body, { color: colors.textPrimary, textAlign: 'center' }]}>
+        Route Coordinates Overview (Native Maps on iOS &amp; Android)
+      </Text>
       {stops.map((s) => (
-        <Text key={s.id} style={styles.stopLine}>
+        <Text
+          key={s.id}
+          style={[typography.caption, tabularNums, { color: colors.textSecondary }]}
+        >
           • {s.title}: {s.lat.toFixed(4)}, {s.lng.toFixed(4)}
         </Text>
       ))}
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   container: {
     width: '100%',
-    padding: SPACING.lg,
-    backgroundColor: SHOPIXO_COLORS.brandSky,
-    borderRadius: RADIUS.lg,
     justifyContent: 'center',
     alignItems: 'center',
-    gap: SPACING.xs,
-  },
-  title: {
-    ...TYPOGRAPHY.body,
-    fontWeight: '700',
-    color: SHOPIXO_COLORS.brandNavy,
-  },
-  stopLine: {
-    ...TYPOGRAPHY.caption,
-    color: SHOPIXO_COLORS.textSecondary,
   },
 });
