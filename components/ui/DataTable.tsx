@@ -33,11 +33,11 @@ export function DataTable<T>({
     <div className="overflow-x-auto">
       <table className="w-full border-collapse text-left text-sm">
         <thead>
-          <tr className="border-b border-[var(--border-hairline)] bg-[var(--surface-muted)]/60">
+          <tr className="border-b border-[var(--border-hairline)] bg-[#F8FAFC]">
             {columns.map((col) => (
               <th
                 key={col.key}
-                className={`px-4 py-3 text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-secondary)] ${
+                className={`px-4 py-3 text-[11px] font-semibold uppercase tracking-wider text-[#64748B] ${
                   col.align === 'right' ? 'text-right' : 'text-left'
                 }`}
               >
@@ -46,14 +46,19 @@ export function DataTable<T>({
             ))}
           </tr>
         </thead>
-        <tbody className="divide-y divide-[var(--border-hairline)] bg-white">
+        <tbody className="divide-y divide-[#F1F5F9] bg-white">
           {data.map((row, idx) => (
-            <tr key={keyExtractor(row, idx)} className="hover:bg-[var(--surface-canvas)]/70">
+            <tr
+              key={keyExtractor(row, idx)}
+              className="transition-colors hover:bg-[#F8FAFC]"
+            >
               {columns.map((col) => (
                 <td
                   key={col.key}
-                  className={`px-4 py-3 text-[var(--ink-primary)] ${
-                    col.align === 'right' ? 'text-right tabular-nums' : 'text-left'
+                  className={`px-4 py-3.5 text-[var(--ink-primary)] ${
+                    col.align === 'right'
+                      ? 'whitespace-nowrap text-right tabular-nums font-medium'
+                      : 'text-left'
                   }`}
                 >
                   {col.render(row)}

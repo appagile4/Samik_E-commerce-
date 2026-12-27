@@ -74,7 +74,7 @@ export function BloggerWorkspaceView() {
   const [search, setSearch] = useState('');
   const [curPass, setCurPass] = useState('');
   const [newPass, setNewPass] = useState('');
-  const [secMsg, setSecMsg] = useState<string | null>(null);
+  const [secMsg, setSecMsg] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
 
   const viewParam =
     tab === 'DRAFTS'
@@ -140,9 +140,15 @@ export function BloggerWorkspaceView() {
       });
       setCurPass('');
       setNewPass('');
-      setSecMsg('Password updated cleanly.');
+      setSecMsg({ type: 'success', text: 'Your password has been updated.' });
     } catch (err) {
-      setSecMsg(err instanceof ApiClientError ? err.message : 'Unable to update password');
+      setSecMsg({
+        type: 'error',
+        text:
+          err instanceof ApiClientError
+            ? err.message
+            : 'Unable to update your password right now. Please try again.',
+      });
     }
   };
 
@@ -404,7 +410,18 @@ export function BloggerWorkspaceView() {
               <CardHeader title="Change Blogger Password" />
               <CardBody>
                 <form onSubmit={handlePasswordChange} className="space-y-3">
-                  {secMsg && <p className="text-xs font-bold text-[#0049C9]">{secMsg}</p>}
+                  {secMsg && (
+                    <p
+                      role={secMsg.type === 'error' ? 'alert' : 'status'}
+                      className={
+                        secMsg.type === 'error'
+                          ? 'rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700'
+                          : 'rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800'
+                      }
+                    >
+                      {secMsg.text}
+                    </p>
+                  )}
                   <input
                     type="password"
                     required

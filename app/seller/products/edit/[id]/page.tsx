@@ -47,6 +47,8 @@ function SellerEditProductContent() {
   const [isPublished, setIsPublished] = useState(true);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errMsg, setErrMsg] = useState<string | null>(null);
+  const [formErrors, setFormErrors] = useState<Record<string, string>>({});
+  const [variantErr, setVariantErr] = useState<string | null>(null);
 
   const allCategories = categoriesQuery.data ?? [];
   const rootCategories = allCategories.filter((c) => !c.parentCategoryId);
@@ -86,6 +88,39 @@ function SellerEditProductContent() {
     e.preventDefault();
     setFeedback(null);
     setErrMsg(null);
+    const nextErrors: Record<string, string> = {};
+    if (name.trim().length < 3) {
+      nextErrors.name = 'Product name must be at least 3 characters long.';
+    } else if (name.trim().length > 160) {
+      nextErrors.name = 'Product name cannot exceed 160 characters.';
+    }
+    if (description.trim().length < 15) {
+      nextErrors.description = 'Full description must be at least 15 characters long.';
+    }
+    if (!categoryId) {
+      nextErrors.categoryId = 'Please choose a product category.';
+    }
+    const mrp = Number(basePrice);
+    if (!Number.isFinite(mrp) || mrp < 1) {
+      nextErrors.basePrice = 'Base MRP must be at least NPR 1.';
+    }
+    if (discountPrice.trim()) {
+      const disc = Number(discountPrice);
+      if (!Number.isFinite(disc) || disc < 1) {
+        nextErrors.discountPrice = 'Discount price must be at least NPR 1.';
+      } else if (Number.isFinite(mrp) && disc > mrp) {
+        nextErrors.discountPrice = 'Discount price cannot exceed the Base MRP.';
+      }
+    }
+    if (!mainImageUrl.trim()) {
+      nextErrors.mainImageUrl = 'Main product photo is required.';
+    }
+    if (Object.keys(nextErrors).length > 0) {
+      setFormErrors(nextErrors);
+      setErrMsg('Please correct the highlighted fields below before saving.');
+      return;
+    }
+    setFormErrors({});
     try {
       await updateProduct({
         productId,
@@ -96,8 +131,8 @@ function SellerEditProductContent() {
           categoryId,
           subcategoryId: subcategoryId || null,
           brandId: brandId || null,
-          basePrice: Number(basePrice),
-          discountPrice: discountPrice ? Number(discountPrice) : undefined,
+          basePrice: mrp,
+          discountPrice: discountPrice.trim() ? Number(discountPrice) : null,
           mainImageUrl,
           vendorActive,
           isPublished,
@@ -113,15 +148,36 @@ function SellerEditProductContent() {
     e.preventDefault();
     if (!product) return;
     setErrMsg(null);
+    setVariantErr(null);
+    const vName = newVariant.variantName.trim();
+    const vSku = newVariant.sku.trim().toUpperCase();
+    const vPrice = Number(newVariant.sellingPrice || basePrice);
+    const vStock = Number(newVariant.stockQty);
+    if (vName.length < 1) {
+      setVariantErr('Please enter a variant label (for example, Blue / XL).');
+      return;
+    }
+    if (!/^[A-Za-z0-9][A-Za-z0-9-_]{2,63}$/.test(vSku)) {
+      setVariantErr('Variant SKU must be 3–64 characters using letters, numbers, hyphens, or underscores.');
+      return;
+    }
+    if (!Number.isFinite(vPrice) || vPrice < 1) {
+      setVariantErr('Variant selling price must be at least NPR 1.');
+      return;
+    }
+    if (!Number.isInteger(vStock) || vStock < 0) {
+      setVariantErr('Opening stock must be a whole number (0 or higher).');
+      return;
+    }
     try {
       const createdV = await addVariant({
         productId: product._id,
         data: {
-          sku: newVariant.sku.trim().toUpperCase(),
-          variantName: newVariant.variantName.trim(),
-          attributes: { variant: newVariant.variantName.trim() },
+          sku: vSku,
+          variantName: vName,
+          attributes: { variant: vName },
           originalPrice: Number(basePrice),
-          sellingPrice: Number(newVariant.sellingPrice || basePrice),
+          sellingPrice: vPrice,
           images: [mainImageUrl],
         },
       }).unwrap();
@@ -130,13 +186,13 @@ function SellerEditProductContent() {
         productId: product._id,
         variantId: createdV._id,
         sku: createdV.sku,
-        stockQty: Number(newVariant.stockQty),
+        stockQty: vStock,
         lowStockThreshold: 5,
       }).unwrap();
       setNewVariant({ variantName: '', sku: '', sellingPrice: 0, stockQty: 10 });
       setFeedback('New variant & stock balance added.');
     } catch (err) {
-      setErrMsg(extractRtkError(err));
+      setVariantErr(extractRtkError(err));
     }
   };
 
@@ -166,9 +222,24 @@ function SellerEditProductContent() {
               {errMsg}
             </div>
           )}
+          {(product.approvalStatus === 'REJECTED' || product.approvalStatus === 'SUSPENDED') &&
+            product.moderationReason && (
+              <div
+                role="alert"
+                className="rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-4 py-3 text-xs text-[#991B1B]"
+              >
+                <p className="font-extrabold">
+                  {product.approvalStatus === 'SUSPENDED'
+                    ? 'Product Listing Suspended by Admin'
+                    : 'Product Listing Rejected by Admin'}
+                </p>
+                <p className="mt-1 font-semibold">Reason: {product.moderationReason}</p>
+              </div>
+            )}
 
           <div className="grid gap-6 lg:grid-cols-[1.4fr_1fr]">
             <form
+              noValidate
               onSubmit={handleSaveProduct}
               className="rounded-2xl border border-[#E2E8F0] bg-white p-6 space-y-4"
             >
@@ -183,10 +254,13 @@ function SellerEditProductContent() {
               </div>
 
               <Input
-                label="Product Name"
-                required
+                label="Product Name *"
                 value={name}
-                onChange={(e) => setName(e.target.value)}
+                error={formErrors.name}
+                onChange={(e) => {
+                  setName(e.target.value);
+                  setFormErrors((prev) => ({ ...prev, name: '' }));
+                }}
               />
               <Input
                 label="Short Highlight"
@@ -195,15 +269,24 @@ function SellerEditProductContent() {
               />
               <div>
                 <label className="mb-1 block text-xs font-semibold text-[#0F172A]">
-                  Full Description
+                  Full Description *
                 </label>
                 <textarea
                   rows={4}
-                  required
                   value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                  className="w-full rounded-lg border border-[#E2E8F0] p-3 text-xs"
+                  onChange={(e) => {
+                    setDescription(e.target.value);
+                    setFormErrors((prev) => ({ ...prev, description: '' }));
+                  }}
+                  className={`w-full rounded-lg border p-3 text-xs focus:outline-none ${
+                    formErrors.description
+                      ? 'border-[#B91C1C]'
+                      : 'border-[#E2E8F0] focus:border-[#0049C9]'
+                  }`}
                 />
+                {formErrors.description && (
+                  <p className="mt-1 text-xs font-medium text-[#B91C1C]">{formErrors.description}</p>
+                )}
               </div>
 
               <div className="grid gap-4 sm:grid-cols-2">
@@ -298,26 +381,43 @@ function SellerEditProductContent() {
               </div>
               <div className="grid gap-4 sm:grid-cols-2">
                 <Input
-                  label="Base MRP (NPR)"
+                  label="Base MRP (NPR) *"
                   type="number"
-                  required
                   value={basePrice}
-                  onChange={(e) => setBasePrice(Number(e.target.value))}
+                  error={formErrors.basePrice}
+                  onChange={(e) => {
+                    setBasePrice(Number(e.target.value));
+                    setFormErrors((prev) => ({ ...prev, basePrice: '' }));
+                  }}
                 />
                 <Input
                   label="Discount Price (Optional)"
                   type="number"
                   value={discountPrice}
-                  onChange={(e) => setDiscountPrice(e.target.value)}
+                  error={formErrors.discountPrice}
+                  onChange={(e) => {
+                    setDiscountPrice(e.target.value);
+                    setFormErrors((prev) => ({ ...prev, discountPrice: '' }));
+                  }}
                 />
               </div>
 
-              <ImageUploadField
-                label="Main Product Photo"
-                value={mainImageUrl}
-                onChange={setMainImageUrl}
-                subFolder="seller-products"
-              />
+              <div>
+                <ImageUploadField
+                  label="Main Product Photo *"
+                  value={mainImageUrl}
+                  onChange={(url) => {
+                    setMainImageUrl(url);
+                    setFormErrors((prev) => ({ ...prev, mainImageUrl: '' }));
+                  }}
+                  subFolder="seller-products"
+                />
+                {formErrors.mainImageUrl && (
+                  <p className="mt-1 text-xs font-medium text-[#B91C1C]">
+                    {formErrors.mainImageUrl}
+                  </p>
+                )}
+              </div>
 
               <div className="grid gap-3 sm:grid-cols-2">
                 <label className="flex items-center justify-between rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2.5 text-xs font-semibold cursor-pointer">
@@ -373,41 +473,47 @@ function SellerEditProductContent() {
               </div>
 
               <form
+                noValidate
                 onSubmit={handleAddVariant}
                 className="rounded-2xl border border-[#E2E8F0] bg-white p-5 space-y-3"
               >
                 <h3 className="text-sm font-extrabold text-[#0F172A]">Add Variant SKU</h3>
+                {variantErr && (
+                  <div className="rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-xs font-semibold text-[#B91C1C]">
+                    {variantErr}
+                  </div>
+                )}
                 <Input
-                  label="Variant Name"
-                  required
+                  label="Variant Name *"
                   value={newVariant.variantName}
-                  onChange={(e) =>
-                    setNewVariant((p) => ({ ...p, variantName: e.target.value }))
-                  }
+                  onChange={(e) => {
+                    setNewVariant((p) => ({ ...p, variantName: e.target.value }));
+                    if (variantErr) setVariantErr(null);
+                  }}
                   placeholder="Blue / XL"
                 />
                 <Input
-                  label="Variant SKU"
-                  required
+                  label="Variant SKU *"
                   value={newVariant.sku}
-                  onChange={(e) => setNewVariant((p) => ({ ...p, sku: e.target.value }))}
+                  onChange={(e) => {
+                    setNewVariant((p) => ({ ...p, sku: e.target.value }));
+                    if (variantErr) setVariantErr(null);
+                  }}
                   placeholder={`${product.sku}-BLU-XL`}
                 />
                 <div className="grid grid-cols-2 gap-3">
                   <Input
-                    label="Selling Price"
+                    label="Selling Price *"
                     type="number"
-                    required
                     value={newVariant.sellingPrice || basePrice}
                     onChange={(e) =>
                       setNewVariant((p) => ({ ...p, sellingPrice: Number(e.target.value) }))
                     }
                   />
                   <Input
-                    label="Opening Stock"
+                    label="Opening Stock *"
                     type="number"
                     min={0}
-                    required
                     value={newVariant.stockQty}
                     onChange={(e) =>
                       setNewVariant((p) => ({ ...p, stockQty: Number(e.target.value) }))

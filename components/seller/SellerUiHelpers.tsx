@@ -4,18 +4,136 @@ import React from 'react';
 import Link from 'next/link';
 import type { LucideIcon } from 'lucide-react';
 import { Badge, type BadgeProps } from '@/components/ui/Badge';
+import { formatUserFriendlyErrorMessage } from '@/lib/api-client';
 import { cn } from '@/lib/utils';
+import type { ProductVariantRecord, SellerProductRecord } from '@/store/sellerApi';
 
-export function extractRtkError(err: unknown, fallback = 'Request failed'): string {
-  if (!err || typeof err !== 'object') return fallback;
-  if ('data' in err && err.data && typeof err.data === 'object') {
-    const d = err.data as { message?: string | string[]; error?: string };
-    if (Array.isArray(d.message)) return d.message.join(', ');
-    if (typeof d.message === 'string') return d.message;
-    if (typeof d.error === 'string') return d.error;
+export interface ResolvedSellerProductMeta {
+  productName: string;
+  variantLabel: string | null;
+  imageUrl: string | null;
+}
+
+/**
+ * Resolves seller inventory references (`variantId`, `productId`, fallback `sku`)
+ * into customer-facing product name, optional variant label, and image URL.
+ */
+export function buildSellerProductLookup(products: SellerProductRecord[]) {
+  const productById = new Map<string, SellerProductRecord>();
+  const variantById = new Map<
+    string,
+    { product: SellerProductRecord; variant: ProductVariantRecord }
+  >();
+  const bySku = new Map<
+    string,
+    { product: SellerProductRecord; variant?: ProductVariantRecord }
+  >();
+
+  for (const product of products) {
+    if (product._id) {
+      productById.set(product._id, product);
+    }
+    if (product.sku) {
+      bySku.set(product.sku.toLowerCase(), { product });
+    }
+    for (const variant of product.variants ?? []) {
+      if (variant._id) {
+        variantById.set(variant._id, { product, variant });
+      }
+      if (variant.sku) {
+        bySku.set(variant.sku.toLowerCase(), { product, variant });
+      }
+    }
   }
-  if ('message' in err && typeof (err as { message?: unknown }).message === 'string') {
-    return (err as { message: string }).message;
+
+  return (ref: {
+    productId?: string | null;
+    variantId?: string | null;
+    sku?: string | null;
+  }): ResolvedSellerProductMeta => {
+    const byVar = ref.variantId ? variantById.get(ref.variantId) : undefined;
+    const directProd = !byVar && ref.productId ? productById.get(ref.productId) : undefined;
+    const skuMatch =
+      !byVar && !directProd && ref.sku ? bySku.get(ref.sku.toLowerCase()) : undefined;
+
+    const product = byVar?.product ?? directProd ?? skuMatch?.product;
+    const variant = byVar?.variant ?? skuMatch?.variant;
+
+    const rawVariantName = variant?.variantName?.trim() || null;
+    const variantLabel =
+      rawVariantName &&
+      rawVariantName.toLowerCase() !== 'default' &&
+      rawVariantName !== product?.name
+        ? rawVariantName
+        : null;
+
+    const imageUrl =
+      variant?.images?.[0] || product?.mainImageUrl || product?.galleryImageUrls?.[0] || null;
+
+    return {
+      productName: product?.name || ref.sku || 'Product',
+      variantLabel,
+      imageUrl,
+    };
+  };
+}
+
+export function extractRtkError(
+  err: unknown,
+  fallback = 'Unable to complete your request. Please try again.',
+): string {
+  if (!err || typeof err !== 'object') return fallback;
+  const rtkErr = err as {
+    status?: unknown;
+    data?: {
+      message?: string | string[];
+      error?: string;
+      errors?: Array<{ constraints?: string[]; message?: string } | string>;
+    };
+    error?: string;
+    message?: string;
+  };
+  const numericStatus = typeof rtkErr.status === 'number' ? rtkErr.status : undefined;
+
+  if (rtkErr.status === 'FETCH_ERROR' || rtkErr.status === 'TIMEOUT_ERROR') {
+    return 'We are having trouble reaching our servers right now. Please check your connection and try again.';
+  }
+  if (rtkErr.status === 'PARSING_ERROR') {
+    return 'We received an unexpected response from the server. Please try again in a moment.';
+  }
+
+  if (rtkErr.data && typeof rtkErr.data === 'object') {
+    const errList = rtkErr.data.errors;
+    if (Array.isArray(errList) && errList.length > 0) {
+      const collected = errList
+        .slice(0, 3)
+        .map((item) => {
+          if (typeof item === 'string' && item.trim()) return item.trim();
+          if (item && typeof item === 'object') {
+            return item.constraints?.[0] || item.message || '';
+          }
+          return '';
+        })
+        .filter(Boolean);
+      if (collected.length > 0) {
+        return formatUserFriendlyErrorMessage(collected.join(' · '), numericStatus, fallback);
+      }
+    }
+    if (Array.isArray(rtkErr.data.message) && rtkErr.data.message.length > 0) {
+      return formatUserFriendlyErrorMessage(rtkErr.data.message[0], numericStatus, fallback);
+    }
+    if (typeof rtkErr.data.message === 'string' && rtkErr.data.message.trim()) {
+      return formatUserFriendlyErrorMessage(rtkErr.data.message, numericStatus, fallback);
+    }
+    if (typeof rtkErr.data.error === 'string' && rtkErr.data.error.trim()) {
+      return formatUserFriendlyErrorMessage(rtkErr.data.error, numericStatus, fallback);
+    }
+  }
+  if (typeof rtkErr.error === 'string' && rtkErr.error.trim()) {
+    return formatUserFriendlyErrorMessage(rtkErr.error, numericStatus, fallback);
+  }
+  if (typeof rtkErr.message === 'string' && rtkErr.message.trim()) {
+    return formatUserFriendlyErrorMessage(rtkErr.message, numericStatus, fallback);
   }
   return fallback;
 }

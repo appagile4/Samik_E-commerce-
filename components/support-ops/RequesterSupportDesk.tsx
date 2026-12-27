@@ -2,6 +2,7 @@
 
 import React, { useState } from 'react';
 import {
+  AlertCircle,
   BookOpen,
   CheckCircle2,
   Headphones,
@@ -10,10 +11,12 @@ import {
   Search,
   Send,
   Star,
+  X,
 } from 'lucide-react';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Card, CardBody, CardHeader } from '@/components/ui/Card';
+import { formatUserFriendlyErrorMessage } from '@/lib/api-client';
 import {
   useCreateMySupportOpsTicketMutation,
   useGetMySupportOpsTicketDetailQuery,
@@ -23,6 +26,7 @@ import {
   useReplyMySupportOpsTicketMutation,
   useSignSupportUploadMutation,
   useSubmitSupportCsatMutation,
+  validateSupportAttachmentFile,
 } from '@/store/supportOpsApi';
 
 export function RequesterSupportDesk({
@@ -48,7 +52,13 @@ export function RequesterSupportDesk({
   >([]);
   const [replyText, setReplyText] = useState('');
   const [csatRating, setCsatRating] = useState(5);
-  const [feedback, setFeedback] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<{
+    subject?: string;
+    orderNumber?: string;
+    description?: string;
+    attachments?: string;
+  }>({});
 
   const kbQuery = useGetPublicSupportKbQuery({ audience, search: kbSearch || undefined });
   const ticketsQuery = useGetMySupportOpsTicketsQuery(undefined, { pollingInterval: 20_000 });
@@ -95,6 +105,12 @@ export function RequesterSupportDesk({
           ];
 
   const handleUpload = async (file: File) => {
+    setFeedback(null);
+    const validationErr = validateSupportAttachmentFile(file, attachments.length);
+    if (validationErr) {
+      setFieldErrors((prev) => ({ ...prev, attachments: validationErr }));
+      return;
+    }
     try {
       const signed = await signUpload({ mimeType: file.type, sizeBytes: file.size }).unwrap();
       const fd = new FormData();
@@ -110,6 +126,7 @@ export function RequesterSupportDesk({
       });
       const json = (await res.json()) as { secure_url?: string; public_id?: string };
       if (!json.secure_url) throw new Error('Upload failed');
+      setFieldErrors((prev) => ({ ...prev, attachments: undefined }));
       setAttachments((prev) => [
         ...prev,
         {
@@ -121,33 +138,92 @@ export function RequesterSupportDesk({
         },
       ]);
     } catch {
-      setFeedback('Could not upload attachment right now.');
+      setFeedback({ type: 'error', text: 'Could not upload attachment right now. Please try again.' });
     }
   };
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     setFeedback(null);
+
+    const nextErrors: {
+      subject?: string;
+      orderNumber?: string;
+      description?: string;
+    } = {};
+    const cleanSubject = subject.trim();
+    const cleanDesc = description.trim();
+    const cleanOrder = orderNumber.trim().toUpperCase();
+
+    if (!cleanSubject) {
+      nextErrors.subject = 'Please enter a short issue summary.';
+    } else if (cleanSubject.length < 4) {
+      nextErrors.subject = 'Subject must be at least 4 characters long (excluding spaces).';
+    } else if (cleanSubject.length > 160) {
+      nextErrors.subject = 'Subject cannot exceed 160 characters.';
+    }
+
+    if (cleanOrder && !/^[A-Z0-9-]{4,40}$/.test(cleanOrder)) {
+      nextErrors.orderNumber =
+        'Order reference must be 4–40 letters, numbers, or hyphens (e.g. SHP-1001).';
+    }
+
+    if (!cleanDesc) {
+      nextErrors.description = 'Please describe your issue before submitting.';
+    } else if (cleanDesc.length < 5) {
+      nextErrors.description = 'Description must be at least 5 characters long (excluding spaces).';
+    } else if (cleanDesc.length > 4000) {
+      nextErrors.description = 'Description cannot exceed 4000 characters.';
+    }
+
+    if (Object.keys(nextErrors).length > 0) {
+      setFieldErrors(nextErrors);
+      setFeedback({
+        type: 'error',
+        text: 'Please correct the highlighted fields before submitting your ticket.',
+      });
+      return;
+    }
+
+    setFieldErrors({});
     try {
       const created = await createTicket({
-        subject,
+        subject: cleanSubject,
         category,
         priority,
-        orderNumber: orderNumber.trim() || undefined,
-        description,
-        attachments,
+        orderNumber: cleanOrder || undefined,
+        description: cleanDesc,
+        attachments: attachments.length > 0 ? attachments : undefined,
       }).unwrap();
       setSubject('');
       setDescription('');
       setOrderNumber('');
       setAttachments([]);
       setSelectedTicketId(created._id);
-      setFeedback(`Support ticket ${created.ticketNumber} created and routed cleanly.`);
+      setFeedback({
+        type: 'success',
+        text: `Support ticket ${created.ticketNumber} created and routed cleanly.`,
+      });
     } catch (err) {
-      setFeedback(
-        (err as { data?: { message?: string } })?.data?.message ||
-          'Unable to create support ticket.',
-      );
+      const data = (
+        err as {
+          data?: {
+            message?: string | string[];
+            errors?: Array<{ field?: string; constraints?: string[] }>;
+          };
+        }
+      )?.data;
+      const details = (data?.errors ?? []).flatMap((item) => item.constraints ?? []).filter(Boolean);
+      const rawMsg =
+        details.length > 0
+          ? details.slice(0, 3).join(' ')
+          : Array.isArray(data?.message)
+            ? data.message.join(' ')
+            : data?.message;
+      setFeedback({
+        type: 'error',
+        text: formatUserFriendlyErrorMessage(rawMsg, undefined, 'Unable to create support ticket right now.'),
+      });
     }
   };
 
@@ -156,8 +232,16 @@ export function RequesterSupportDesk({
   return (
     <div className="space-y-6">
       {feedback && (
-        <div className="rounded-xl border border-[#A7F3D0] bg-[#ECFDF5] px-4 py-2.5 text-xs font-bold text-[#065F46]">
-          {feedback}
+        <div
+          role={feedback.type === 'error' ? 'alert' : 'status'}
+          className={
+            feedback.type === 'error'
+              ? 'flex items-start gap-2 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-4 py-2.5 text-xs font-bold text-[#B91C1C]'
+              : 'rounded-xl border border-[#A7F3D0] bg-[#ECFDF5] px-4 py-2.5 text-xs font-bold text-[#065F46]'
+          }
+        >
+          {feedback.type === 'error' && <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />}
+          <span>{feedback.text}</span>
         </div>
       )}
 
@@ -170,7 +254,7 @@ export function RequesterSupportDesk({
               subtitle={`Routed directly to ${audience === 'SELLER' ? 'Seller Support' : audience === 'DELIVERY' ? 'Delivery Partner Support' : 'Customer Support'}`}
             />
             <CardBody>
-              <form onSubmit={handleCreate} className="space-y-3 text-xs">
+              <form noValidate onSubmit={handleCreate} className="space-y-3 text-xs">
                 <select
                   value={category}
                   onChange={(e) => setCategory(e.target.value)}
@@ -195,44 +279,107 @@ export function RequesterSupportDesk({
                     <option value="HIGH">High Priority</option>
                     <option value="URGENT">Urgent</option>
                   </select>
-                  <input
-                    value={orderNumber}
-                    onChange={(e) => setOrderNumber(e.target.value)}
-                    placeholder="Order / Ref # (optional)"
-                    className="rounded-xl border border-[#CBD5E1] px-3 py-2"
-                  />
+                  <div>
+                    <input
+                      value={orderNumber}
+                      onChange={(e) => {
+                        setOrderNumber(e.target.value);
+                        setFieldErrors((prev) => ({ ...prev, orderNumber: undefined }));
+                      }}
+                      placeholder="Order / Ref # (optional)"
+                      className={`w-full rounded-xl border px-3 py-2 ${
+                        fieldErrors.orderNumber ? 'border-[#DC2626] bg-[#FEF2F2]/40' : 'border-[#CBD5E1]'
+                      }`}
+                    />
+                    {fieldErrors.orderNumber && (
+                      <p role="alert" className="mt-1 text-[11px] font-semibold text-[#B91C1C]">
+                        {fieldErrors.orderNumber}
+                      </p>
+                    )}
+                  </div>
                 </div>
-                <input
-                  required
-                  minLength={4}
-                  value={subject}
-                  onChange={(e) => setSubject(e.target.value)}
-                  placeholder="Short issue summary *"
-                  className="w-full rounded-xl border border-[#CBD5E1] px-3 py-2 text-sm"
-                />
-                <textarea
-                  required
-                  minLength={5}
-                  rows={4}
-                  value={description}
-                  onChange={(e) => setDescription(e.target.value)}
-                  placeholder="Describe your issue clearly..."
-                  className="w-full rounded-xl border border-[#CBD5E1] p-3 text-xs"
-                />
+                <div>
+                  <input
+                    maxLength={160}
+                    value={subject}
+                    onChange={(e) => {
+                      setSubject(e.target.value);
+                      setFieldErrors((prev) => ({ ...prev, subject: undefined }));
+                    }}
+                    placeholder="Short issue summary *"
+                    className={`w-full rounded-xl border px-3 py-2 text-sm ${
+                      fieldErrors.subject ? 'border-[#DC2626] bg-[#FEF2F2]/40' : 'border-[#CBD5E1]'
+                    }`}
+                  />
+                  {fieldErrors.subject && (
+                    <p role="alert" className="mt-1 text-[11px] font-semibold text-[#B91C1C]">
+                      {fieldErrors.subject}
+                    </p>
+                  )}
+                </div>
+                <div>
+                  <textarea
+                    maxLength={4000}
+                    rows={4}
+                    value={description}
+                    onChange={(e) => {
+                      setDescription(e.target.value);
+                      setFieldErrors((prev) => ({ ...prev, description: undefined }));
+                    }}
+                    placeholder="Describe your issue clearly (min 5 characters)..."
+                    className={`w-full rounded-xl border p-3 text-xs ${
+                      fieldErrors.description ? 'border-[#DC2626] bg-[#FEF2F2]/40' : 'border-[#CBD5E1]'
+                    }`}
+                  />
+                  {fieldErrors.description && (
+                    <p role="alert" className="mt-1 text-[11px] font-semibold text-[#B91C1C]">
+                      {fieldErrors.description}
+                    </p>
+                  )}
+                </div>
+                {attachments.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {attachments.map((att, idx) => (
+                      <span
+                        key={`${att.url}-${idx}`}
+                        className="inline-flex items-center gap-1 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-1 text-[11px] font-semibold"
+                      >
+                        {att.name}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setAttachments((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          className="text-[#64748B] hover:text-[#DC2626]"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+                {fieldErrors.attachments && (
+                  <p role="alert" className="text-[11px] font-semibold text-[#B91C1C]">
+                    {fieldErrors.attachments}
+                  </p>
+                )}
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-semibold hover:bg-[#F1F5F9]">
-                    <Paperclip className="h-3.5 w-3.5" /> Attach Proof ({attachments.length})
+                    <Paperclip className="h-3.5 w-3.5" /> Attach Proof ({attachments.length}/6)
                     <input
                       type="file"
                       className="hidden"
+                      accept=".jpg,.jpeg,.png,.webp,.gif,.pdf,.txt,.csv"
                       onChange={(e) => {
                         const f = e.target.files?.[0];
+                        e.currentTarget.value = '';
                         if (f) void handleUpload(f);
                       }}
                     />
                   </label>
                   <Button type="submit" variant="primary" disabled={createState.isLoading}>
-                    <Headphones className="h-3.5 w-3.5" /> Submit Ticket
+                    <Headphones className="h-3.5 w-3.5" />{' '}
+                    {createState.isLoading ? 'Submitting...' : 'Submit Ticket'}
                   </Button>
                 </div>
               </form>

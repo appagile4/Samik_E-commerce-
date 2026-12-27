@@ -3,17 +3,52 @@
 import React, { useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
-import { Globe, Mail, MessageCircle, Share2, Smartphone } from "lucide-react";
+import { AlertCircle, Globe, Mail, MessageCircle, Share2, Smartphone } from "lucide-react";
+import { apiRequest, ApiClientError } from "@/lib/api-client";
 
 export function StorefrontFooter() {
   const [email, setEmail] = useState("");
+  const [submitting, setSubmitting] = useState(false);
   const [subscribed, setSubscribed] = useState(false);
+  const [errorMsg, setErrorMsg] = useState("");
 
-  const handleSubscribe = (e: React.FormEvent) => {
+  const handleSubscribe = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!email.trim()) return;
-    setSubscribed(true);
-    setEmail("");
+    const trimmed = email.trim();
+    if (!trimmed || submitting) return;
+
+    setSubmitting(true);
+    setSubscribed(false);
+    setErrorMsg("");
+
+    try {
+      await apiRequest<{ subscribed: boolean; email: string; message?: string }>(
+        "/newsletter/subscribe",
+        {
+          method: "POST",
+          skipAuth: true,
+          body: JSON.stringify({ email: trimmed, source: "website_footer" }),
+        },
+      );
+      setSubscribed(true);
+      setEmail("");
+    } catch (err) {
+      const isDuplicate =
+        err instanceof ApiClientError &&
+        (err.statusCode === 409 || err.errorCode === "NEWSLETTER_ALREADY_SUBSCRIBED");
+      const fallback = isDuplicate
+        ? "This email is already subscribed. Please use another email address."
+        : "Unable to subscribe right now. Please try again.";
+      const message =
+        err instanceof ApiClientError
+          ? err.message || fallback
+          : err instanceof Error && err.message
+            ? err.message
+            : fallback;
+      setErrorMsg(message);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -248,25 +283,41 @@ export function StorefrontFooter() {
               <input
                 type="email"
                 required
+                aria-label="Email address"
+                disabled={submitting}
                 value={email}
                 onChange={(e) => {
                   setEmail(e.target.value);
-                  setSubscribed(false);
+                  if (subscribed) setSubscribed(false);
+                  if (errorMsg) setErrorMsg("");
                 }}
                 placeholder="Enter your email"
-                className="h-9 min-w-0 flex-1 px-3 text-xs text-[#0F172A] placeholder:text-[#64748B] focus:outline-none"
+                className="h-9 min-w-0 flex-1 px-3 text-xs text-[#0F172A] placeholder:text-[#64748B] focus:outline-none disabled:opacity-60"
               />
               <button
                 type="submit"
-                className="bg-[#FFEA05] px-4 text-xs font-extrabold text-[#00266B] transition-colors hover:bg-[#F0D400] cursor-pointer"
+                disabled={submitting}
+                className="bg-[#FFEA05] px-4 text-xs font-extrabold text-[#00266B] transition-colors hover:bg-[#F0D400] cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                Subscribe
+                {submitting ? "Subscribing..." : "Subscribe"}
               </button>
             </form>
             {subscribed && (
-              <p className="mt-1.5 inline-flex items-center gap-1 text-[11px] text-[#FFEA05]">
-                <Mail className="h-3 w-3" />
+              <p
+                role="status"
+                className="mt-1.5 inline-flex items-center gap-1 text-[11px] text-[#FFEA05]"
+              >
+                <Mail className="h-3 w-3 shrink-0" />
                 Subscribed to Samik Shopping flash deals!
+              </p>
+            )}
+            {errorMsg && (
+              <p
+                role="alert"
+                className="mt-2 flex items-start gap-1.5 rounded-md border border-red-400/50 bg-red-950/60 px-2.5 py-1.5 text-[11px] font-medium text-red-200"
+              >
+                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-300" />
+                <span>{errorMsg}</span>
               </p>
             )}
           </div>

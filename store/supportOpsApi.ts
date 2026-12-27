@@ -1,4 +1,54 @@
+import { formatUserFriendlyErrorMessage } from '@/lib/api-client';
 import { sellerApi } from './sellerApi';
+
+export function extractSupportApiError(err: unknown, fallback: string): string {
+  const rtk = err as {
+    status?: number;
+    data?: {
+      message?: string | string[];
+      errors?: Array<{ field?: string; constraints?: string[] }>;
+    };
+    message?: string;
+  };
+  const payload = rtk?.data;
+  const fieldMsgs = (payload?.errors ?? []).flatMap((item) => item.constraints ?? []).filter(Boolean);
+  const statusCode = typeof rtk?.status === 'number' ? rtk.status : undefined;
+  if (fieldMsgs.length > 0) {
+    return formatUserFriendlyErrorMessage(fieldMsgs.slice(0, 3).join(' '), statusCode, fallback);
+  }
+  const raw = Array.isArray(payload?.message)
+    ? payload.message.join(' ')
+    : payload?.message || rtk?.message;
+  return formatUserFriendlyErrorMessage(raw, statusCode, fallback);
+}
+
+export const ALLOWED_SUPPORT_ATTACHMENT_MIMES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+  'application/pdf',
+  'text/plain',
+  'text/csv',
+]);
+
+export function validateSupportAttachmentFile(file: File, existingCount: number): string | null {
+  if (existingCount >= 6) {
+    return 'Maximum 6 attachments are allowed per ticket or message.';
+  }
+  const mime = (file.type || '').toLowerCase();
+  if (!ALLOWED_SUPPORT_ATTACHMENT_MIMES.has(mime)) {
+    return `Unsupported file "${file.name}". Allowed: JPG, PNG, WebP, GIF, PDF, TXT, or CSV.`;
+  }
+  if (file.size > 10 * 1024 * 1024) {
+    return `"${file.name}" exceeds the 10 MB attachment size limit.`;
+  }
+  if (/\.(exe|bat|cmd|sh|ps1|msi|js|vbs|html|htm|svg)$/i.test(file.name)) {
+    return `Executable or script files cannot be attached (${file.name}).`;
+  }
+  return null;
+}
 
 export interface SupportDepartmentItem {
   _id: string;
@@ -63,6 +113,30 @@ export interface SupportTicketOpsItem {
   resolutionSummary?: string | null;
   csatRating?: number | null;
   csatComment?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface SupportKnowledgeBaseItem {
+  _id: string;
+  slug: string;
+  title: string;
+  summary: string;
+  content: string;
+  audience: 'CUSTOMER' | 'SELLER' | 'DELIVERY' | 'INTERNAL';
+  departmentCode?: string;
+  category: string;
+  tags: string[];
+  steps?: string[];
+  replyTemplate?: string;
+  escalationCriteria?: string;
+  slaHint?: string;
+  isPublished?: boolean;
+  viewCount?: number;
+  helpfulCount?: number;
+  hasVotedHelpful?: boolean;
+  createdBy?: string;
+  updatedBy?: string;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -133,13 +207,17 @@ const enhanced = sellerApi.enhanceEndpoints({
 
 export const supportOpsApi = enhanced.injectEndpoints({
   endpoints: (builder) => ({
-    // Public KB
+    // Public KB & Departments
     getPublicSupportKb: builder.query<
       Array<{ _id: string; slug: string; title: string; summary: string; content: string; category: string }>,
       { audience: 'CUSTOMER' | 'SELLER' | 'DELIVERY'; search?: string; category?: string }
     >({
       query: ({ audience, search, category }) =>
         `/support-ops/kb/public?audience=${encodeURIComponent(audience)}&search=${encodeURIComponent(search || '')}&category=${encodeURIComponent(category || '')}`,
+    }),
+    getPublicSupportDepartments: builder.query<SupportDepartmentItem[], void>({
+      query: () => '/support-ops/departments/public',
+      providesTags: ['SupportOpsMeta'],
     }),
 
     // Requester Tickets (Customer / Seller / Delivery)
@@ -324,9 +402,73 @@ export const supportOpsApi = enhanced.injectEndpoints({
     lookupSupportEntity: builder.query<Record<string, unknown>, string>({
       query: (q) => `/support-ops/portal/lookup?q=${encodeURIComponent(q)}`,
     }),
-    getSupportPortalKb: builder.query<Array<Record<string, unknown>>, string | void>({
-      query: (search) =>
-        `/support-ops/portal/kb${search ? `?search=${encodeURIComponent(search)}` : ''}`,
+    getSupportPortalKb: builder.query<
+      SupportKnowledgeBaseItem[],
+      | {
+          search?: string;
+          category?: string;
+          audience?: string;
+          sort?: 'helpful' | 'popular' | 'recent';
+        }
+      | string
+      | void
+    >({
+      query: (arg) => {
+        if (typeof arg === 'string') {
+          return `/support-ops/portal/kb${arg ? `?search=${encodeURIComponent(arg)}` : ''}`;
+        }
+        const sp = new URLSearchParams();
+        if (arg?.search?.trim()) sp.set('search', arg.search.trim());
+        if (arg?.category && arg.category !== 'ALL') sp.set('category', arg.category);
+        if (arg?.audience && arg.audience !== 'ALL') sp.set('audience', arg.audience);
+        if (arg?.sort) sp.set('sort', arg.sort);
+        const qs = sp.toString();
+        return `/support-ops/portal/kb${qs ? `?${qs}` : ''}`;
+      },
+      providesTags: ['SupportOpsMeta'],
+    }),
+    upsertSupportPortalKb: builder.mutation<
+      SupportKnowledgeBaseItem,
+      {
+        slug?: string;
+        title: string;
+        summary: string;
+        content: string;
+        audience: 'CUSTOMER' | 'SELLER' | 'DELIVERY' | 'INTERNAL';
+        departmentCode?: string;
+        category?: string;
+        tags?: string[];
+        steps?: string[];
+        replyTemplate?: string;
+        escalationCriteria?: string;
+        slaHint?: string;
+        isPublished?: boolean;
+      }
+    >({
+      query: (body) => ({ url: '/support-ops/portal/kb', method: 'PUT', body }),
+      invalidatesTags: ['SupportOpsMeta'],
+    }),
+    recordSupportPortalKbView: builder.mutation<
+      { _id: string; slug: string; viewCount: number; helpfulCount: number },
+      string
+    >({
+      query: (id) => ({ url: `/support-ops/portal/kb/${encodeURIComponent(id)}/view`, method: 'POST' }),
+    }),
+    toggleSupportPortalKbHelpful: builder.mutation<
+      {
+        _id: string;
+        slug: string;
+        viewCount: number;
+        helpfulCount: number;
+        hasVotedHelpful: boolean;
+      },
+      string
+    >({
+      query: (id) => ({
+        url: `/support-ops/portal/kb/${encodeURIComponent(id)}/helpful`,
+        method: 'POST',
+      }),
+      invalidatesTags: ['SupportOpsMeta'],
     }),
 
     // Super Admin Support Management
@@ -509,10 +651,12 @@ export const supportOpsApi = enhanced.injectEndpoints({
       providesTags: ['SupportOpsLogs'],
     }),
   }),
+  overrideExisting: true,
 });
 
 export const {
   useGetPublicSupportKbQuery,
+  useGetPublicSupportDepartmentsQuery,
   useGetMySupportOpsTicketsQuery,
   useGetMySupportOpsTicketDetailQuery,
   useCreateMySupportOpsTicketMutation,
@@ -531,7 +675,11 @@ export const {
   useUpdateSupportTicketWorkflowMutation,
   useSubmitSupportInvestigationMutation,
   useLookupSupportEntityQuery,
+  useLazyLookupSupportEntityQuery,
   useGetSupportPortalKbQuery,
+  useUpsertSupportPortalKbMutation,
+  useRecordSupportPortalKbViewMutation,
+  useToggleSupportPortalKbHelpfulMutation,
   useGetAdminSupportOverviewQuery,
   useGetAdminSupportStaffQuery,
   useCreateAdminSupportStaffMutation,

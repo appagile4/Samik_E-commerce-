@@ -41,7 +41,14 @@ import {
   OrderStatusTracker,
 } from '@/components/orders/OrderStatusTracker';
 import type { AuthUser, CustomerAddress } from '@/lib/types';
-import { formatNpr, resolveDeliveryHubFromPinCode } from '@/lib/utils';
+import {
+  formatNpr,
+  normalizeCustomerPhoneInput,
+  resolveDeliveryHubFromPinCode,
+  validateCustomerProfileForm,
+  type CustomerProfileFieldErrors,
+  type CustomerProfileFormInput,
+} from '@/lib/utils';
 import { useWishlist } from '@/lib/wishlist';
 
 export interface CustomerProfileData {
@@ -92,47 +99,143 @@ export function ProfileEditorSection({
   onSaved: () => Promise<void>;
 }) {
   const { updateUser } = useAppContext();
+  const initialGender: CustomerProfileFormInput['gender'] =
+    profile?.gender || 'PREFER_NOT_TO_SAY';
+  const initialLanguage: CustomerProfileFormInput['preferredLanguage'] =
+    profile?.preferredLanguage || 'en';
+
   const [editing, setEditing] = useState(false);
   const [fullName, setFullName] = useState(profile?.fullName || user.fullName || '');
   const [phone, setPhone] = useState(profile?.phone || user.phone || '');
   const [gender, setGender] = useState<'MALE' | 'FEMALE' | 'OTHER' | 'PREFER_NOT_TO_SAY'>(
-    profile?.gender || 'PREFER_NOT_TO_SAY',
+    initialGender as 'MALE' | 'FEMALE' | 'OTHER' | 'PREFER_NOT_TO_SAY',
   );
   const [preferredLanguage, setPreferredLanguage] = useState<'en' | 'ne'>(
-    profile?.preferredLanguage || 'en',
+    initialLanguage as 'en' | 'ne',
   );
   const [avatarUrl, setAvatarUrl] = useState(profile?.avatarUrl || '');
+  const [fieldErrors, setFieldErrors] = useState<CustomerProfileFieldErrors>({});
+  const [touched, setTouched] = useState<
+    Partial<Record<keyof CustomerProfileFieldErrors, boolean>>
+  >({});
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
+  const validateSingleField = (
+    field: keyof CustomerProfileFieldErrors,
+    nextValues: CustomerProfileFormInput,
+  ) => {
+    const allErrors = validateCustomerProfileForm(nextValues);
+    setFieldErrors((prev) => ({
+      ...prev,
+      [field]: allErrors[field],
+    }));
+  };
+
+  const getCurrentFormValues = (
+    overrides?: Partial<CustomerProfileFormInput>,
+  ): CustomerProfileFormInput => ({
+    fullName,
+    phone,
+    gender,
+    preferredLanguage,
+    avatarUrl,
+    ...overrides,
+  });
+
+  const handleFieldBlur = (field: keyof CustomerProfileFieldErrors) => {
+    if (!editing) return;
+    setTouched((prev) => ({ ...prev, [field]: true }));
+    validateSingleField(field, getCurrentFormValues());
+  };
+
+  const handleCancelEdit = () => {
+    setFullName(profile?.fullName || user.fullName || '');
+    setPhone(profile?.phone || user.phone || '');
+    setGender(profile?.gender || 'PREFER_NOT_TO_SAY');
+    setPreferredLanguage(profile?.preferredLanguage || 'en');
+    setAvatarUrl(profile?.avatarUrl || '');
+    setFieldErrors({});
+    setTouched({});
+    setMsg(null);
+    setEditing(false);
+  };
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    setBusy(true);
     setMsg(null);
+    const currentValues = getCurrentFormValues();
+    setTouched({
+      fullName: true,
+      phone: true,
+      gender: true,
+      preferredLanguage: true,
+      avatarUrl: true,
+    });
+
+    const validationErrors = validateCustomerProfileForm(currentValues);
+    setFieldErrors(validationErrors);
+    if (Object.values(validationErrors).some(Boolean)) {
+      setMsg({
+        type: 'err',
+        text: 'Please fix the highlighted profile fields before saving.',
+      });
+      return;
+    }
+
+    setBusy(true);
     try {
+      const normalizedPhone = normalizeCustomerPhoneInput(phone);
       const payload: Record<string, unknown> = {
         fullName: fullName.trim(),
         gender,
         preferredLanguage,
       };
-      if (phone.trim()) payload.phone = phone.trim();
+      if (normalizedPhone) payload.phone = normalizedPhone;
       if (avatarUrl.trim()) payload.avatarUrl = avatarUrl.trim();
 
       const updated = await apiRequest<CustomerProfileData>('/users/me', {
         method: 'PUT',
         body: JSON.stringify(payload),
       });
+      setPhone(updated.phone ?? normalizedPhone);
+      setFullName(updated.fullName || fullName.trim());
       updateUser({
         fullName: updated.fullName || fullName.trim(),
-        phone: updated.phone ?? (phone.trim() || null),
+        phone: updated.phone ?? (normalizedPhone || null),
       });
       await onSaved();
+      setFieldErrors({});
+      setTouched({});
       setEditing(false);
       setMsg({ type: 'ok', text: 'Profile information updated cleanly.' });
     } catch (err) {
+      if (err instanceof ApiClientError && Array.isArray(err.errors) && err.errors.length > 0) {
+        const mapped: CustomerProfileFieldErrors = {};
+        for (const item of err.errors) {
+          if (item && typeof item === 'object' && 'field' in item && 'constraints' in item) {
+            const f = String((item as { field?: unknown }).field || '');
+            const c = (item as { constraints?: unknown }).constraints;
+            const firstMsg = Array.isArray(c) && typeof c[0] === 'string' ? c[0] : '';
+            if (
+              firstMsg &&
+              (f === 'fullName' ||
+                f === 'phone' ||
+                f === 'gender' ||
+                f === 'preferredLanguage' ||
+                f === 'avatarUrl')
+            ) {
+              mapped[f] = firstMsg;
+            }
+          }
+        }
+        if (Object.keys(mapped).length > 0) {
+          setFieldErrors((prev) => ({ ...prev, ...mapped }));
+        }
+      }
       setMsg({
         type: 'err',
-        text: err instanceof ApiClientError ? err.message : 'Unable to save profile changes',
+        text: err instanceof ApiClientError ? err.message : 'Unable to save profile changes.',
       });
     } finally {
       setBusy(false);
@@ -146,18 +249,18 @@ export function ProfileEditorSection({
         subtitle="Manage your Samik Shopping name, contact number, gender, and preferences"
         action={
           !editing ? (
-            <Button size="sm" variant="outline" onClick={() => setEditing(true)}>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setMsg(null);
+                setEditing(true);
+              }}
+            >
               <Edit3 className="h-3.5 w-3.5" /> Edit Profile
             </Button>
           ) : (
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => {
-                setEditing(false);
-                setMsg(null);
-              }}
-            >
+            <Button size="sm" variant="ghost" onClick={handleCancelEdit}>
               <X className="h-3.5 w-3.5" /> Cancel
             </Button>
           )
@@ -166,6 +269,7 @@ export function ProfileEditorSection({
       <CardBody className="space-y-5">
         {msg && (
           <div
+            role={msg.type === 'err' ? 'alert' : 'status'}
             className={`rounded-md border px-4 py-2.5 text-xs font-semibold ${
               msg.type === 'ok'
                 ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
@@ -176,19 +280,48 @@ export function ProfileEditorSection({
           </div>
         )}
 
-        <form onSubmit={handleSave} className="space-y-5">
+        <form onSubmit={handleSave} noValidate className="space-y-5">
           <div className="grid gap-4 sm:grid-cols-2">
             <Input
+              name="fullName"
               label="Full Name"
               value={fullName}
-              onChange={(e) => setFullName(e.target.value)}
+              maxLength={80}
+              aria-invalid={Boolean(fieldErrors.fullName)}
+              error={fieldErrors.fullName}
+              hint={editing ? '2–80 characters (letters and spaces)' : undefined}
+              onBlur={() => handleFieldBlur('fullName')}
+              onChange={(e) => {
+                const next = e.target.value;
+                setFullName(next);
+                if (touched.fullName || fieldErrors.fullName) {
+                  validateSingleField('fullName', getCurrentFormValues({ fullName: next }));
+                }
+              }}
               disabled={!editing}
               required
             />
             <Input
+              name="phone"
+              type="tel"
               label="Mobile Number (with country code)"
               value={phone}
-              onChange={(e) => setPhone(e.target.value)}
+              maxLength={20}
+              aria-invalid={Boolean(fieldErrors.phone)}
+              error={fieldErrors.phone}
+              hint={
+                editing
+                  ? 'Optional. Format: +9779801234567 or 9801234567'
+                  : undefined
+              }
+              onBlur={() => handleFieldBlur('phone')}
+              onChange={(e) => {
+                const next = e.target.value;
+                setPhone(next);
+                if (touched.phone || fieldErrors.phone) {
+                  validateSingleField('phone', getCurrentFormValues({ phone: next }));
+                }
+              }}
               placeholder="+9779801234567"
               disabled={!editing}
             />
@@ -208,18 +341,41 @@ export function ProfileEditorSection({
             </div>
 
             <div className="space-y-1.5">
-              <label className="block text-xs font-semibold uppercase tracking-wide text-[var(--ink-secondary)]">
+              <label
+                htmlFor="profile-preferred-language"
+                className="block text-xs font-semibold uppercase tracking-wide text-[var(--ink-secondary)]"
+              >
                 Preferred Language
               </label>
               <select
+                id="profile-preferred-language"
                 value={preferredLanguage}
-                onChange={(e) => setPreferredLanguage(e.target.value as 'en' | 'ne')}
+                aria-invalid={Boolean(fieldErrors.preferredLanguage)}
+                onChange={(e) => {
+                  const next = e.target.value as 'en' | 'ne';
+                  setPreferredLanguage(next);
+                  if (touched.preferredLanguage || fieldErrors.preferredLanguage) {
+                    validateSingleField(
+                      'preferredLanguage',
+                      getCurrentFormValues({ preferredLanguage: next }),
+                    );
+                  }
+                }}
                 disabled={!editing}
-                className="h-10 w-full rounded-md border border-[var(--border-hairline)] bg-white px-3 text-sm disabled:bg-[#F8FAFC]"
+                className={`h-10 w-full rounded-md border bg-white px-3 text-sm disabled:bg-[#F8FAFC] ${
+                  fieldErrors.preferredLanguage
+                    ? 'border-[#b91c1c]'
+                    : 'border-[var(--border-hairline)]'
+                }`}
               >
                 <option value="en">English</option>
                 <option value="ne">Nepali</option>
               </select>
+              {fieldErrors.preferredLanguage && (
+                <p className="text-xs font-medium text-[#b91c1c]">
+                  {fieldErrors.preferredLanguage}
+                </p>
+              )}
             </div>
           </div>
 
@@ -249,29 +405,47 @@ export function ProfileEditorSection({
                     name="gender"
                     value={opt.value}
                     checked={gender === opt.value}
-                    onChange={() => setGender(opt.value)}
+                    onChange={() => {
+                      setGender(opt.value);
+                      if (touched.gender || fieldErrors.gender) {
+                        validateSingleField('gender', getCurrentFormValues({ gender: opt.value }));
+                      }
+                    }}
                     disabled={!editing}
                   />
                   {opt.label}
                 </label>
               ))}
             </div>
+            {fieldErrors.gender && (
+              <p className="text-xs font-medium text-[#b91c1c]">{fieldErrors.gender}</p>
+            )}
           </div>
 
           {editing && (
-            <ImageUploadField
-              label="Profile Photo (Optional)"
-              value={avatarUrl}
-              onChange={setAvatarUrl}
-              subFolder="avatars"
-              previewShape="square"
-              hint="Upload JPG, PNG, or WebP profile photo (max 10 MB)"
-            />
+            <div className="space-y-1.5">
+              <ImageUploadField
+                label="Profile Photo (Optional)"
+                value={avatarUrl}
+                onChange={(nextUrl) => {
+                  setAvatarUrl(nextUrl);
+                  if (touched.avatarUrl || fieldErrors.avatarUrl) {
+                    validateSingleField('avatarUrl', getCurrentFormValues({ avatarUrl: nextUrl }));
+                  }
+                }}
+                subFolder="avatars"
+                previewShape="square"
+                hint="Upload JPG, PNG, or WebP profile photo (max 10 MB)"
+              />
+              {fieldErrors.avatarUrl && (
+                <p className="text-xs font-medium text-[#b91c1c]">{fieldErrors.avatarUrl}</p>
+              )}
+            </div>
           )}
 
           {editing && (
             <div className="flex justify-end gap-2 pt-2">
-              <Button type="button" variant="outline" onClick={() => setEditing(false)}>
+              <Button type="button" variant="outline" onClick={handleCancelEdit}>
                 Cancel
               </Button>
               <Button type="submit" loading={busy}>
@@ -780,7 +954,7 @@ export function AccountSecuritySection({
   const handlePasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (password !== confirmPassword) {
-      setFeedback({ type: 'err', text: 'Password and confirm password do not match.' });
+      setFeedback({ type: 'err', text: 'Password and confirmation password do not match.' });
       return;
     }
     setBusy(true);
@@ -903,7 +1077,24 @@ export function AccountSecuritySection({
             </p>
           </div>
           <div className="flex gap-2">
-            <Button size="sm" variant="outline" onClick={() => void onLogoutAll()}>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={async () => {
+                setFeedback(null);
+                try {
+                  await onLogoutAll();
+                } catch (err) {
+                  setFeedback({
+                    type: 'err',
+                    text:
+                      err instanceof ApiClientError
+                        ? err.message
+                        : 'Unable to sign out across all devices right now. Please try again.',
+                  });
+                }
+              }}
+            >
               <LogOut className="h-3.5 w-3.5" /> Logout All Devices
             </Button>
             {!profile?.deletionRequested ? (
@@ -911,8 +1102,23 @@ export function AccountSecuritySection({
                 size="sm"
                 variant="danger"
                 onClick={async () => {
-                  await apiRequest('/users/me/deletion-request', { method: 'POST' });
-                  await onProfileUpdated();
+                  setFeedback(null);
+                  try {
+                    await apiRequest('/users/me/deletion-request', { method: 'POST' });
+                    await onProfileUpdated();
+                    setFeedback({
+                      type: 'ok',
+                      text: 'Your account deletion request has been submitted.',
+                    });
+                  } catch (err) {
+                    setFeedback({
+                      type: 'err',
+                      text:
+                        err instanceof ApiClientError
+                          ? err.message
+                          : 'Unable to submit your account deletion request right now. Please try again.',
+                    });
+                  }
                 }}
               >
                 <UserCheck className="h-3.5 w-3.5" /> Request Account Deletion

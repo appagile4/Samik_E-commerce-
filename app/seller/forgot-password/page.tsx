@@ -51,7 +51,8 @@ export default function SellerForgotPasswordPage() {
         }),
       });
       if (!res.resetToken) {
-        throw new Error('Verification succeeded but reset token missing.');
+        setErrorMsg('Verification could not be completed. Please request a new verification code.');
+        return;
       }
       setResetToken(res.resetToken);
       setStep('RESET');
@@ -59,9 +60,7 @@ export default function SellerForgotPasswordPage() {
       setErrorMsg(
         err instanceof ApiClientError
           ? err.message
-          : err instanceof Error
-            ? err.message
-            : 'Invalid or expired OTP',
+          : 'The verification code is incorrect or expired. Please try again.',
       );
     } finally {
       setBusy(false);
@@ -71,8 +70,14 @@ export default function SellerForgotPasswordPage() {
   const handleResetPassword = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+    if (!/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,64}$/.test(password)) {
+      setErrorMsg(
+        'Password must be 8–64 characters and include uppercase, lowercase, a number, and a special character.',
+      );
+      return;
+    }
     if (password !== confirmPassword) {
-      setErrorMsg('Passwords do not match.');
+      setErrorMsg('New password and confirmation password do not match.');
       return;
     }
     setBusy(true);
@@ -156,11 +161,11 @@ export default function SellerForgotPasswordPage() {
         )}
 
         {step === 'RESET' && (
-          <form onSubmit={handleResetPassword} className="mt-5 space-y-4">
+          <form noValidate onSubmit={handleResetPassword} className="mt-5 space-y-4">
             <Input
               label="New Strong Password"
               type="password"
-              required
+              enablePasswordToggle
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="Min 8 chars, upper, lower, number & symbol"
@@ -168,7 +173,7 @@ export default function SellerForgotPasswordPage() {
             <Input
               label="Confirm New Password"
               type="password"
-              required
+              enablePasswordToggle
               value={confirmPassword}
               onChange={(e) => setConfirmPassword(e.target.value)}
               placeholder="Repeat password"

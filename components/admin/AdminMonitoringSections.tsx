@@ -3,16 +3,17 @@
 import React, { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  Activity,
   AlertTriangle,
   Banknote,
   Boxes,
   CheckCircle2,
   ClipboardCheck,
+  ExternalLink,
   Eye,
   Headphones,
   Layers,
   MapPin,
+  MessageSquare,
   RefreshCw,
   ScrollText,
   Settings2,
@@ -24,6 +25,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { Badge } from '@/components/ui/Badge';
+import { BottomSheetModal } from '@/components/ui/BottomSheetModal';
 import { Button } from '@/components/ui/Button';
 import { Card, CardBody, CardHeader } from '@/components/ui/Card';
 import { DataTable } from '@/components/ui/DataTable';
@@ -33,6 +35,8 @@ import {
   paginateSlice,
   type PaginationMeta,
 } from '@/components/ui/PaginationBar';
+import { AdminRejectRiderModal } from '@/components/admin/AdminRejectRiderModal';
+import { AdminRiderDetailsModal } from '@/components/admin/AdminRiderDetailsModal';
 import { apiRequest, ApiClientError } from '@/lib/api-client';
 import { formatNpr } from '@/lib/utils';
 
@@ -55,6 +59,7 @@ export type AdminSectionKey =
   | 'GL_GATEWAYS'
   | 'RETURNS_QC'
   | 'DELIVERY_COMP'
+  | 'DEPOSIT_REFUNDS'
   | 'ADS_ADMIN'
   | 'POLICIES_GOVERNANCE'
   | 'SUPPORT_MANAGEMENT'
@@ -63,7 +68,12 @@ export type AdminSectionKey =
   | 'ADMIN_NOTIFICATIONS';
 
 interface GatewayHealthResp {
-  services: Array<{ service: string; status: 'UP' | 'DEGRADED' | 'DOWN' }>;
+  services: Array<{
+    service: string;
+    status: 'UP' | 'DEGRADED' | 'DOWN';
+    checkedAt?: string;
+  }>;
+  checkedAt?: string;
 }
 
 interface AnalyticsOverviewResp {
@@ -87,11 +97,20 @@ interface AdminProductsResp {
     discountPrice?: number | null;
     mainImageUrl?: string;
     approvalStatus: string;
+    moderationReason?: string | null;
     createdAt?: string;
   }>;
   countsByStatus: Record<string, number>;
   meta?: PaginationMeta;
 }
+
+const PRODUCT_REJECTION_REASON_PRESETS = [
+  'Blurry or incomplete product images',
+  'Inaccurate or misleading title/description',
+  'Incorrect category or brand selected',
+  'Pricing, MRP, or tax details mismatch',
+  'Counterfeit, restricted, or prohibited item',
+] as const;
 
 interface AdminFinanceOverviewResp {
   sqlAvailable: boolean;
@@ -177,14 +196,39 @@ export function SqlDegradedNotice({ visible }: { visible: boolean }) {
 export function OverviewMonitoringSection({
   pendingSellersCount,
   approvedSellersCount,
+  onNavigate,
 }: {
   pendingSellersCount: number;
   approvedSellersCount: number;
+  onNavigate?: (key: AdminSectionKey) => void;
 }) {
   const healthQuery = useQuery({
     queryKey: ['admin-services-health'],
-    queryFn: () => apiRequest<GatewayHealthResp>('/gateway/services-health', { skipAuth: true }),
+    queryFn: () =>
+      apiRequest<GatewayHealthResp>(`/gateway/services-health?t=${Date.now()}`, {
+        skipAuth: true,
+        cache: 'no-store',
+      }),
+    staleTime: 0,
+    refetchOnMount: 'always',
   });
+
+  const services = healthQuery.data?.services ?? [];
+  const upServicesCount = services.filter((svc) => svc.status === 'UP').length;
+  const lastCheckedIso =
+    healthQuery.data?.checkedAt ??
+    (healthQuery.dataUpdatedAt ? new Date(healthQuery.dataUpdatedAt).toISOString() : null);
+  const lastCheckedLabel = lastCheckedIso
+    ? new Date(lastCheckedIso).toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      })
+    : null;
+  const healthErrorMessage =
+    healthQuery.error instanceof ApiClientError || healthQuery.error instanceof Error
+      ? healthQuery.error.message
+      : 'Unable to refresh microservices health status right now. Please try again.';
 
   const analyticsQuery = useQuery({
     queryKey: ['admin-superadmin-analytics'],
@@ -224,65 +268,111 @@ export function OverviewMonitoringSection({
       <SqlDegradedNotice visible={analyticsQuery.data?.sqlAvailable === false} />
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
-        <Card>
+        <Card className="border-t-2 border-t-[#B47B00]">
           <CardBody className="p-4">
-            <p className="text-[11px] font-semibold uppercase text-[var(--ink-secondary)]">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-[var(--ink-secondary)]">
               Pending Seller Approvals
             </p>
-            <p className="mt-1 text-2xl font-extrabold text-[#B47B00]">{pendingSellersCount}</p>
-            <p className="text-[11px] text-[var(--ink-muted)]">Awaiting Admin KYC sign-off</p>
+            <p className="mt-1.5 text-2xl font-extrabold tabular-nums text-[#B47B00]">
+              {pendingSellersCount}
+            </p>
+            <div className="mt-1 flex items-center justify-between gap-2">
+              <p className="text-[11px] text-[var(--ink-muted)]">Awaiting Admin KYC sign-off</p>
+              {onNavigate ? (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('SELLERS_KYC')}
+                  className="text-[11px] font-semibold text-[#0049C9] hover:underline cursor-pointer shrink-0"
+                >
+                  Review →
+                </button>
+              ) : null}
+            </div>
           </CardBody>
         </Card>
-        <Card>
+        <Card className="border-t-2 border-t-[#16A34A]">
           <CardBody className="p-4">
-            <p className="text-[11px] font-semibold uppercase text-[var(--ink-secondary)]">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-[var(--ink-secondary)]">
               Live Approved Sellers
             </p>
-            <p className="mt-1 text-2xl font-extrabold text-[#16A34A]">
+            <p className="mt-1.5 text-2xl font-extrabold tabular-nums text-[#16A34A]">
               {Math.max(approvedSellersCount, activeStoresCount)}
             </p>
-            <p className="text-[11px] text-[var(--ink-muted)]">
+            <p className="mt-1 text-[11px] text-[var(--ink-muted)]">
               KYC approved: {approvedSellersCount} · Active stores: {activeStoresCount}
             </p>
           </CardBody>
         </Card>
-        <Card>
+        <Card className="border-t-2 border-t-[#0049C9]">
           <CardBody className="p-4">
-            <p className="text-[11px] font-semibold uppercase text-[var(--ink-secondary)]">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-[var(--ink-secondary)]">
               Pending Product Reviews
             </p>
-            <p className="mt-1 text-2xl font-extrabold text-[#0049C9]">
+            <p className="mt-1.5 text-2xl font-extrabold tabular-nums text-[#0049C9]">
               {productsQuery.data?.countsByStatus?.PENDING ?? 0}
             </p>
-            <p className="text-[11px] text-[var(--ink-muted)]">
-              Approved catalog: {productsQuery.data?.countsByStatus?.APPROVED ?? 0}
-            </p>
+            <div className="mt-1 flex items-center justify-between gap-2">
+              <p className="text-[11px] text-[var(--ink-muted)]">
+                Approved catalog: {productsQuery.data?.countsByStatus?.APPROVED ?? 0}
+              </p>
+              {onNavigate ? (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('PRODUCTS')}
+                  className="text-[11px] font-semibold text-[#0049C9] hover:underline cursor-pointer shrink-0"
+                >
+                  Queue →
+                </button>
+              ) : null}
+            </div>
           </CardBody>
         </Card>
-        <Card>
+        <Card className="border-t-2 border-t-slate-400">
           <CardBody className="p-4">
-            <p className="text-[11px] font-semibold uppercase text-[var(--ink-secondary)]">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-[var(--ink-secondary)]">
               Gross GMV &amp; Support Open
             </p>
-            <p className="mt-1 text-2xl font-extrabold text-[var(--ink-primary)]">
+            <p className="mt-1.5 text-2xl font-extrabold tabular-nums text-[var(--ink-primary)]">
               {formatNpr(analyticsQuery.data?.gmv ?? 0)}
             </p>
-            <p className="text-[11px] text-[var(--ink-muted)]">
-              Open tickets: {analyticsQuery.data?.openSupportTickets ?? 0}
-            </p>
+            <div className="mt-1 flex items-center justify-between gap-2">
+              <p className="text-[11px] text-[var(--ink-muted)]">
+                Open tickets: {analyticsQuery.data?.openSupportTickets ?? 0}
+              </p>
+              {onNavigate ? (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('SUPPORT')}
+                  className="text-[11px] font-semibold text-[#0049C9] hover:underline cursor-pointer shrink-0"
+                >
+                  Desk →
+                </button>
+              ) : null}
+            </div>
           </CardBody>
         </Card>
-        <Card>
+        <Card className="border-t-2 border-t-[#0049C9]">
           <CardBody className="p-4">
-            <p className="text-[11px] font-semibold uppercase text-[var(--ink-secondary)]">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-[var(--ink-secondary)]">
               Delivery Fleet Online
             </p>
-            <p className="mt-1 text-2xl font-extrabold text-[#0049C9]">
+            <p className="mt-1.5 text-2xl font-extrabold tabular-nums text-[#0049C9]">
               {logisticsQuery.data?.summary?.onlinePartners ?? 0} / {logisticsQuery.data?.summary?.totalPartners ?? 0}
             </p>
-            <p className="text-[11px] text-[var(--ink-muted)]">
-              Active drops: {logisticsQuery.data?.summary?.activeDeliveriesCount ?? 0} · Delivered today: {logisticsQuery.data?.summary?.deliveredToday ?? 0}
-            </p>
+            <div className="mt-1 flex items-center justify-between gap-2">
+              <p className="text-[11px] text-[var(--ink-muted)]">
+                Active: {logisticsQuery.data?.summary?.activeDeliveriesCount ?? 0} · Today: {logisticsQuery.data?.summary?.deliveredToday ?? 0}
+              </p>
+              {onNavigate ? (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('DELIVERIES_RIDERS')}
+                  className="text-[11px] font-semibold text-[#0049C9] hover:underline cursor-pointer shrink-0"
+                >
+                  Fleet →
+                </button>
+              ) : null}
+            </div>
           </CardBody>
         </Card>
       </div>
@@ -290,34 +380,90 @@ export function OverviewMonitoringSection({
       <Card>
         <CardHeader
           title="Microservices Cluster Health Monitor"
-          subtitle="Live gateway heartbeat across ports 3001 - 3010"
+          subtitle={
+            services.length > 0
+              ? `Live gateway heartbeat across ports 3001 - 3010 · ${upServicesCount}/${services.length} UP${
+                  lastCheckedLabel ? ` · Last checked ${lastCheckedLabel}` : ''
+                }`
+              : 'Live gateway heartbeat across ports 3001 - 3010'
+          }
           action={
-            <Button size="sm" variant="outline" onClick={() => void healthQuery.refetch()}>
-              <RefreshCw className="h-3.5 w-3.5" /> Refresh Health
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={healthQuery.isFetching}
+              aria-busy={healthQuery.isFetching}
+              onClick={() => {
+                void healthQuery.refetch({ cancelRefetch: true });
+              }}
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${healthQuery.isFetching ? 'animate-spin' : ''}`}
+              />
+              {healthQuery.isFetching ? 'Refreshing...' : 'Refresh Health'}
             </Button>
           }
         />
-        <CardBody>
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-            {(healthQuery.data?.services ?? []).map((svc) => (
-              <div
-                key={svc.service}
-                className="flex items-center justify-between rounded-md border border-[var(--border-hairline)] bg-white px-3 py-2.5"
-              >
-                <div className="flex items-center gap-2">
-                  <Activity className="h-4 w-4 text-[#0049C9]" />
-                  <span className="text-xs font-semibold">{svc.service}</span>
-                </div>
-                <Badge
-                  tone={
-                    svc.status === 'UP' ? 'emerald' : svc.status === 'DEGRADED' ? 'amber' : 'danger'
-                  }
+        <CardBody className="space-y-3">
+          {healthQuery.isError ? (
+            <div
+              role="alert"
+              className="flex items-center gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700"
+            >
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              <span>{healthErrorMessage}</span>
+            </div>
+          ) : null}
+
+          {healthQuery.isLoading && services.length === 0 ? (
+            <p className="text-xs text-[var(--text-secondary)]">
+              Checking microservices health status...
+            </p>
+          ) : services.length === 0 && !healthQuery.isError ? (
+            <p className="text-xs text-[var(--text-secondary)]">
+              No microservice health entries returned. Click Refresh Health to try again.
+            </p>
+          ) : (
+            <div
+              className={`grid gap-3 transition-opacity sm:grid-cols-2 lg:grid-cols-5 ${
+                healthQuery.isFetching ? 'opacity-60' : 'opacity-100'
+              }`}
+            >
+              {services.map((svc) => (
+                <div
+                  key={svc.service}
+                  className="flex items-center justify-between rounded-lg border border-[var(--border-hairline)] bg-[#F8FAFC]/60 px-3 py-2.5 transition-colors hover:border-slate-300 hover:bg-white"
                 >
-                  {svc.status}
-                </Badge>
-              </div>
-            ))}
-          </div>
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span
+                      className={`h-2 w-2 shrink-0 rounded-full ${
+                        svc.status === 'UP'
+                          ? 'bg-emerald-500'
+                          : svc.status === 'DEGRADED'
+                            ? 'bg-amber-500'
+                            : 'bg-rose-500'
+                      }`}
+                    />
+                    <span className="truncate text-xs font-semibold text-[#0F172A]">
+                      {svc.service}
+                    </span>
+                  </div>
+                  <Badge
+                    tone={
+                      svc.status === 'UP'
+                        ? 'emerald'
+                        : svc.status === 'DEGRADED'
+                          ? 'amber'
+                          : 'danger'
+                    }
+                  >
+                    {svc.status}
+                  </Badge>
+                </div>
+              ))}
+            </div>
+          )}
         </CardBody>
       </Card>
     </div>
@@ -332,6 +478,14 @@ export function ProductModerationSection() {
   const [page, setPage] = useState(1);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [rejectTarget, setRejectTarget] = useState<AdminProductsResp['items'][number] | null>(
+    null,
+  );
+  const [inspectProduct, setInspectProduct] = useState<AdminProductsResp['items'][number] | null>(
+    null,
+  );
+  const [rejectReason, setRejectReason] = useState('');
+  const [rejectFormError, setRejectFormError] = useState<string | null>(null);
 
   const productsQuery = useQuery({
     queryKey: ['admin-products-list', statusFilter, search, page],
@@ -341,26 +495,68 @@ export function ProductModerationSection() {
       ),
   });
 
-  const moderate = async (productId: string, approvalStatus: 'APPROVED' | 'REJECTED') => {
+  const openRejectModal = (product: AdminProductsResp['items'][number]) => {
+    setInspectProduct(null);
+    setRejectTarget(product);
+    setRejectReason('');
+    setRejectFormError(null);
+  };
+
+  const closeRejectModal = () => {
+    if (rejectTarget && busyId === rejectTarget._id) return;
+    setRejectTarget(null);
+    setRejectReason('');
+    setRejectFormError(null);
+  };
+
+  const moderate = async (
+    productId: string,
+    approvalStatus: 'APPROVED' | 'REJECTED',
+    rawReason?: string,
+  ): Promise<boolean> => {
+    const trimmedReason = rawReason?.trim() ?? '';
+    if (approvalStatus === 'REJECTED' && trimmedReason.length < 3) {
+      setRejectFormError(
+        'Please enter a clear rejection reason (at least 3 characters) to notify the seller.',
+      );
+      return false;
+    }
+
     setBusyId(productId);
     setFeedback(null);
+    setRejectFormError(null);
     try {
       await apiRequest(`/products/${productId}/moderation`, {
         method: 'PATCH',
         body: JSON.stringify({
           approvalStatus,
-          reason: approvalStatus === 'REJECTED' ? 'Listing guidelines mismatch' : 'Approved by admin',
+          ...(approvalStatus === 'REJECTED' ? { reason: trimmedReason } : {}),
         }),
       });
-      setFeedback(`Product updated to ${approvalStatus}.`);
+      setFeedback(
+        approvalStatus === 'REJECTED'
+          ? `Product rejected and seller notified with reason: "${trimmedReason}".`
+          : 'Product updated to APPROVED.',
+      );
+      if (approvalStatus === 'REJECTED') {
+        setRejectTarget(null);
+        setRejectReason('');
+      }
       const currentItems = productsQuery.data?.items ?? [];
       if (statusFilter !== 'ALL' && page > 1 && currentItems.length <= 1) {
         setPage((p) => Math.max(1, p - 1));
       }
       await queryClient.invalidateQueries({ queryKey: ['admin-products-list'] });
       await queryClient.invalidateQueries({ queryKey: ['admin-products-summary'] });
+      return true;
     } catch (err) {
-      setFeedback(err instanceof ApiClientError ? err.message : 'Moderation failed');
+      const msg = err instanceof ApiClientError ? err.message : 'Moderation failed';
+      if (approvalStatus === 'REJECTED') {
+        setRejectFormError(msg);
+      } else {
+        setFeedback(msg);
+      }
+      return false;
     } finally {
       setBusyId(null);
     }
@@ -456,17 +652,28 @@ export function ProductModerationSection() {
               key: 'status',
               header: 'Status',
               render: (r) => (
-                <Badge
-                  tone={
-                    r.approvalStatus === 'APPROVED'
-                      ? 'emerald'
-                      : r.approvalStatus === 'REJECTED' || r.approvalStatus === 'SUSPENDED'
-                        ? 'danger'
-                        : 'amber'
-                  }
-                >
-                  {r.approvalStatus}
-                </Badge>
+                <div className="space-y-1">
+                  <Badge
+                    tone={
+                      r.approvalStatus === 'APPROVED'
+                        ? 'emerald'
+                        : r.approvalStatus === 'REJECTED' || r.approvalStatus === 'SUSPENDED'
+                          ? 'danger'
+                          : 'amber'
+                    }
+                  >
+                    {r.approvalStatus}
+                  </Badge>
+                  {(r.approvalStatus === 'REJECTED' || r.approvalStatus === 'SUSPENDED') &&
+                  r.moderationReason ? (
+                    <p
+                      className="max-w-[200px] text-[11px] leading-snug text-[#B91C1C]"
+                      title={r.moderationReason}
+                    >
+                      Reason: {r.moderationReason}
+                    </p>
+                  ) : null}
+                </div>
               ),
             },
             {
@@ -477,9 +684,18 @@ export function ProductModerationSection() {
                 const isRejected =
                   r.approvalStatus === 'REJECTED' || r.approvalStatus === 'SUSPENDED';
                 return (
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-1.5">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setInspectProduct(r)}
+                    >
+                      <Eye className="h-3.5 w-3.5" /> Inspect
+                    </Button>
                     {!isApproved && (
                       <Button
+                        type="button"
                         size="sm"
                         loading={busyId === r._id}
                         onClick={() => void moderate(r._id, 'APPROVED')}
@@ -489,10 +705,11 @@ export function ProductModerationSection() {
                     )}
                     {!isRejected && (
                       <Button
+                        type="button"
                         size="sm"
                         variant="danger"
-                        loading={busyId === r._id}
-                        onClick={() => void moderate(r._id, 'REJECTED')}
+                        disabled={busyId === r._id}
+                        onClick={() => openRejectModal(r)}
                       >
                         <XCircle className="h-3.5 w-3.5" /> Reject
                       </Button>
@@ -512,30 +729,302 @@ export function ProductModerationSection() {
           onPageChange={setPage}
           itemLabel="products"
         />
+
+        <BottomSheetModal
+          open={Boolean(inspectProduct)}
+          mode="inspect"
+          size="md"
+          title={inspectProduct?.name || 'Product Listing Inspection'}
+          subtitle={
+            inspectProduct
+              ? `SKU: ${inspectProduct.sku} · Seller ${inspectProduct.vendorId}`
+              : undefined
+          }
+          badge={
+            inspectProduct ? (
+              <Badge
+                tone={
+                  inspectProduct.approvalStatus === 'APPROVED'
+                    ? 'emerald'
+                    : inspectProduct.approvalStatus === 'REJECTED' ||
+                        inspectProduct.approvalStatus === 'SUSPENDED'
+                      ? 'danger'
+                      : 'amber'
+                }
+              >
+                {inspectProduct.approvalStatus}
+              </Badge>
+            ) : null
+          }
+          saving={Boolean(inspectProduct && busyId === inspectProduct._id)}
+          discardLabel="Close"
+          onDiscard={() => setInspectProduct(null)}
+          footerActions={
+            inspectProduct ? (
+              <div className="flex flex-wrap items-center gap-2">
+                {inspectProduct.approvalStatus !== 'REJECTED' &&
+                  inspectProduct.approvalStatus !== 'SUSPENDED' && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="danger"
+                      disabled={busyId === inspectProduct._id}
+                      onClick={() => openRejectModal(inspectProduct)}
+                    >
+                      <XCircle className="h-3.5 w-3.5" /> Reject with Reason...
+                    </Button>
+                  )}
+                {inspectProduct.approvalStatus !== 'APPROVED' && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    loading={busyId === inspectProduct._id}
+                    onClick={() =>
+                      void moderate(inspectProduct._id, 'APPROVED').then((ok) => {
+                        if (ok) setInspectProduct(null);
+                      })
+                    }
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" /> Approve Product
+                  </Button>
+                )}
+              </div>
+            ) : null
+          }
+        >
+          {inspectProduct && (
+            <div className="space-y-4 text-xs">
+              <div className="flex flex-col sm:flex-row gap-4 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4">
+                {inspectProduct.mainImageUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={inspectProduct.mainImageUrl}
+                    alt={inspectProduct.name}
+                    className="h-24 w-24 shrink-0 rounded-xl border border-[#E2E8F0] bg-white object-cover"
+                  />
+                ) : (
+                  <div className="flex h-24 w-24 shrink-0 items-center justify-center rounded-xl border border-dashed border-[#CBD5E1] bg-white text-[11px] text-[#94A3B8]">
+                    No Image
+                  </div>
+                )}
+                <div className="min-w-0 flex-1 space-y-1.5">
+                  <p className="text-sm font-bold text-[#0F172A]">{inspectProduct.name}</p>
+                  <p className="font-mono text-[11px] text-[#64748B]">
+                    SKU: {inspectProduct.sku} · ID: {inspectProduct._id}
+                  </p>
+                  <div className="flex flex-wrap items-baseline gap-3 pt-1">
+                    <span className="text-base font-extrabold tabular-nums text-[#0049C9]">
+                      {formatNpr(inspectProduct.discountPrice ?? inspectProduct.basePrice)}
+                    </span>
+                    {inspectProduct.discountPrice != null &&
+                    inspectProduct.discountPrice < inspectProduct.basePrice ? (
+                      <span className="text-xs line-through tabular-nums text-[#94A3B8]">
+                        {formatNpr(inspectProduct.basePrice)}
+                      </span>
+                    ) : null}
+                  </div>
+                  {inspectProduct.createdAt && (
+                    <p className="text-[11px] text-[#64748B]">
+                      Submitted: {new Date(inspectProduct.createdAt).toLocaleString()}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {inspectProduct.moderationReason ? (
+                <div className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-rose-800">
+                  <p className="font-bold uppercase tracking-wide text-[10px]">
+                    Latest Moderation Reason
+                  </p>
+                  <p className="mt-1 text-xs">{inspectProduct.moderationReason}</p>
+                </div>
+              ) : null}
+            </div>
+          )}
+        </BottomSheetModal>
+
+        <BottomSheetModal
+          open={Boolean(rejectTarget)}
+          mode="form"
+          size="md"
+          title="Reject Product Listing"
+          subtitle="Provide the exact rejection reason so the seller receives an actionable notification."
+          submitVariant="danger"
+          saveLabel="Reject & Notify Seller"
+          discardLabel="Discard"
+          saving={Boolean(rejectTarget && busyId === rejectTarget._id)}
+          statusHint="Seller is notified immediately upon confirmation."
+          onDiscard={closeRejectModal}
+          onSave={async () => {
+            if (!rejectTarget) return;
+            await moderate(rejectTarget._id, 'REJECTED', rejectReason);
+          }}
+        >
+          {rejectTarget && (
+            <div className="space-y-4">
+              <div className="flex items-center gap-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+                {rejectTarget.mainImageUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={rejectTarget.mainImageUrl}
+                    alt={rejectTarget.name}
+                    className="h-12 w-12 shrink-0 rounded-lg border border-[#E2E8F0] bg-white object-cover"
+                  />
+                ) : null}
+                <div className="min-w-0">
+                  <p className="truncate text-xs font-extrabold text-[#0F172A]">
+                    {rejectTarget.name}
+                  </p>
+                  <p className="font-mono text-[11px] text-[#64748B]">
+                    SKU: {rejectTarget.sku} · Seller: {rejectTarget.vendorId.slice(-6)}
+                  </p>
+                </div>
+              </div>
+
+              <div>
+                <p className="mb-1.5 text-[11px] font-bold uppercase tracking-wide text-[#475569]">
+                  Quick Reason Presets
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {PRODUCT_REJECTION_REASON_PRESETS.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => {
+                        setRejectReason(preset);
+                        setRejectFormError(null);
+                      }}
+                      className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
+                        rejectReason.trim() === preset
+                          ? 'border-[#0049C9] bg-[#EEF3FC] text-[#0049C9]'
+                          : 'border-[#E2E8F0] bg-white text-[#475569] hover:border-[#94A3B8]'
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <div className="mb-1.5 flex items-center justify-between">
+                  <label
+                    htmlFor="product-reject-reason-input"
+                    className="text-xs font-bold text-[#0F172A]"
+                  >
+                    Rejection Reason <span className="text-[#DC2626]">*</span>
+                  </label>
+                  <span className="text-[11px] tabular-nums text-[#64748B]">
+                    {rejectReason.trim().length}/500
+                  </span>
+                </div>
+                <textarea
+                  id="product-reject-reason-input"
+                  rows={4}
+                  maxLength={500}
+                  required
+                  value={rejectReason}
+                  onChange={(e) => {
+                    setRejectReason(e.target.value);
+                    if (rejectFormError) setRejectFormError(null);
+                  }}
+                  placeholder="Explain clearly why this product is rejected and what the seller must fix..."
+                  className="w-full rounded-xl border border-[#CBD5E1] bg-white px-3 py-2.5 text-xs text-[#0F172A] focus:border-[#0049C9] focus:outline-none focus:ring-2 focus:ring-[#0049C9]/15"
+                />
+                <p className="mt-1 text-[11px] text-[#64748B]">
+                  The seller who owns this product will immediately receive this reason in their notification alert.
+                </p>
+              </div>
+
+              {rejectFormError ? (
+                <div
+                  role="alert"
+                  className="flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700"
+                >
+                  <AlertTriangle className="h-4 w-4 shrink-0" />
+                  <span>{rejectFormError}</span>
+                </div>
+              ) : null}
+            </div>
+          )}
+        </BottomSheetModal>
       </CardBody>
     </Card>
   );
+}
+
+interface AdminOrderRecord {
+  id: string;
+  orderNumber: string;
+  status: string;
+  paymentStatus: string;
+  paymentMethod: string;
+  finalPayableAmount: string;
+  createdAt: string;
+  addressSnapshot?: {
+    fullName?: string;
+    phone?: string;
+    province?: string;
+    district?: string;
+    municipality?: string;
+    wardNumber?: string | number;
+    street?: string;
+    houseNumber?: string | null;
+    landmark?: string | null;
+    deliveryInstructions?: string | null;
+  } | null;
+  suborders?: Array<{
+    id: string;
+    suborderNumber: string;
+    vendorId: string;
+    status: string;
+    payableAmount?: string;
+    items?: Array<{
+      id: string;
+      productTitle?: string;
+      variantLabel?: string | null;
+      quantity: number;
+      unitSellingPrice?: string;
+      lineTotal?: string;
+    }>;
+  }>;
+  payments?: Array<{
+    id: string;
+    provider: string;
+    status: string;
+    amount: string;
+  }>;
+}
+
+interface AdminReturnRecord {
+  id: string;
+  suborderId: string;
+  reason: string;
+  status: string;
+  resolutionType?: string;
+  inspectionStatus?: string | null;
+  requestedAmount: string;
+  createdAt: string;
+  suborder?: {
+    id: string;
+    suborderNumber?: string;
+    order?: { orderNumber?: string; paymentMethod?: string } | null;
+  } | null;
 }
 
 export function OrdersReturnsSection() {
   const PAGE_SIZE = 15;
   const [ordersPage, setOrdersPage] = useState(1);
   const [returnsPage, setReturnsPage] = useState(1);
+  const [inspectOrder, setInspectOrder] = useState<AdminOrderRecord | null>(null);
+  const [inspectReturn, setInspectReturn] = useState<AdminReturnRecord | null>(null);
 
   const ordersQuery = useQuery({
     queryKey: ['admin-orders-list', ordersPage],
     queryFn: () =>
       apiRequest<{
         sqlAvailable: boolean;
-        items: Array<{
-          id: string;
-          orderNumber: string;
-          status: string;
-          paymentStatus: string;
-          paymentMethod: string;
-          finalPayableAmount: string;
-          createdAt: string;
-        }>;
+        items: AdminOrderRecord[];
         meta?: PaginationMeta;
       }>(`/admin/orders?page=${ordersPage}&limit=${PAGE_SIZE}`),
   });
@@ -544,37 +1033,70 @@ export function OrdersReturnsSection() {
     queryKey: ['admin-returns-list'],
     queryFn: () =>
       apiRequest<{
-        sqlAvailable: boolean;
-        items: Array<{
-          id: string;
-          suborderId: string;
-          reason: string;
-          status: string;
-          requestedAmount: string;
-          createdAt: string;
-        }>;
+        sqlAvailable?: boolean;
+        returns?: AdminReturnRecord[];
+        items?: AdminReturnRecord[];
       }>('/admin/returns'),
   });
 
-  const pagedReturns = paginateSlice(returnsQuery.data?.items ?? [], returnsPage, PAGE_SIZE);
+  const allReturns = returnsQuery.data?.returns ?? returnsQuery.data?.items ?? [];
+  const pagedReturns = paginateSlice(allReturns, returnsPage, PAGE_SIZE);
   const ordersMeta = ordersQuery.data?.meta;
 
   return (
     <div className="space-y-5">
       <SqlDegradedNotice visible={ordersQuery.data?.sqlAvailable === false} />
       <Card>
-        <CardHeader title="Orders & Suborder Pipeline" action={<ClipboardCheck className="h-5 w-5 text-[#0049C9]" />} />
+        <CardHeader
+          title="Orders & Suborder Pipeline"
+          subtitle="Click Inspect on any order to review delivery address, payment attempts & seller suborders"
+          action={<ClipboardCheck className="h-5 w-5 text-[#0049C9]" />}
+        />
         <DataTable
           data={ordersQuery.data?.items ?? []}
           loading={ordersQuery.isLoading}
           keyExtractor={(r) => r.id}
           emptyTitle="No orders found"
           columns={[
-            { key: 'num', header: 'Order #', render: (r) => <span className="font-mono text-xs font-bold">{r.orderNumber}</span> },
-            { key: 'method', header: 'Method', render: (r) => <span className="text-xs">{r.paymentMethod}</span> },
-            { key: 'pay', header: 'Payment', render: (r) => <Badge tone={r.paymentStatus === 'PAID' ? 'emerald' : 'amber'}>{r.paymentStatus}</Badge> },
-            { key: 'status', header: 'Status', render: (r) => <Badge tone="blue">{r.status}</Badge> },
-            { key: 'total', header: 'Total', align: 'right', render: (r) => formatNpr(r.finalPayableAmount) },
+            {
+              key: 'num',
+              header: 'Order #',
+              render: (r) => <span className="font-mono text-xs font-bold">{r.orderNumber}</span>,
+            },
+            {
+              key: 'method',
+              header: 'Method',
+              render: (r) => <span className="text-xs">{r.paymentMethod}</span>,
+            },
+            {
+              key: 'pay',
+              header: 'Payment',
+              render: (r) => (
+                <Badge tone={r.paymentStatus === 'PAID' ? 'emerald' : 'amber'}>
+                  {r.paymentStatus}
+                </Badge>
+              ),
+            },
+            {
+              key: 'status',
+              header: 'Status',
+              render: (r) => <Badge tone="blue">{r.status}</Badge>,
+            },
+            {
+              key: 'total',
+              header: 'Total',
+              align: 'right',
+              render: (r) => formatNpr(r.finalPayableAmount),
+            },
+            {
+              key: 'inspect',
+              header: 'Inspect',
+              render: (r) => (
+                <Button size="sm" variant="outline" onClick={() => setInspectOrder(r)}>
+                  <Eye className="h-3.5 w-3.5" /> Inspect
+                </Button>
+              ),
+            },
           ]}
         />
         <div className="px-4 pb-4">
@@ -590,17 +1112,59 @@ export function OrdersReturnsSection() {
         </div>
       </Card>
       <Card>
-        <CardHeader title="Customer Return & Refund Requests" />
+        <CardHeader
+          title="Customer Return & Refund Requests"
+          subtitle="Live return queue synced from PostgreSQL returns workflow"
+        />
         <DataTable
           data={pagedReturns.pageItems}
           loading={returnsQuery.isLoading}
           keyExtractor={(r) => r.id}
           emptyTitle="No return requests found"
           columns={[
-            { key: 'sub', header: 'Suborder', render: (r) => <span className="font-mono text-xs">{r.suborderId}</span> },
-            { key: 'reason', header: 'Reason', render: (r) => <span className="text-xs">{r.reason}</span> },
-            { key: 'st', header: 'Status', render: (r) => <Badge tone="amber">{r.status}</Badge> },
-            { key: 'amt', header: 'Requested', align: 'right', render: (r) => formatNpr(r.requestedAmount) },
+            {
+              key: 'sub',
+              header: 'Order / Suborder',
+              render: (r) => (
+                <div>
+                  <p className="font-mono text-xs font-bold text-[#0F172A]">
+                    {r.suborder?.suborderNumber || r.suborderId.slice(0, 12)}
+                  </p>
+                  {r.suborder?.order?.orderNumber && (
+                    <p className="font-mono text-[11px] text-[#64748B]">
+                      {r.suborder.order.orderNumber}
+                    </p>
+                  )}
+                </div>
+              ),
+            },
+            {
+              key: 'reason',
+              header: 'Reason',
+              render: (r) => <span className="text-xs">{r.reason}</span>,
+            },
+            {
+              key: 'st',
+              header: 'Status',
+              render: (r) => (
+                <Badge tone={r.status === 'REFUNDED' ? 'emerald' : 'amber'}>{r.status}</Badge>
+              ),
+            },
+            {
+              key: 'amt',
+              header: 'Requested',
+              align: 'right',
+              render: (r) => formatNpr(r.requestedAmount),
+            },
+            {
+              key: 'inspect',
+              header: 'Inspect',
+              render: (r) => (
+                <Button size="sm" variant="outline" onClick={() => setInspectReturn(r)}>
+                  <Eye className="h-3.5 w-3.5" /> Inspect
+                </Button>
+              ),
+            },
           ]}
         />
         <div className="px-4 pb-4">
@@ -615,11 +1179,199 @@ export function OrdersReturnsSection() {
           />
         </div>
       </Card>
+
+      <BottomSheetModal
+        open={Boolean(inspectOrder)}
+        mode="inspect"
+        size="xl"
+        title={inspectOrder ? `Order ${inspectOrder.orderNumber}` : 'Order Details'}
+        subtitle={
+          inspectOrder
+            ? `Placed ${new Date(inspectOrder.createdAt).toLocaleString()} · ${inspectOrder.paymentMethod}`
+            : undefined
+        }
+        badge={inspectOrder ? <Badge tone="blue">{inspectOrder.status}</Badge> : null}
+        discardLabel="Close"
+        onDiscard={() => setInspectOrder(null)}
+      >
+        {inspectOrder && (
+          <div className="space-y-4 text-xs">
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+                <p className="text-[11px] font-semibold uppercase text-[#64748B]">Payable Total</p>
+                <p className="mt-1 text-lg font-extrabold tabular-nums text-[#0F172A]">
+                  {formatNpr(inspectOrder.finalPayableAmount)}
+                </p>
+              </div>
+              <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+                <p className="text-[11px] font-semibold uppercase text-[#64748B]">Payment Status</p>
+                <div className="mt-1.5 flex items-center gap-2">
+                  <Badge tone={inspectOrder.paymentStatus === 'PAID' ? 'emerald' : 'amber'}>
+                    {inspectOrder.paymentStatus}
+                  </Badge>
+                  <span className="font-semibold text-[#0F172A]">{inspectOrder.paymentMethod}</span>
+                </div>
+              </div>
+              <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+                <p className="text-[11px] font-semibold uppercase text-[#64748B]">Suborders</p>
+                <p className="mt-1 text-lg font-extrabold tabular-nums text-[#0049C9]">
+                  {inspectOrder.suborders?.length ?? 0}
+                </p>
+              </div>
+            </div>
+
+            {inspectOrder.addressSnapshot && (
+              <Card>
+                <CardHeader title="Delivery Address Snapshot" />
+                <CardBody className="space-y-1 text-xs">
+                  <p className="font-bold text-[#0F172A]">
+                    {inspectOrder.addressSnapshot.fullName}
+                    {inspectOrder.addressSnapshot.phone
+                      ? ` · ${inspectOrder.addressSnapshot.phone}`
+                      : ''}
+                  </p>
+                  <p className="text-[#475569]">
+                    {[
+                      inspectOrder.addressSnapshot.houseNumber,
+                      inspectOrder.addressSnapshot.street,
+                      inspectOrder.addressSnapshot.municipality,
+                      inspectOrder.addressSnapshot.wardNumber
+                        ? `Ward ${inspectOrder.addressSnapshot.wardNumber}`
+                        : null,
+                      inspectOrder.addressSnapshot.district,
+                      inspectOrder.addressSnapshot.province,
+                    ]
+                      .filter(Boolean)
+                      .join(', ')}
+                  </p>
+                  {inspectOrder.addressSnapshot.landmark && (
+                    <p className="text-[#64748B]">
+                      Landmark: {inspectOrder.addressSnapshot.landmark}
+                    </p>
+                  )}
+                  {inspectOrder.addressSnapshot.deliveryInstructions && (
+                    <p className="text-[#64748B]">
+                      Notes: {inspectOrder.addressSnapshot.deliveryInstructions}
+                    </p>
+                  )}
+                </CardBody>
+              </Card>
+            )}
+
+            <Card>
+              <CardHeader title={`Seller Fulfillment Suborders (${inspectOrder.suborders?.length ?? 0})`} />
+              <CardBody className="space-y-3">
+                {(inspectOrder.suborders ?? []).length === 0 ? (
+                  <p className="text-[#64748B]">No suborder lines recorded.</p>
+                ) : (
+                  (inspectOrder.suborders ?? []).map((sub) => (
+                    <div
+                      key={sub.id}
+                      className="rounded-lg border border-[#E2E8F0] bg-white p-3 space-y-2"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-mono font-bold text-[#0F172A]">
+                          {sub.suborderNumber}
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <Badge tone="blue">{sub.status}</Badge>
+                          {sub.payableAmount && (
+                            <span className="font-mono font-bold tabular-nums">
+                              {formatNpr(sub.payableAmount)}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      {(sub.items ?? []).length > 0 && (
+                        <div className="divide-y divide-[#F1F5F9] border-t border-[#F1F5F9] pt-2">
+                          {(sub.items ?? []).map((it) => (
+                            <div key={it.id} className="flex items-center justify-between py-1">
+                              <span>
+                                {it.productTitle || 'Item'}
+                                {it.variantLabel ? ` (${it.variantLabel})` : ''} × {it.quantity}
+                              </span>
+                              <span className="font-mono tabular-nums text-[#475569]">
+                                {formatNpr(it.lineTotal ?? it.unitSellingPrice ?? 0)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ))
+                )}
+              </CardBody>
+            </Card>
+          </div>
+        )}
+      </BottomSheetModal>
+
+      <BottomSheetModal
+        open={Boolean(inspectReturn)}
+        mode="inspect"
+        size="md"
+        title={
+          inspectReturn?.suborder?.suborderNumber
+            ? `Return Request · ${inspectReturn.suborder.suborderNumber}`
+            : 'Return & Refund Request Details'
+        }
+        subtitle={
+          inspectReturn
+            ? `Submitted ${new Date(inspectReturn.createdAt).toLocaleString()}`
+            : undefined
+        }
+        badge={
+          inspectReturn ? (
+            <Badge tone={inspectReturn.status === 'REFUNDED' ? 'emerald' : 'amber'}>
+              {inspectReturn.status}
+            </Badge>
+          ) : null
+        }
+        discardLabel="Close"
+        onDiscard={() => setInspectReturn(null)}
+      >
+        {inspectReturn && (
+          <div className="space-y-3 text-xs">
+            <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[#64748B]">Requested Refund</span>
+                <span className="font-mono text-sm font-extrabold tabular-nums text-[#0F172A]">
+                  {formatNpr(inspectReturn.requestedAmount)}
+                </span>
+              </div>
+              {inspectReturn.resolutionType && (
+                <div className="flex items-center justify-between">
+                  <span className="text-[#64748B]">Resolution Type</span>
+                  <Badge tone="neutral">{inspectReturn.resolutionType}</Badge>
+                </div>
+              )}
+              {inspectReturn.inspectionStatus && (
+                <div className="flex items-center justify-between">
+                  <span className="text-[#64748B]">Warehouse QC</span>
+                  <Badge tone="blue">{inspectReturn.inspectionStatus}</Badge>
+                </div>
+              )}
+            </div>
+            <div className="rounded-lg border border-[#E2E8F0] bg-white p-3.5 space-y-1">
+              <p className="text-[11px] font-bold uppercase text-[#64748B]">Customer Reason</p>
+              <p className="text-[#0F172A] leading-relaxed">{inspectReturn.reason}</p>
+            </div>
+            <p className="text-[11px] text-[#64748B]">
+              To schedule reverse pickup, record warehouse QC inspection, or execute the refund, open{' '}
+              <span className="font-semibold text-[#0F172A]">Warehouse QC &amp; Return Rules</span>.
+            </p>
+          </div>
+        )}
+      </BottomSheetModal>
     </div>
   );
 }
 
-export function DeliveriesRidersSection() {
+export function DeliveriesRidersSection({
+  onOpenDepositRefunds,
+}: {
+  onOpenDepositRefunds?: (refundId?: string) => void;
+} = {}) {
   const queryClient = useQueryClient();
   const PAGE_SIZE = 15;
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -627,6 +1379,14 @@ export function DeliveriesRidersSection() {
   const [partnersPage, setPartnersPage] = useState(1);
   const [warehousesPage, setWarehousesPage] = useState(1);
   const [opsMsg, setOpsMsg] = useState<string | null>(null);
+  const [detailsPartnerId, setDetailsPartnerId] = useState<string | null>(null);
+  const [rejectTarget, setRejectTarget] = useState<{
+    partnerId: string;
+    riderName: string;
+    applicationId?: string;
+    vehicleType?: string;
+    securityDepositStatus?: string;
+  } | null>(null);
   const [cfgForm, setCfgForm] = useState<{
     defaultPackingMinutes: number;
     offerCountdownSeconds: number;
@@ -1004,7 +1764,7 @@ export function DeliveriesRidersSection() {
       {/* Live Fleet Coordinates & Heartbeat Map Table */}
       <Card>
         <CardHeader
-          title="Live Delivery Fleet Tracking &amp; Heartbeats (15s Sync)"
+          title="Live Delivery Fleet Tracking & Heartbeats (15s Sync)"
           subtitle="Redis Geo + MongoDB heartbeat coordinates for active partners"
           action={<MapPin className="h-5 w-5 text-[#0049C9]" />}
         />
@@ -1042,7 +1802,7 @@ export function DeliveriesRidersSection() {
       </Card>
 
       <Card>
-        <CardHeader title="Delivery Partner Fleet, KYC Inspection &amp; Zone Assignment" action={<Truck className="h-5 w-5 text-[#0049C9]" />} />
+        <CardHeader title="Delivery Partner Fleet, KYC Inspection & Zone Assignment" action={<Truck className="h-5 w-5 text-[#0049C9]" />} />
         <DataTable
           data={partnersQuery.data?.items ?? []}
           loading={partnersQuery.isLoading}
@@ -1083,21 +1843,44 @@ export function DeliveriesRidersSection() {
                   <Button
                     size="sm"
                     variant="outline"
+                    onClick={() => setDetailsPartnerId(r._id)}
+                  >
+                    <Eye className="h-3.5 w-3.5" /> Details
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
                     onClick={() => {
                       setInspectPartner(r);
                       setSelectedZoneId(r.assignedZoneId || '');
                       setPreviewDocUrl(null);
                     }}
                   >
-                    <Eye className="h-3.5 w-3.5" /> Inspect
+                    Inspect
                   </Button>
                   {r.status !== 'APPROVED' && r.status !== 'ACTIVE' && (
                     <Button size="sm" loading={busyId === r._id} onClick={() => void reviewRider(r._id, 'APPROVED')}>
                       Approve
                     </Button>
                   )}
-                  {r.status !== 'SUSPENDED' && (
-                    <Button size="sm" variant="danger" loading={busyId === r._id} onClick={() => void reviewRider(r._id, 'SUSPENDED')}>
+                  {r.status !== 'REJECTED' && (
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      onClick={() =>
+                        setRejectTarget({
+                          partnerId: r._id,
+                          riderName: r.fullName,
+                          vehicleType: r.vehicleType,
+                          securityDepositStatus: r.securityDepositStatus,
+                        })
+                      }
+                    >
+                      Reject
+                    </Button>
+                  )}
+                  {r.status !== 'SUSPENDED' && r.status !== 'REJECTED' && (
+                    <Button size="sm" variant="outline" loading={busyId === r._id} onClick={() => void reviewRider(r._id, 'SUSPENDED')}>
                       Suspend
                     </Button>
                   )}
@@ -1119,74 +1902,158 @@ export function DeliveriesRidersSection() {
         </div>
       </Card>
 
-      {inspectPartner && (
-        <Card className="border-2 border-[#0049C9]">
-          <CardHeader
-            title={`KYC & Zone Inspection: ${inspectPartner.fullName}`}
-            subtitle={`Phone: ${inspectPartner.phone} · Vehicle: ${inspectPartner.vehicleType} · Deposit: ${inspectPartner.securityDepositStatus || 'PENDING'}`}
-            action={
-              <Button size="sm" variant="outline" onClick={() => setInspectPartner(null)}>
-                Close
-              </Button>
-            }
-          />
-          <CardBody className="space-y-4 text-xs">
-            <div className="grid gap-4 md:grid-cols-2">
-              <div className="space-y-2">
-                <p className="font-bold uppercase text-[11px] text-[var(--ink-secondary)]">Uploaded Private KYC Documents</p>
-                {(inspectPartner.documents ?? []).map((doc) => (
-                  <div key={doc.cloudinaryPublicId} className="flex items-center justify-between rounded border border-[var(--border-hairline)] p-2">
-                    <div>
-                      <p className="font-semibold">{doc.docType}</p>
-                      <p className="font-mono text-[10px] text-[var(--ink-muted)]">{doc.cloudinaryPublicId}</p>
-                    </div>
-                    <Button size="sm" variant="outline" onClick={() => void openSignedPreview(doc.cloudinaryPublicId)}>
-                      Signed Preview
-                    </Button>
-                  </div>
-                ))}
-                {(inspectPartner.documents?.length ?? 0) === 0 && (
-                  <p className="text-[var(--ink-muted)]">No private KYC documents uploaded on record yet.</p>
-                )}
-              </div>
-              <div className="space-y-3">
-                <p className="font-bold uppercase text-[11px] text-[var(--ink-secondary)]">Assign Operational Zone &amp; Review Decision</p>
-                <select
-                  value={selectedZoneId}
-                  onChange={(e) => setSelectedZoneId(e.target.value)}
-                  className="h-10 w-full rounded-md border border-[var(--border-hairline)] px-3 text-xs"
+      <BottomSheetModal
+        open={Boolean(inspectPartner)}
+        mode="inspect"
+        size="xl"
+        title={inspectPartner ? `KYC & Zone Inspection · ${inspectPartner.fullName}` : 'Partner Inspection'}
+        subtitle={
+          inspectPartner
+            ? `Phone: ${inspectPartner.phone} · Vehicle: ${inspectPartner.vehicleType} · Deposit: ${inspectPartner.securityDepositStatus || 'PENDING'}`
+            : undefined
+        }
+        badge={
+          inspectPartner ? (
+            <Badge
+              tone={
+                inspectPartner.status === 'APPROVED' || inspectPartner.status === 'ACTIVE'
+                  ? 'emerald'
+                  : inspectPartner.status === 'REJECTED' || inspectPartner.status === 'SUSPENDED'
+                    ? 'danger'
+                    : 'amber'
+              }
+            >
+              {inspectPartner.status}
+            </Badge>
+          ) : null
+        }
+        saving={Boolean(inspectPartner && busyId === inspectPartner._id)}
+        discardLabel="Close Inspection"
+        onDiscard={() => setInspectPartner(null)}
+        footerActions={
+          inspectPartner ? (
+            <div className="flex flex-wrap items-center gap-2">
+              {inspectPartner.status !== 'REJECTED' && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="danger"
+                  disabled={busyId === inspectPartner._id}
+                  onClick={() => {
+                    const target = {
+                      partnerId: inspectPartner._id,
+                      riderName: inspectPartner.fullName,
+                      vehicleType: inspectPartner.vehicleType,
+                      securityDepositStatus: inspectPartner.securityDepositStatus,
+                    };
+                    setInspectPartner(null);
+                    setRejectTarget(target);
+                  }}
                 >
-                  <option value="">-- Select Delivery Zone --</option>
-                  {(zonesQuery.data ?? []).map((z) => (
-                    <option key={z._id} value={z._id}>
-                      {z.name} ({z.code} · {z.city})
-                    </option>
-                  ))}
-                </select>
-                <div className="flex flex-wrap gap-2">
-                  <Button size="sm" loading={busyId === inspectPartner._id} onClick={() => void reviewRider(inspectPartner._id, 'APPROVED', selectedZoneId)}>
-                    Approve &amp; Assign Zone
-                  </Button>
-                  <Button size="sm" variant="outline" loading={busyId === inspectPartner._id} onClick={() => void reviewRider(inspectPartner._id, 'RESUBMISSION_REQUIRED', selectedZoneId)}>
-                    Request Resubmission
-                  </Button>
-                  <Button size="sm" variant="danger" loading={busyId === inspectPartner._id} onClick={() => void reviewRider(inspectPartner._id, 'REJECTED')}>
-                    Reject Application
+                  Reject Application
+                </Button>
+              )}
+              <Button
+                type="button"
+                size="sm"
+                loading={busyId === inspectPartner._id}
+                onClick={() => void reviewRider(inspectPartner._id, 'APPROVED', selectedZoneId)}
+              >
+                Approve &amp; Assign Zone
+              </Button>
+            </div>
+          ) : null
+        }
+      >
+        {inspectPartner && (
+          <div className="grid gap-4 md:grid-cols-2 text-xs">
+            <div className="space-y-2.5">
+              <p className="font-bold uppercase text-[11px] text-[var(--ink-secondary)]">
+                Uploaded Private KYC Documents
+              </p>
+              {(inspectPartner.documents ?? []).map((doc) => (
+                <div
+                  key={doc.cloudinaryPublicId}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-hairline)] bg-[#F8FAFC] p-2.5"
+                >
+                  <div className="min-w-0">
+                    <p className="font-semibold text-[#0F172A]">{doc.docType}</p>
+                    <p className="truncate font-mono text-[10px] text-[var(--ink-muted)]">
+                      {doc.cloudinaryPublicId}
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => void openSignedPreview(doc.cloudinaryPublicId)}
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" /> Signed Preview
                   </Button>
                 </div>
-                {previewDocUrl && (
-                  <div className="rounded-lg border border-blue-200 bg-blue-50 p-2">
-                    <p className="mb-1 text-[11px] font-bold text-[#0049C9]">10-Minute Signed Cloudinary Preview</p>
-                    <a href={previewDocUrl} target="_blank" rel="noreferrer" className="font-semibold text-[#0049C9] underline">
-                      Open KYC File in New Tab →
-                    </a>
-                  </div>
-                )}
-              </div>
+              ))}
+              {(inspectPartner.documents?.length ?? 0) === 0 && (
+                <p className="rounded-lg border border-dashed border-[#CBD5E1] p-4 text-[var(--ink-muted)]">
+                  No private KYC documents uploaded on record yet.
+                </p>
+              )}
             </div>
-          </CardBody>
-        </Card>
-      )}
+            <div className="space-y-3">
+              <p className="font-bold uppercase text-[11px] text-[var(--ink-secondary)]">
+                Assign Operational Zone &amp; Review Decision
+              </p>
+              <select
+                value={selectedZoneId}
+                onChange={(e) => setSelectedZoneId(e.target.value)}
+                className="h-10 w-full rounded-lg border border-[var(--border-hairline)] bg-white px-3 text-xs focus:border-[#0049C9] focus:outline-none focus:ring-2 focus:ring-[#0049C9]/15"
+              >
+                <option value="">-- Select Delivery Zone --</option>
+                {(zonesQuery.data ?? []).map((z) => (
+                  <option key={z._id} value={z._id}>
+                    {z.name} ({z.code} · {z.city})
+                  </option>
+                ))}
+              </select>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  loading={busyId === inspectPartner._id}
+                  onClick={() => void reviewRider(inspectPartner._id, 'APPROVED', selectedZoneId)}
+                >
+                  Approve &amp; Assign Zone
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  loading={busyId === inspectPartner._id}
+                  onClick={() =>
+                    void reviewRider(inspectPartner._id, 'RESUBMISSION_REQUIRED', selectedZoneId)
+                  }
+                >
+                  Request Resubmission
+                </Button>
+              </div>
+              {previewDocUrl && (
+                <div className="rounded-lg border border-blue-200 bg-blue-50 p-3">
+                  <p className="mb-1 text-[11px] font-bold text-[#0049C9]">
+                    10-Minute Signed Cloudinary Preview
+                  </p>
+                  <a
+                    href={previewDocUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="font-semibold text-[#0049C9] underline"
+                  >
+                    Open KYC File in New Tab →
+                  </a>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </BottomSheetModal>
 
       <Card>
         <CardHeader title="Synced Seller Pickup Warehouses" action={<Warehouse className="h-5 w-5 text-[#0049C9]" />} />
@@ -1215,8 +2082,8 @@ export function DeliveriesRidersSection() {
 
       <Card>
         <CardHeader
-          title="Predictive Dispatch Engine &amp; Operations Config"
-          subtitle="Live matching metrics, packing SLA buffers, 15-min timeout protection &amp; single-offer enforcement"
+          title="Predictive Dispatch Engine & Operations Config"
+          subtitle="Live matching metrics, packing SLA buffers, 15-min timeout protection & single-offer enforcement"
           action={<Settings2 className="h-5 w-5 text-[#0049C9]" />}
         />
         <CardBody className="space-y-4">
@@ -1333,7 +2200,7 @@ export function DeliveriesRidersSection() {
 
       <Card>
         <CardHeader
-          title="Delivery Dispatches, Manual Reassignment &amp; Multi-Order Batching"
+          title="Delivery Dispatches, Manual Reassignment & Multi-Order Batching"
           subtitle="Select orders to batch onto one optimized route or reassign manually"
           action={
             <div className="flex flex-wrap items-center gap-2">
@@ -1480,6 +2347,43 @@ export function DeliveriesRidersSection() {
           />
         </Card>
       )}
+
+      <AdminRiderDetailsModal
+        partnerId={detailsPartnerId}
+        onClose={() => setDetailsPartnerId(null)}
+        onRequestReject={(info) => {
+          setDetailsPartnerId(null);
+          setRejectTarget(info);
+        }}
+        onOpenRefundPage={(refundId) => {
+          setDetailsPartnerId(null);
+          onOpenDepositRefunds?.(refundId);
+        }}
+      />
+
+      <AdminRejectRiderModal
+        isOpen={Boolean(rejectTarget)}
+        partnerId={rejectTarget?.partnerId || ''}
+        riderName={rejectTarget?.riderName || ''}
+        applicationId={rejectTarget?.applicationId}
+        vehicleType={rejectTarget?.vehicleType}
+        securityDepositStatus={rejectTarget?.securityDepositStatus}
+        onClose={() => setRejectTarget(null)}
+        onSuccess={(res) => {
+          setRejectTarget(null);
+          setInspectPartner(null);
+          const refSummary = res.refundRequest
+            ? ` Refund request ${res.refundRequest.refundCode || ''} (${res.refundRequest.status}) created automatically.`
+            : ' No verified security deposit refund was required.';
+          setOpsMsg(`Rider application rejected.${refSummary}`);
+          void Promise.all([
+            queryClient.invalidateQueries({ queryKey: ['admin-delivery-partners'] }),
+            queryClient.invalidateQueries({ queryKey: ['admin-logistics-overview'] }),
+            queryClient.invalidateQueries({ queryKey: ['admin-deposit-refunds'] }),
+            queryClient.invalidateQueries({ queryKey: ['admin-rider-rejection-details'] }),
+          ]);
+        }}
+      />
     </div>
   );
 }
@@ -1774,7 +2678,31 @@ export function FinanceAdminSection({ mode }: { mode: 'DUES_COD' | 'PAYOUTS' }) 
   );
 }
 
+interface AdminSupportTicketRow {
+  _id: string;
+  ticketNumber?: string;
+  requesterId?: string;
+  requesterRole?: string;
+  subject: string;
+  category: string;
+  priority: string;
+  status: string;
+  createdAt: string;
+  messages?: Array<{
+    senderId?: string;
+    senderRole?: string;
+    body: string;
+    sentAt?: string;
+  }>;
+  internalNotes?: Array<{
+    agentId?: string;
+    note: string;
+    createdAt?: string;
+  }>;
+}
+
 export function SupportAndAuditSection({ mode }: { mode: 'SUPPORT' | 'AUDIT' | 'SETTINGS' }) {
+  const qc = useQueryClient();
   const PAGE_SIZE = 15;
   const [codMaxDistanceKm, setCodMaxDistanceKm] = useState(10);
   const [codMaxAmount, setCodMaxAmount] = useState(5000);
@@ -1784,22 +2712,53 @@ export function SupportAndAuditSection({ mode }: { mode: 'SUPPORT' | 'AUDIT' | '
   const [busy, setBusy] = useState(false);
   const [ticketsPage, setTicketsPage] = useState(1);
   const [auditPage, setAuditPage] = useState(1);
+  const [inspectTicket, setInspectTicket] = useState<AdminSupportTicketRow | null>(null);
+  const [internalNoteText, setInternalNoteText] = useState('');
+  const [noteBusy, setNoteBusy] = useState(false);
+  const [ticketFeedback, setTicketFeedback] = useState<{
+    type: 'ok' | 'err';
+    text: string;
+  } | null>(null);
 
   const ticketsQuery = useQuery({
     queryKey: ['admin-support-tickets'],
-    queryFn: () =>
-      apiRequest<
-        Array<{
-          _id: string;
-          subject: string;
-          category: string;
-          priority: string;
-          status: string;
-          createdAt: string;
-        }>
-      >('/admin/support/tickets'),
+    queryFn: () => apiRequest<AdminSupportTicketRow[]>('/admin/support/tickets'),
     enabled: mode === 'SUPPORT',
   });
+
+  const handleSaveInternalNote = async () => {
+    if (!inspectTicket) return;
+    const trimmed = internalNoteText.trim();
+    if (trimmed.length < 3) {
+      setTicketFeedback({
+        type: 'err',
+        text: 'Please enter at least 3 characters for the internal support note.',
+      });
+      return;
+    }
+    setNoteBusy(true);
+    setTicketFeedback(null);
+    try {
+      const updated = await apiRequest<AdminSupportTicketRow>(
+        `/support/tickets/${inspectTicket._id}/internal-notes`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ note: trimmed }),
+        },
+      );
+      setInspectTicket(updated);
+      setInternalNoteText('');
+      setTicketFeedback({ type: 'ok', text: 'Internal staff note saved cleanly.' });
+      await qc.invalidateQueries({ queryKey: ['admin-support-tickets'] });
+    } catch (err) {
+      setTicketFeedback({
+        type: 'err',
+        text: err instanceof ApiClientError ? err.message : 'Unable to save internal staff note.',
+      });
+    } finally {
+      setNoteBusy(false);
+    }
+  };
 
   const auditQuery = useQuery({
     queryKey: ['admin-audit-logs'],
@@ -1871,30 +2830,193 @@ export function SupportAndAuditSection({ mode }: { mode: 'SUPPORT' | 'AUDIT' | '
   if (mode === 'SUPPORT') {
     const pagedTickets = paginateSlice(ticketsQuery.data ?? [], ticketsPage, PAGE_SIZE);
     return (
-      <Card>
-        <CardHeader title="Customer & Seller Support Queue" action={<Headphones className="h-5 w-5 text-[#0049C9]" />} />
-        <DataTable
-          data={pagedTickets.pageItems}
-          loading={ticketsQuery.isLoading}
-          keyExtractor={(r) => r._id}
-          columns={[
-            { key: 'subj', header: 'Subject', render: (r) => <span className="text-xs font-semibold">{r.subject}</span> },
-            { key: 'cat', header: 'Category', render: (r) => <span className="text-xs">{r.category}</span> },
-            { key: 'prio', header: 'Priority', render: (r) => <Badge tone={r.priority === 'HIGH' ? 'danger' : 'amber'}>{r.priority}</Badge> },
-            { key: 'st', header: 'Status', render: (r) => <Badge tone="blue">{r.status}</Badge> },
-          ]}
-        />
-        <div className="px-4 pb-4">
-          <PaginationBar
-            page={pagedTickets.safePage}
-            totalPages={pagedTickets.totalPages}
-            total={pagedTickets.total}
-            limit={PAGE_SIZE}
-            onPageChange={setTicketsPage}
-            itemLabel="tickets"
+      <>
+        <Card>
+          <CardHeader
+            title="Customer & Seller Support Queue"
+            subtitle="Inspect full ticket conversation threads and record internal operations notes"
+            action={<Headphones className="h-5 w-5 text-[#0049C9]" />}
           />
-        </div>
-      </Card>
+          <DataTable
+            data={pagedTickets.pageItems}
+            loading={ticketsQuery.isLoading}
+            keyExtractor={(r) => r._id}
+            emptyTitle="No support tickets in queue"
+            columns={[
+              {
+                key: 'subj',
+                header: 'Ticket & Subject',
+                render: (r) => (
+                  <div>
+                    <p className="text-xs font-semibold text-[#0F172A]">{r.subject}</p>
+                    <p className="font-mono text-[11px] text-[#64748B]">
+                      {r.ticketNumber || r._id.slice(-8)} ·{' '}
+                      {new Date(r.createdAt).toLocaleDateString()}
+                    </p>
+                  </div>
+                ),
+              },
+              {
+                key: 'cat',
+                header: 'Category',
+                render: (r) => <span className="text-xs">{r.category}</span>,
+              },
+              {
+                key: 'prio',
+                header: 'Priority',
+                render: (r) => (
+                  <Badge tone={r.priority === 'HIGH' || r.priority === 'URGENT' ? 'danger' : 'amber'}>
+                    {r.priority}
+                  </Badge>
+                ),
+              },
+              {
+                key: 'st',
+                header: 'Status',
+                render: (r) => <Badge tone="blue">{r.status}</Badge>,
+              },
+              {
+                key: 'action',
+                header: 'Inspect',
+                render: (r) => (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setInspectTicket(r);
+                      setInternalNoteText('');
+                      setTicketFeedback(null);
+                    }}
+                  >
+                    <MessageSquare className="h-3.5 w-3.5" /> Inspect &amp; Note
+                  </Button>
+                ),
+              },
+            ]}
+          />
+          <div className="px-4 pb-4">
+            <PaginationBar
+              page={pagedTickets.safePage}
+              totalPages={pagedTickets.totalPages}
+              total={pagedTickets.total}
+              limit={PAGE_SIZE}
+              onPageChange={setTicketsPage}
+              itemLabel="tickets"
+            />
+          </div>
+        </Card>
+
+        <BottomSheetModal
+          open={Boolean(inspectTicket)}
+          mode="inspect"
+          size="lg"
+          title={inspectTicket?.subject || 'Support Ticket'}
+          subtitle={
+            inspectTicket
+              ? `${inspectTicket.ticketNumber || inspectTicket._id} · ${inspectTicket.category} · ${new Date(inspectTicket.createdAt).toLocaleString()}`
+              : undefined
+          }
+          badge={inspectTicket ? <Badge tone="blue">{inspectTicket.status}</Badge> : null}
+          saving={noteBusy}
+          discardLabel="Close"
+          onDiscard={() => {
+            setInspectTicket(null);
+            setInternalNoteText('');
+            setTicketFeedback(null);
+          }}
+        >
+          {inspectTicket && (
+            <div className="space-y-4 text-xs">
+              {ticketFeedback && (
+                <div
+                  className={`rounded-lg border px-3 py-2 font-semibold ${
+                    ticketFeedback.type === 'ok'
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                      : 'border-rose-200 bg-rose-50 text-rose-700'
+                  }`}
+                >
+                  {ticketFeedback.text}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+                <Badge tone={inspectTicket.priority === 'HIGH' ? 'danger' : 'amber'}>
+                  Priority: {inspectTicket.priority}
+                </Badge>
+                {inspectTicket.requesterRole && (
+                  <Badge tone="neutral">Requester: {inspectTicket.requesterRole}</Badge>
+                )}
+                <Badge tone="neutral">Category: {inspectTicket.category}</Badge>
+              </div>
+
+              <div className="space-y-2">
+                <p className="text-[11px] font-bold uppercase tracking-wide text-[#475569]">
+                  Conversation Thread ({inspectTicket.messages?.length ?? 0})
+                </p>
+                {(inspectTicket.messages ?? []).length === 0 ? (
+                  <p className="rounded-lg border border-dashed border-[#CBD5E1] p-3 text-[#64748B]">
+                    No ticket messages yet.
+                  </p>
+                ) : (
+                  <div className="space-y-2 max-h-52 overflow-y-auto pr-1">
+                    {(inspectTicket.messages ?? []).map((m, idx) => (
+                      <div
+                        key={`${m.sentAt || idx}-${idx}`}
+                        className="rounded-lg border border-[#E2E8F0] bg-white p-3 space-y-1"
+                      >
+                        <div className="flex items-center justify-between text-[11px] text-[#64748B]">
+                          <span className="font-bold text-[#0F172A]">
+                            {m.senderRole || 'USER'}
+                          </span>
+                          {m.sentAt && <span>{new Date(m.sentAt).toLocaleString()}</span>}
+                        </div>
+                        <p className="text-[#0F172A] leading-relaxed">{m.body}</p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-2 border-t border-[#E2E8F0] pt-3">
+                <p className="text-[11px] font-bold uppercase tracking-wide text-[#475569]">
+                  Internal Operations Notes ({inspectTicket.internalNotes?.length ?? 0})
+                </p>
+                {(inspectTicket.internalNotes ?? []).map((n, idx) => (
+                  <div
+                    key={`${n.createdAt || idx}-${idx}`}
+                    className="rounded-lg border border-amber-200 bg-amber-50/60 p-2.5 text-amber-950"
+                  >
+                    <p>{n.note}</p>
+                    {n.createdAt && (
+                      <p className="mt-1 text-[10px] text-amber-800">
+                        Added {new Date(n.createdAt).toLocaleString()}
+                      </p>
+                    )}
+                  </div>
+                ))}
+
+                <div className="space-y-2 pt-1">
+                  <textarea
+                    rows={3}
+                    value={internalNoteText}
+                    onChange={(e) => setInternalNoteText(e.target.value)}
+                    placeholder="Record an internal Staff Admin verification note or escalation context..."
+                    className="w-full rounded-xl border border-[#CBD5E1] bg-white px-3 py-2 text-xs text-[#0F172A] focus:border-[#0049C9] focus:outline-none focus:ring-2 focus:ring-[#0049C9]/15"
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    loading={noteBusy}
+                    onClick={() => void handleSaveInternalNote()}
+                  >
+                    Save Internal Staff Note
+                  </Button>
+                </div>
+              </div>
+            </div>
+          )}
+        </BottomSheetModal>
+      </>
     );
   }
 
@@ -2008,6 +3130,7 @@ export function ProductReviewsModerationSection() {
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<AdminProductReviewRow | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [errMsg, setErrMsg] = useState<string | null>(null);
 
@@ -2024,19 +3147,15 @@ export function ProductReviewsModerationSection() {
     },
   });
 
-  const handleDeleteReview = async (rev: AdminProductReviewRow) => {
-    if (
-      typeof window !== 'undefined' &&
-      !window.confirm(`Delete this ${rev.rating}-star review permanently?`)
-    ) {
-      return;
-    }
-    setDeletingId(rev._id);
+  const handleConfirmDeleteReview = async () => {
+    if (!deleteTarget) return;
+    setDeletingId(deleteTarget._id);
     setMsg(null);
     setErrMsg(null);
     try {
-      await apiRequest(`/reviews/${rev._id}`, { method: 'DELETE' });
+      await apiRequest(`/reviews/${deleteTarget._id}`, { method: 'DELETE' });
       setMsg('Customer review deleted cleanly.');
+      setDeleteTarget(null);
       await Promise.all([
         qc.invalidateQueries({ queryKey: ['admin-product-reviews'] }),
         qc.invalidateQueries({ queryKey: ['product-reviews'] }),
@@ -2197,9 +3316,9 @@ export function ProductReviewsModerationSection() {
                   size="sm"
                   variant="danger"
                   loading={deletingId === r._id}
-                  onClick={() => void handleDeleteReview(r)}
+                  onClick={() => setDeleteTarget(r)}
                 >
-                  <Trash2 className="h-3.5 w-3.5" /> Delete Review
+                  <Trash2 className="h-3.5 w-3.5" /> Inspect &amp; Delete
                 </Button>
               ),
             },
@@ -2215,6 +3334,84 @@ export function ProductReviewsModerationSection() {
           onPageChange={setPage}
           itemLabel="reviews"
         />
+
+        <BottomSheetModal
+          open={Boolean(deleteTarget)}
+          mode="form"
+          size="md"
+          title="Inspect & Remove Customer Review"
+          subtitle="Verify review content and attached photos before permanently removing it from the catalog."
+          submitVariant="danger"
+          saveLabel="Delete Review Permanently"
+          discardLabel="Keep Review"
+          saving={Boolean(deleteTarget && deletingId === deleteTarget._id)}
+          statusHint="Deletion is permanent and updates product rating totals."
+          onDiscard={() => {
+            if (!deletingId) setDeleteTarget(null);
+          }}
+          onSave={handleConfirmDeleteReview}
+        >
+          {deleteTarget && (
+            <div className="space-y-4 text-xs">
+              <div className="flex items-center gap-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+                {deleteTarget.productImageUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={deleteTarget.productImageUrl}
+                    alt={deleteTarget.productName || 'Product'}
+                    className="h-12 w-12 shrink-0 rounded-lg border border-[#E2E8F0] bg-white object-cover"
+                  />
+                ) : null}
+                <div className="min-w-0 flex-1">
+                  <p className="truncate font-bold text-[#0F172A]">
+                    {deleteTarget.productName || `Product ${deleteTarget.productId.slice(-6)}`}
+                  </p>
+                  <p className="text-[11px] text-[#64748B]">
+                    Posted by {deleteTarget.customerName || `Customer ${deleteTarget.customerId.slice(-6)}`} ·{' '}
+                    {new Date(deleteTarget.createdAt).toLocaleString()}
+                  </p>
+                </div>
+                <span className="inline-flex items-center gap-1 rounded bg-[#FEF3C7] px-2 py-0.5 font-extrabold text-[#B45309]">
+                  <Star className="h-3 w-3 fill-[#F59E0B] text-[#F59E0B]" />
+                  {deleteTarget.rating} / 5
+                </span>
+              </div>
+
+              <div className="rounded-xl border border-[#E2E8F0] bg-white p-3.5 space-y-2">
+                <p className="text-[11px] font-bold uppercase text-[#64748B]">Customer Comment</p>
+                <p className="text-[#0F172A] leading-relaxed">{deleteTarget.comment}</p>
+                {deleteTarget.vendorReply && (
+                  <p className="border-t border-[#F1F5F9] pt-2 text-[11px] text-[#0049C9]">
+                    Seller reply: {deleteTarget.vendorReply}
+                  </p>
+                )}
+              </div>
+
+              {Array.isArray(deleteTarget.imageUrls) && deleteTarget.imageUrls.length > 0 && (
+                <div className="space-y-2">
+                  <p className="text-[11px] font-bold uppercase text-[#64748B]">
+                    Attached Photos ({deleteTarget.imageUrls.length})
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {deleteTarget.imageUrls.map((url, idx) => (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        key={`${deleteTarget._id}-del-${idx}`}
+                        src={url}
+                        alt="Customer review photo"
+                        className="h-20 w-20 rounded-lg border border-[#E2E8F0] object-cover"
+                      />
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2.5 text-rose-800">
+                Removing this review deletes it immediately for all shoppers and sellers.
+              </div>
+            </div>
+          )}
+        </BottomSheetModal>
       </CardBody>
     </Card>
   );

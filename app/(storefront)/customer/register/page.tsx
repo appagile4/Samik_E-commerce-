@@ -60,6 +60,7 @@ export default function CustomerRegisterPage() {
     setErrMsg(null);
     try {
       const res = await apiRequest<{
+        status?: string;
         requiresRegistration?: boolean;
         registrationToken?: string;
         accessToken?: string;
@@ -74,7 +75,7 @@ export default function CustomerRegisterPage() {
           purpose: 'EMAIL_AUTH',
         }),
       });
-      if (res.requiresRegistration && res.registrationToken) {
+      if ((res.requiresRegistration || res.status === 'REGISTRATION_REQUIRED') && res.registrationToken) {
         setRegistrationToken(res.registrationToken);
         setStep('COMPLETE');
         setInfoMsg('Email verified! Complete your Customer profile to finish registration.');
@@ -88,9 +89,11 @@ export default function CustomerRegisterPage() {
         }
         setSession(res.accessToken, res.refreshToken, res.user);
         router.replace('/customer');
+        return;
       }
+      setErrMsg('Unable to verify your code right now. Please request a new code and try again.');
     } catch (err) {
-      setErrMsg(err instanceof ApiClientError ? err.message : 'Invalid or expired OTP.');
+      setErrMsg(err instanceof ApiClientError ? err.message : 'The verification code is incorrect or expired.');
     } finally {
       setBusy(false);
     }
@@ -98,6 +101,10 @@ export default function CustomerRegisterPage() {
 
   const handleCompleteRegistration = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (password !== confirmPassword) {
+      setErrMsg('Password and confirmation password do not match.');
+      return;
+    }
     setBusy(true);
     setErrMsg(null);
     try {

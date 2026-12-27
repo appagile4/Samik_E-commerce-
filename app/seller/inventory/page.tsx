@@ -1,11 +1,12 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
-import { Boxes, Edit3, History, Layers, Save } from 'lucide-react';
+import { Boxes, Edit3, History, Layers, Save, Search } from 'lucide-react';
 import { SellerPortalShell } from '@/components/seller/SellerPortalShell';
 import {
   KpiMetricCard,
   SellerStatusBadge,
+  buildSellerProductLookup,
   extractRtkError,
   formatDateTime,
 } from '@/components/seller/SellerUiHelpers';
@@ -20,12 +21,14 @@ import {
   useBulkAdjustInventoryMutation,
   useGetSellerInventoryHistoryQuery,
   useGetSellerInventoryQuery,
+  useGetSellerProductsQuery,
   type SellerInventoryItem,
 } from '@/store/sellerApi';
 
 export default function SellerInventoryPage() {
   const [tab, setTab] = useState<'STOCK' | 'HISTORY'>('STOCK');
   const [stockFilter, setStockFilter] = useState<'ALL' | 'LOW' | 'OOS'>('ALL');
+  const [searchTerm, setSearchTerm] = useState('');
   const [editingItem, setEditingItem] = useState<SellerInventoryItem | null>(null);
   const [newStockQty, setNewStockQty] = useState<number>(0);
   const [adjustReason, setAdjustReason] = useState('Warehouse cycle count replenishment');
@@ -38,11 +41,16 @@ export default function SellerInventoryPage() {
   const [errMsg, setErrMsg] = useState<string | null>(null);
 
   const inventoryQuery = useGetSellerInventoryQuery();
+  const productsQuery = useGetSellerProductsQuery();
   const historyQuery = useGetSellerInventoryHistoryQuery(undefined, { skip: tab !== 'HISTORY' });
   const [adjustInventory, { isLoading: adjusting }] = useAdjustInventoryMutation();
   const [bulkAdjust, { isLoading: bulkSaving }] = useBulkAdjustInventoryMutation();
 
   const items = useMemo(() => inventoryQuery.data ?? [], [inventoryQuery.data]);
+  const resolveProduct = useMemo(
+    () => buildSellerProductLookup(productsQuery.data?.items ?? []),
+    [productsQuery.data?.items],
+  );
 
   const summary = useMemo(() => {
     let total = 0;
@@ -61,8 +69,20 @@ export default function SellerInventoryPage() {
   }, [items]);
 
   const filteredItems = items.filter((i) => {
-    if (stockFilter === 'OOS') return i.availableQty <= 0;
-    if (stockFilter === 'LOW') return i.availableQty > 0 && i.availableQty <= i.lowStockThreshold;
+    if (stockFilter === 'OOS' && i.availableQty > 0) return false;
+    if (stockFilter === 'LOW' && (i.availableQty <= 0 || i.availableQty > i.lowStockThreshold)) {
+      return false;
+    }
+    const q = searchTerm.trim().toLowerCase();
+    if (q) {
+      const meta = resolveProduct({
+        productId: i.productId,
+        variantId: i.variantId,
+        sku: i.sku,
+      });
+      const haystack = `${meta.productName} ${meta.variantLabel ?? ''}`.toLowerCase();
+      if (!haystack.includes(q)) return false;
+    }
     return true;
   });
 
@@ -78,8 +98,13 @@ export default function SellerInventoryPage() {
         newStockQty: Number(newStockQty),
         reason: adjustReason.trim(),
       }).unwrap();
+      const updatedMeta = resolveProduct({
+        productId: editingItem.productId,
+        variantId: editingItem.variantId,
+        sku: editingItem.sku,
+      });
       setEditingItem(null);
-      setMsg(`SKU ${editingItem.sku} stock updated cleanly with audit log.`);
+      setMsg(`${updatedMeta.productName} stock updated cleanly with audit log.`);
     } catch (err) {
       setErrMsg(extractRtkError(err));
     }
@@ -101,11 +126,19 @@ export default function SellerInventoryPage() {
       const res = await bulkAdjust({ items: updates }).unwrap();
       setBulkMode(false);
       setBulkEdits({});
-      setMsg(`Bulk adjusted ${res.updatedCount} SKUs atomically.`);
+      setMsg(`Bulk adjusted ${res.updatedCount} inventory items atomically.`);
     } catch (err) {
       setErrMsg(extractRtkError(err));
     }
   };
+
+  const editingMeta = editingItem
+    ? resolveProduct({
+        productId: editingItem.productId,
+        variantId: editingItem.variantId,
+        sku: editingItem.sku,
+      })
+    : null;
 
   return (
     <SellerPortalShell
@@ -141,7 +174,7 @@ export default function SellerInventoryPage() {
         )}
 
         <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-5">
-          <KpiMetricCard label="Total SKUs" value={items.length} tone="blue" />
+          <KpiMetricCard label="Total Listed Items" value={items.length} tone="blue" />
           <KpiMetricCard label="Available Units" value={summary.available} tone="emerald" />
           <KpiMetricCard
             label="Reserved (Locked)"
@@ -164,7 +197,7 @@ export default function SellerInventoryPage() {
                 tab === 'STOCK' ? 'bg-[#0049C9] text-white' : 'bg-[#F1F5F9] text-[#475569]',
               )}
             >
-              <Boxes className="h-3.5 w-3.5" /> Live SKU Stock ({items.length})
+              <Boxes className="h-3.5 w-3.5" /> Live Product Stock ({items.length})
             </button>
             <button
               type="button"
@@ -179,22 +212,34 @@ export default function SellerInventoryPage() {
           </div>
 
           {tab === 'STOCK' && (
-            <div className="flex gap-1.5">
-              {(['ALL', 'LOW', 'OOS'] as const).map((f) => (
-                <button
-                  key={f}
-                  type="button"
-                  onClick={() => setStockFilter(f)}
-                  className={cn(
-                    'rounded-lg px-3 py-1.5 text-xs font-bold cursor-pointer',
-                    stockFilter === f
-                      ? 'bg-[#00266B] text-[#FFEA05]'
-                      : 'bg-[#F1F5F9] text-[#475569]',
-                  )}
-                >
-                  {f === 'ALL' ? 'All SKUs' : f === 'LOW' ? 'Low Stock' : 'Out of Stock'}
-                </button>
-              ))}
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#94A3B8]" />
+                <input
+                  type="search"
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                  placeholder="Search product name..."
+                  className="h-8 w-52 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] pl-8 pr-2.5 text-xs focus:border-[#0049C9] focus:bg-white focus:outline-none"
+                />
+              </div>
+              <div className="flex gap-1.5">
+                {(['ALL', 'LOW', 'OOS'] as const).map((f) => (
+                  <button
+                    key={f}
+                    type="button"
+                    onClick={() => setStockFilter(f)}
+                    className={cn(
+                      'rounded-lg px-3 py-1.5 text-xs font-bold cursor-pointer',
+                      stockFilter === f
+                        ? 'bg-[#00266B] text-[#FFEA05]'
+                        : 'bg-[#F1F5F9] text-[#475569]',
+                    )}
+                  >
+                    {f === 'ALL' ? 'All Products' : f === 'LOW' ? 'Low Stock' : 'Out of Stock'}
+                  </button>
+                ))}
+              </div>
             </div>
           )}
         </div>
@@ -223,7 +268,7 @@ export default function SellerInventoryPage() {
                 <table className="w-full text-left text-xs">
                   <thead className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-[10px] font-bold uppercase text-[#64748B]">
                     <tr>
-                      <th className="px-4 py-3">SKU</th>
+                      <th className="px-4 py-3">Product</th>
                       <th className="px-4 py-3">Total Stock</th>
                       <th className="px-4 py-3">Reserved (Protected)</th>
                       <th className="px-4 py-3">Available</th>
@@ -235,6 +280,11 @@ export default function SellerInventoryPage() {
                   </thead>
                   <tbody className="divide-y divide-[#F1F5F9]">
                     {filteredItems.map((inv) => {
+                      const productMeta = resolveProduct({
+                        productId: inv.productId,
+                        variantId: inv.variantId,
+                        sku: inv.sku,
+                      });
                       const status =
                         inv.availableQty <= 0
                           ? 'OUT OF STOCK'
@@ -242,9 +292,35 @@ export default function SellerInventoryPage() {
                             ? 'LOW STOCK'
                             : 'HEALTHY';
                       return (
-                        <tr key={inv.id}>
-                          <td className="px-4 py-3 font-mono font-bold text-[#0F172A]">
-                            {inv.sku}
+                        <tr key={inv.id} className="hover:bg-[#F8FAFC]/80">
+                          <td className="px-4 py-3">
+                            <div className="flex items-center gap-3">
+                              {productMeta.imageUrl ? (
+                                // eslint-disable-next-line @next/next/no-img-element
+                                <img
+                                  src={productMeta.imageUrl}
+                                  alt={productMeta.productName}
+                                  className="h-10 w-10 shrink-0 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] object-cover"
+                                />
+                              ) : (
+                                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] text-[#94A3B8]">
+                                  <Boxes className="h-4 w-4" />
+                                </div>
+                              )}
+                              <div className="min-w-0">
+                                <p
+                                  title={productMeta.productName}
+                                  className="max-w-[260px] truncate font-bold text-[#0F172A]"
+                                >
+                                  {productMeta.productName}
+                                </p>
+                                {productMeta.variantLabel && (
+                                  <p className="text-[11px] text-[#64748B]">
+                                    {productMeta.variantLabel}
+                                  </p>
+                                )}
+                              </div>
+                            </div>
                           </td>
                           <td className="px-4 py-3 font-bold tabular-nums">
                             {bulkMode ? (
@@ -314,7 +390,7 @@ export default function SellerInventoryPage() {
                 <thead className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-[10px] font-bold uppercase text-[#64748B]">
                   <tr>
                     <th className="px-4 py-3">Time</th>
-                    <th className="px-4 py-3">SKU</th>
+                    <th className="px-4 py-3">Product</th>
                     <th className="px-4 py-3">Movement Type</th>
                     <th className="px-4 py-3">Delta</th>
                     <th className="px-4 py-3">Balance After</th>
@@ -323,30 +399,69 @@ export default function SellerInventoryPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#F1F5F9]">
-                  {(historyQuery.data?.movements ?? []).map((m) => (
-                    <tr key={m.id}>
-                      <td className="px-4 py-2.5 text-[#64748B]">{formatDateTime(m.createdAt)}</td>
-                      <td className="px-4 py-2.5 font-mono font-bold text-[#0F172A]">
-                        {m.inventory?.sku || '—'}
-                      </td>
-                      <td className="px-4 py-2.5">
-                        <SellerStatusBadge status={m.movementType} />
-                      </td>
-                      <td
-                        className={cn(
-                          'px-4 py-2.5 font-extrabold tabular-nums',
-                          m.delta >= 0 ? 'text-[#0F766E]' : 'text-[#B91C1C]',
-                        )}
-                      >
-                        {m.delta >= 0 ? `+${m.delta}` : m.delta}
-                      </td>
-                      <td className="px-4 py-2.5 font-bold tabular-nums">{m.balanceAfter}</td>
-                      <td className="px-4 py-2.5 text-[#475569] tabular-nums">
-                        {m.reservedAfter}
-                      </td>
-                      <td className="px-4 py-2.5 text-[#475569]">{m.note || m.referenceId || '—'}</td>
-                    </tr>
-                  ))}
+                  {(historyQuery.data?.movements ?? []).map((m) => {
+                    const histMeta = m.inventory
+                      ? resolveProduct({
+                          productId: m.inventory.productId,
+                          variantId: m.inventory.variantId,
+                          sku: m.inventory.sku,
+                        })
+                      : null;
+                    return (
+                      <tr key={m.id} className="hover:bg-[#F8FAFC]/80">
+                        <td className="px-4 py-2.5 text-[#64748B]">{formatDateTime(m.createdAt)}</td>
+                        <td className="px-4 py-2.5">
+                          {histMeta ? (
+                            <div className="flex items-center gap-2.5">
+                              {histMeta.imageUrl ? (
+                                // eslint-disable-next-line @next/next/no-img-element
+                                <img
+                                  src={histMeta.imageUrl}
+                                  alt={histMeta.productName}
+                                  className="h-8 w-8 shrink-0 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] object-cover"
+                                />
+                              ) : (
+                                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-[#E2E8F0] bg-[#F8FAFC] text-[#94A3B8]">
+                                  <Boxes className="h-3.5 w-3.5" />
+                                </div>
+                              )}
+                              <div className="min-w-0">
+                                <p
+                                  title={histMeta.productName}
+                                  className="max-w-[220px] truncate font-semibold text-[#0F172A]"
+                                >
+                                  {histMeta.productName}
+                                </p>
+                                {histMeta.variantLabel && (
+                                  <p className="text-[11px] text-[#64748B]">
+                                    {histMeta.variantLabel}
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+                          ) : (
+                            <span className="text-[#64748B]">—</span>
+                          )}
+                        </td>
+                        <td className="px-4 py-2.5">
+                          <SellerStatusBadge status={m.movementType} />
+                        </td>
+                        <td
+                          className={cn(
+                            'px-4 py-2.5 font-extrabold tabular-nums',
+                            m.delta >= 0 ? 'text-[#0F766E]' : 'text-[#B91C1C]',
+                          )}
+                        >
+                          {m.delta >= 0 ? `+${m.delta}` : m.delta}
+                        </td>
+                        <td className="px-4 py-2.5 font-bold tabular-nums">{m.balanceAfter}</td>
+                        <td className="px-4 py-2.5 text-[#475569] tabular-nums">
+                          {m.reservedAfter}
+                        </td>
+                        <td className="px-4 py-2.5 text-[#475569]">{m.note || m.referenceId || '—'}</td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -357,11 +472,33 @@ export default function SellerInventoryPage() {
       <Modal
         open={Boolean(editingItem)}
         onClose={() => setEditingItem(null)}
-        title={`Adjust Stock · ${editingItem?.sku || ''}`}
+        title={`Adjust Stock · ${editingMeta?.productName || ''}`}
       >
         {editingItem && (
           <form onSubmit={handleSaveSingle} className="space-y-4">
-            <div className="rounded-xl bg-[#F8FAFC] p-3 text-xs space-y-1">
+            <div className="rounded-xl bg-[#F8FAFC] p-3 text-xs space-y-2">
+              {editingMeta && (
+                <div className="flex items-center gap-3 pb-2 border-b border-[#E2E8F0]">
+                  {editingMeta.imageUrl ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={editingMeta.imageUrl}
+                      alt={editingMeta.productName}
+                      className="h-10 w-10 shrink-0 rounded-lg border border-[#E2E8F0] bg-white object-cover"
+                    />
+                  ) : (
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[#E2E8F0] bg-white text-[#94A3B8]">
+                      <Boxes className="h-4 w-4" />
+                    </div>
+                  )}
+                  <div className="min-w-0">
+                    <p className="truncate font-bold text-[#0F172A]">{editingMeta.productName}</p>
+                    {editingMeta.variantLabel && (
+                      <p className="text-[11px] text-[#64748B]">{editingMeta.variantLabel}</p>
+                    )}
+                  </div>
+                </div>
+              )}
               <p>
                 Current Total: <strong>{editingItem.stockQty}</strong> · Reserved (Locked):{' '}
                 <strong className="text-[#0049C9]">{editingItem.reservedQty}</strong>

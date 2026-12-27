@@ -45,6 +45,7 @@ import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { cn, formatNpr } from '@/lib/utils';
+import { buildSellerProductLookup } from '@/components/seller/SellerUiHelpers';
 import { useAppDispatch, useAppSelector } from '@/store';
 import {
   useGetSellerAnalyticsQuery,
@@ -94,6 +95,7 @@ export default function SellerDashboardPage() {
   const kpis = analyticsQuery.data?.kpis;
   const products = useMemo(() => productsQuery.data?.items ?? [], [productsQuery.data?.items]);
   const inventory = useMemo(() => inventoryQuery.data ?? [], [inventoryQuery.data]);
+  const resolveProduct = useMemo(() => buildSellerProductLookup(products), [products]);
   const finance = financeQuery.data;
 
   const catalogCounts = useMemo(() => {
@@ -656,17 +658,41 @@ export default function SellerDashboardPage() {
                 {inventory
                   .filter((i) => i.availableQty <= i.lowStockThreshold)
                   .slice(0, 5)
-                  .map((item) => (
-                    <div
-                      key={item.id}
-                      className="flex items-center justify-between rounded-lg border border-[#FECACA] bg-[#FEF2F2]/60 px-3 py-2 text-xs"
-                    >
-                      <span className="font-mono font-bold text-[#0F172A]">{item.sku}</span>
-                      <span className="font-bold text-[#B91C1C]">
-                        {item.availableQty} left (min {item.lowStockThreshold})
-                      </span>
-                    </div>
-                  ))}
+                  .map((item) => {
+                    const meta = resolveProduct({
+                      productId: item.productId,
+                      variantId: item.variantId,
+                      sku: item.sku,
+                    });
+                    return (
+                      <div
+                        key={item.id}
+                        className="flex items-center justify-between gap-2 rounded-lg border border-[#FECACA] bg-[#FEF2F2]/60 px-3 py-2 text-xs"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          {meta.imageUrl ? (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img
+                              src={meta.imageUrl}
+                              alt={meta.productName}
+                              className="h-8 w-8 shrink-0 rounded-md border border-[#E2E8F0] bg-white object-cover"
+                            />
+                          ) : null}
+                          <div className="min-w-0">
+                            <p className="truncate font-bold text-[#0F172A]">{meta.productName}</p>
+                            {meta.variantLabel && (
+                              <p className="truncate text-[10px] text-[#64748B]">
+                                {meta.variantLabel}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                        <span className="shrink-0 font-bold text-[#B91C1C] tabular-nums">
+                          {item.availableQty} left (min {item.lowStockThreshold})
+                        </span>
+                      </div>
+                    );
+                  })}
               </div>
             )}
           </div>

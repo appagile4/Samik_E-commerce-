@@ -52,3 +52,101 @@ export function resolveDeliveryHubFromPinCode(
     lng: fallbackZone.lng || 85.324,
   };
 }
+
+export const CUSTOMER_GENDER_VALUES = [
+  'MALE',
+  'FEMALE',
+  'OTHER',
+  'PREFER_NOT_TO_SAY',
+] as const;
+
+export const CUSTOMER_LANGUAGE_VALUES = ['en', 'ne'] as const;
+
+export interface CustomerProfileFormInput {
+  fullName: string;
+  phone: string;
+  gender: string;
+  preferredLanguage: string;
+  avatarUrl?: string;
+}
+
+export interface CustomerProfileFieldErrors {
+  fullName?: string;
+  phone?: string;
+  gender?: string;
+  preferredLanguage?: string;
+  avatarUrl?: string;
+}
+
+export function normalizeCustomerPhoneInput(rawPhone: string): string {
+  let cleaned = rawPhone.trim().replace(/[\s()-]/g, '');
+  if (!cleaned) return '';
+  if (cleaned.startsWith('00')) {
+    cleaned = `+${cleaned.slice(2)}`;
+  }
+  if (/^\+9770(9[6-8]\d{8})$/.test(cleaned)) {
+    return `+977${cleaned.slice(5)}`;
+  }
+  if (cleaned.startsWith('+')) return cleaned;
+  if (/^0(9[6-8]\d{8})$/.test(cleaned)) return `+977${cleaned.slice(1)}`;
+  if (/^9[6-8]\d{8}$/.test(cleaned)) return `+977${cleaned}`;
+  if (/^[6-9]\d{9}$/.test(cleaned)) return `+91${cleaned}`;
+  return cleaned;
+}
+
+export function validateCustomerProfileForm(
+  input: CustomerProfileFormInput,
+): CustomerProfileFieldErrors {
+  const errors: CustomerProfileFieldErrors = {};
+
+  const trimmedName = (input.fullName || '').trim();
+  if (!trimmedName) {
+    errors.fullName = 'Full name is required.';
+  } else if (trimmedName.length < 2) {
+    errors.fullName = 'Full name must be at least 2 characters long.';
+  } else if (trimmedName.length > 80) {
+    errors.fullName = 'Full name must not exceed 80 characters.';
+  } else if (!/\p{L}/u.test(trimmedName) || !/^[ \p{L}.'-]+$/u.test(trimmedName)) {
+    errors.fullName =
+      'Full name can only contain letters, spaces, dots, hyphens, and apostrophes.';
+  }
+
+  const rawPhone = (input.phone || '').trim();
+  if (rawPhone) {
+    const normalizedPhone = normalizeCustomerPhoneInput(rawPhone);
+    const isE164 = /^\+[1-9]\d{7,14}$/.test(normalizedPhone);
+    const isValidNepalIf977 =
+      !normalizedPhone.startsWith('+977') ||
+      /^\+977(9[6-8]\d{8}|[1-9]\d{6,8})$/.test(normalizedPhone);
+    if (!isE164 || !isValidNepalIf977) {
+      errors.phone =
+        'Please enter a valid mobile number with country code (e.g. +9779801234567 or 9801234567).';
+    }
+  }
+
+  if (!CUSTOMER_GENDER_VALUES.includes(input.gender as (typeof CUSTOMER_GENDER_VALUES)[number])) {
+    errors.gender = 'Please select a valid gender option.';
+  }
+
+  if (
+    !CUSTOMER_LANGUAGE_VALUES.includes(
+      input.preferredLanguage as (typeof CUSTOMER_LANGUAGE_VALUES)[number],
+    )
+  ) {
+    errors.preferredLanguage = 'Please select a supported language.';
+  }
+
+  const trimmedAvatar = (input.avatarUrl || '').trim();
+  if (trimmedAvatar) {
+    try {
+      const parsed = new URL(trimmedAvatar);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        errors.avatarUrl = 'Please upload a valid profile photo or provide a valid image link.';
+      }
+    } catch {
+      errors.avatarUrl = 'Please upload a valid profile photo or provide a valid image link.';
+    }
+  }
+
+  return errors;
+}

@@ -15,6 +15,7 @@ import { Button } from '@/components/ui/Button';
 import { Card, CardBody, CardHeader } from '@/components/ui/Card';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { Input } from '@/components/ui/Input';
+import { extractRtkError } from '@/components/seller/SellerUiHelpers';
 import { apiRequest } from '@/lib/api-client';
 import { NEPAL_PROVINCES } from '@/lib/utils';
 import {
@@ -40,7 +41,7 @@ function DeliveryOnboardingWizardContent() {
   const [saveStep, { isLoading: saving }] = useSaveDeliveryApplicationStepMutation();
 
   const [userStep, setUserStep] = useState<number | null>(null);
-  const [feedback, setFeedback] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const [uploadingDoc, setUploadingDoc] = useState(false);
   const [justSubmitted, setJustSubmitted] = useState(false);
   const [reviewingForm, setReviewingForm] = useState(false);
@@ -140,15 +141,24 @@ function DeliveryOnboardingWizardContent() {
         method: 'POST',
         body: fd,
       });
+      if (!uploadRes.ok) {
+        throw new Error('Unable to upload your document right now. Please check the file and try again.');
+      }
       const data = (await uploadRes.json()) as { public_id?: string; secure_url?: string };
-      const refId = data.public_id || data.secure_url || `local_${file.name}`;
+      const refId = data.public_id || data.secure_url;
+      if (!refId) {
+        throw new Error('Unable to process the uploaded document. Please try again.');
+      }
       setDocuments((prev) => [
         ...prev.filter((d) => d.docType !== docType),
         { docType, cloudinaryPublicId: refId, originalFileName: file.name },
       ]);
-      setFeedback(`Uploaded ${file.name} for ${docType}`);
-    } catch {
-      setFeedback('Cloudinary signing failed or Cloudinary credentials not set in .env');
+      setFeedback({ type: 'success', message: `Uploaded ${file.name} for ${docType}.` });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        message: extractRtkError(err, 'Unable to upload your document right now. Please try again.'),
+      });
     } finally {
       setUploadingDoc(false);
     }
@@ -156,44 +166,54 @@ function DeliveryOnboardingWizardContent() {
 
   const handleSaveCurrentStep = async (submitFinal = false) => {
     setFeedback(null);
-    await saveStep({
-      step,
-      personalInfo: {
-        fullName: fullName || user?.fullName,
-        mobile: mobile || user?.phone,
-        dateOfBirth,
-        emergencyName,
-        emergencyPhone,
-        emergencyRelation,
-      },
-      locationInfo: { province, district, municipality, currentAddress, permanentAddress },
-      vehicleInfo: { vehicleType, registrationNumber },
-      identityInfo: { idType, idNumber, drivingLicenseNumber },
-      bankInfo: { accountHolderName, bankName, accountNumber, ifscCode, upiId },
-      workPreferences: {
-        workType,
-        preferredZones: preferredZonesText
-          .split(',')
-          .map((s) => s.trim())
-          .filter(Boolean),
-        maxDistanceKm,
-      },
-      documents,
-      acceptedPolicies: agreedTerms
-        ? [
-            { policyType: 'DELIVERY_PARTNER_AGREEMENT', version: '2026.1' },
-            { policyType: 'DELIVERY_COD_POLICY', version: '2026.1' },
-          ]
-        : [],
-      submit: submitFinal,
-    }).unwrap();
+    try {
+      await saveStep({
+        step,
+        personalInfo: {
+          fullName: fullName || user?.fullName,
+          mobile: mobile || user?.phone,
+          dateOfBirth,
+          emergencyName,
+          emergencyPhone,
+          emergencyRelation,
+        },
+        locationInfo: { province, district, municipality, currentAddress, permanentAddress },
+        vehicleInfo: { vehicleType, registrationNumber },
+        identityInfo: { idType, idNumber, drivingLicenseNumber },
+        bankInfo: { accountHolderName, bankName, accountNumber, ifscCode, upiId },
+        workPreferences: {
+          workType,
+          preferredZones: preferredZonesText
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean),
+          maxDistanceKm,
+        },
+        documents,
+        acceptedPolicies: agreedTerms
+          ? [
+              { policyType: 'DELIVERY_PARTNER_AGREEMENT', version: '2026.1' },
+              { policyType: 'DELIVERY_COD_POLICY', version: '2026.1' },
+            ]
+          : [],
+        submit: submitFinal,
+      }).unwrap();
 
-    if (submitFinal) {
-      setJustSubmitted(true);
-      setReviewingForm(false);
-      setFeedback('Registration completed! Your application has been submitted for KYC verification.');
-    } else {
-      setStep((prev) => Math.min(7, prev + 1));
+      if (submitFinal) {
+        setJustSubmitted(true);
+        setReviewingForm(false);
+        setFeedback({
+          type: 'success',
+          message: 'Registration completed! Your application has been submitted for KYC verification.',
+        });
+      } else {
+        setStep((prev) => Math.min(7, prev + 1));
+      }
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        message: extractRtkError(err, 'Unable to save your onboarding details. Please check and try again.'),
+      });
     }
   };
 
@@ -320,8 +340,15 @@ function DeliveryOnboardingWizardContent() {
         </div>
 
         {feedback && (
-          <div className="rounded-md border border-[#bce5df] bg-[var(--trust-emerald-soft)] p-3 text-xs font-semibold text-[var(--trust-emerald)]">
-            {feedback}
+          <div
+            role={feedback.type === 'error' ? 'alert' : 'status'}
+            className={
+              feedback.type === 'error'
+                ? 'rounded-md border border-red-200 bg-red-50 p-3 text-xs font-semibold text-red-700'
+                : 'rounded-md border border-[#bce5df] bg-[var(--trust-emerald-soft)] p-3 text-xs font-semibold text-[var(--trust-emerald)]'
+            }
+          >
+            {feedback.message}
           </div>
         )}
 

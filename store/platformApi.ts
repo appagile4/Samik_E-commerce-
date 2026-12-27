@@ -554,6 +554,10 @@ export const platformApi = sellerApi.injectEndpoints({
       }),
       invalidatesTags: ['AdminOps', 'Returns'],
     }),
+    getAdminReturnPolicies: builder.query<Array<Record<string, unknown>>, void>({
+      query: () => '/return-policies',
+      providesTags: ['AdminOps', 'Returns'],
+    }),
     upsertReturnPolicy: builder.mutation<unknown, Record<string, unknown>>({
       query: (body) => ({ url: '/admin/return-policies', method: 'PUT', body }),
       invalidatesTags: ['AdminOps', 'Returns'],
@@ -777,6 +781,7 @@ export const {
   useAdminReviewReturnMutation,
   useAdminInspectReturnMutation,
   useAdminExecuteReturnRefundMutation,
+  useGetAdminReturnPoliciesQuery,
   useUpsertReturnPolicyMutation,
   useGetAdminCompensationRulesQuery,
   useUpsertCompensationRuleMutation,

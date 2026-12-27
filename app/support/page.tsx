@@ -41,6 +41,11 @@ export default function SupportCenterPage() {
   const [busyNote, setBusyNote] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [errMsg, setErrMsg] = useState<string | null>(null);
+  const [createFieldErrors, setCreateFieldErrors] = useState<{
+    orderId?: string;
+    subject?: string;
+    description?: string;
+  }>({});
 
   const myTicketsQuery = useQuery({
     queryKey: ['my-support-tickets', user?.id ?? 'anon'],
@@ -132,18 +137,51 @@ export default function SupportCenterPage() {
               />
               <CardBody>
                 <form
+                  noValidate
                   onSubmit={async (e) => {
                     e.preventDefault();
                     setErrMsg(null);
                     setMsg(null);
+                    const nextErrors: {
+                      orderId?: string;
+                      subject?: string;
+                      description?: string;
+                    } = {};
+                    const cleanOrderId = orderId.trim();
+                    const cleanSubject = subject.trim();
+                    const cleanDesc = description.trim();
+                    if (cleanOrderId && !/^[A-Za-z0-9-]{4,80}$/.test(cleanOrderId)) {
+                      nextErrors.orderId =
+                        'Order reference must be 4–80 letters, numbers, or hyphens.';
+                    }
+                    if (!cleanSubject) {
+                      nextErrors.subject = 'Please enter a ticket subject.';
+                    } else if (cleanSubject.length < 4) {
+                      nextErrors.subject = 'Subject must be at least 4 characters long (excluding spaces).';
+                    } else if (cleanSubject.length > 160) {
+                      nextErrors.subject = 'Subject cannot exceed 160 characters.';
+                    }
+                    if (!cleanDesc) {
+                      nextErrors.description = 'Please describe your issue before submitting.';
+                    } else if (cleanDesc.length < 5) {
+                      nextErrors.description = 'Description must be at least 5 characters long (excluding spaces).';
+                    } else if (cleanDesc.length > 4000) {
+                      nextErrors.description = 'Description cannot exceed 4000 characters.';
+                    }
+                    if (Object.keys(nextErrors).length > 0) {
+                      setCreateFieldErrors(nextErrors);
+                      setErrMsg('Please correct the highlighted fields below.');
+                      return;
+                    }
+                    setCreateFieldErrors({});
                     try {
                       const created = await apiRequest<SupportTicketItem>('/support/tickets', {
                         method: 'POST',
                         body: JSON.stringify({
                           category,
-                          subject,
-                          description,
-                          orderId: orderId.trim() || undefined,
+                          subject: cleanSubject,
+                          description: cleanDesc,
+                          orderId: cleanOrderId || undefined,
                           priority,
                         }),
                       });
@@ -190,22 +228,44 @@ export default function SupportCenterPage() {
                   <Input
                     label="Order / Suborder Reference (Optional)"
                     value={orderId}
-                    onChange={(e) => setOrderId(e.target.value)}
+                    error={createFieldErrors.orderId}
+                    onChange={(e) => {
+                      setOrderId(e.target.value);
+                      setCreateFieldErrors((prev) => ({ ...prev, orderId: undefined }));
+                    }}
                   />
                   <Input
                     label="Subject"
+                    maxLength={160}
                     value={subject}
-                    onChange={(e) => setSubject(e.target.value)}
-                    required
+                    error={createFieldErrors.subject}
+                    onChange={(e) => {
+                      setSubject(e.target.value);
+                      setCreateFieldErrors((prev) => ({ ...prev, subject: undefined }));
+                    }}
                   />
-                  <textarea
-                    value={description}
-                    onChange={(e) => setDescription(e.target.value)}
-                    rows={3}
-                    placeholder="Describe the issue clearly..."
-                    className="w-full rounded-md border border-[var(--border-hairline)] p-3 text-sm"
-                    required
-                  />
+                  <div>
+                    <textarea
+                      maxLength={4000}
+                      value={description}
+                      onChange={(e) => {
+                        setDescription(e.target.value);
+                        setCreateFieldErrors((prev) => ({ ...prev, description: undefined }));
+                      }}
+                      rows={3}
+                      placeholder="Describe the issue clearly (min 5 characters)..."
+                      className={`w-full rounded-md border p-3 text-sm ${
+                        createFieldErrors.description
+                          ? 'border-[#DC2626] bg-[#FEF2F2]/40'
+                          : 'border-[var(--border-hairline)]'
+                      }`}
+                    />
+                    {createFieldErrors.description && (
+                      <p role="alert" className="mt-1 text-xs font-semibold text-[#B91C1C]">
+                        {createFieldErrors.description}
+                      </p>
+                    )}
+                  </div>
                   <Button type="submit" fullWidth>
                     Submit Ticket
                   </Button>

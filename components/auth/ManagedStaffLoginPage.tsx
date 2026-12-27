@@ -51,18 +51,21 @@ function ManagedLoginInner(props: ManagedStaffLoginProps) {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [fieldErrors, setFieldErrors] = useState<{ identifier?: string; password?: string }>({});
   const [errorMsg, setErrorMsg] = useState<string | null>(
     searchParams.get('message') || null,
   );
+  const [infoMsg, setInfoMsg] = useState<string | null>(null);
 
   // Inline Forgot Password OTP modal state
   const [forgotOpen, setForgotOpen] = useState(false);
   const [fpEmail, setFpEmail] = useState('');
   const [fpOtp, setFpOtp] = useState('');
   const [fpNewPass, setFpNewPass] = useState('');
+  const [fpConfirmPass, setFpConfirmPass] = useState('');
   const [fpResetToken, setFpResetToken] = useState<string | null>(null);
   const [fpBusy, setFpBusy] = useState(false);
-  const [fpMsg, setFpMsg] = useState<string | null>(null);
+  const [fpMsg, setFpMsg] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
 
   const portalIcon =
     props.portal === 'BLOGGER' ? (
@@ -77,8 +80,23 @@ function ManagedLoginInner(props: ManagedStaffLoginProps) {
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    setBusy(true);
     setErrorMsg(null);
+    setInfoMsg(null);
+    const nextErrs: { identifier?: string; password?: string } = {};
+    if (!identifier.trim()) {
+      nextErrs.identifier = `Please enter your ${props.identifierLabel || 'work email or Employee ID'}.`;
+    }
+    if (!password) {
+      nextErrs.password = 'Please enter your portal password.';
+    }
+    if (Object.keys(nextErrs).length > 0) {
+      setFieldErrors(nextErrs);
+      setErrorMsg('Please fill in your login credentials below.');
+      return;
+    }
+
+    setFieldErrors({});
+    setBusy(true);
     try {
       const res = await apiRequest<{
         accessToken: string;
@@ -87,6 +105,7 @@ function ManagedLoginInner(props: ManagedStaffLoginProps) {
       }>(props.loginEndpoint, {
         method: 'POST',
         skipAuth: true,
+        retryOn401: false,
         body: JSON.stringify({
           identifier: identifier.trim(),
           password,
@@ -120,23 +139,44 @@ function ManagedLoginInner(props: ManagedStaffLoginProps) {
   };
 
   const handleSendForgotOtp = async () => {
+    const cleanEmail = fpEmail.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setFpMsg({ type: 'error', text: 'Please enter a valid registered email address.' });
+      return;
+    }
     setFpBusy(true);
     setFpMsg(null);
     try {
       await apiRequest('/auth/password/forgot', {
         method: 'POST',
         skipAuth: true,
-        body: JSON.stringify({ email: fpEmail.trim() }),
+        body: JSON.stringify({ email: cleanEmail }),
       });
-      setFpMsg('Verification code sent to your email address.');
+      setFpMsg({ type: 'success', text: 'Verification code sent to your email address.' });
     } catch (err) {
-      setFpMsg(err instanceof ApiClientError ? err.message : 'Unable to send reset code.');
+      setFpMsg({
+        type: 'error',
+        text:
+          err instanceof ApiClientError
+            ? err.message
+            : 'Unable to send the verification code right now. Please try again.',
+      });
     } finally {
       setFpBusy(false);
     }
   };
 
   const handleVerifyForgotOtp = async () => {
+    const cleanEmail = fpEmail.trim();
+    const cleanOtp = fpOtp.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setFpMsg({ type: 'error', text: 'Please enter your registered email address first.' });
+      return;
+    }
+    if (!/^\d{6}$/.test(cleanOtp)) {
+      setFpMsg({ type: 'error', text: 'Please enter the 6-digit numeric verification code.' });
+      return;
+    }
     setFpBusy(true);
     setFpMsg(null);
     try {
@@ -144,17 +184,28 @@ function ManagedLoginInner(props: ManagedStaffLoginProps) {
         method: 'POST',
         skipAuth: true,
         body: JSON.stringify({
-          email: fpEmail.trim(),
-          otp: fpOtp.trim(),
+          email: cleanEmail,
+          otp: cleanOtp,
           purpose: 'PASSWORD_RESET',
         }),
       });
       if (res.resetToken) {
         setFpResetToken(res.resetToken);
-        setFpMsg('OTP verified. Set a strong new password below.');
+        setFpMsg({ type: 'success', text: 'Verification code confirmed. Set your new password below.' });
+      } else {
+        setFpMsg({
+          type: 'error',
+          text: 'Verification could not be completed. Please request a new code.',
+        });
       }
     } catch (err) {
-      setFpMsg(err instanceof ApiClientError ? err.message : 'Invalid or expired OTP.');
+      setFpMsg({
+        type: 'error',
+        text:
+          err instanceof ApiClientError
+            ? err.message
+            : 'The verification code is incorrect or expired.',
+      });
     } finally {
       setFpBusy(false);
     }
@@ -162,21 +213,46 @@ function ManagedLoginInner(props: ManagedStaffLoginProps) {
 
   const handleResetPassword = async () => {
     if (!fpResetToken) return;
+    const strongRegex = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,64}$/;
+    if (!strongRegex.test(fpNewPass)) {
+      setFpMsg({
+        type: 'error',
+        text: 'Password must be 8–64 characters and include uppercase, lowercase, number, and symbol.',
+      });
+      return;
+    }
+    if (fpNewPass !== fpConfirmPass) {
+      setFpMsg({ type: 'error', text: 'New password and confirmation password do not match.' });
+      return;
+    }
     setFpBusy(true);
     setFpMsg(null);
     try {
       await apiRequest('/auth/password/reset', {
         method: 'POST',
         skipAuth: true,
-        body: JSON.stringify({ resetToken: fpResetToken, newPassword: fpNewPass }),
+        body: JSON.stringify({
+          resetToken: fpResetToken,
+          password: fpNewPass,
+          confirmPassword: fpConfirmPass,
+        }),
       });
-      setFpMsg('Password updated! You can now sign in with your new password.');
+      setInfoMsg('Password updated cleanly. You can now sign in with your new password.');
       setForgotOpen(false);
       setFpResetToken(null);
+      setFpEmail('');
       setFpOtp('');
       setFpNewPass('');
+      setFpConfirmPass('');
+      setFpMsg(null);
     } catch (err) {
-      setFpMsg(err instanceof ApiClientError ? err.message : 'Unable to reset password.');
+      setFpMsg({
+        type: 'error',
+        text:
+          err instanceof ApiClientError
+            ? err.message
+            : 'Unable to reset your password right now. Please try again.',
+      });
     } finally {
       setFpBusy(false);
     }
@@ -275,13 +351,23 @@ function ManagedLoginInner(props: ManagedStaffLoginProps) {
               </div>
             )}
 
-            <form onSubmit={handleLogin} className="space-y-4">
+            {infoMsg && (
+              <div className="rounded-xl border border-[#A7F3D0] bg-[#ECFDF5] px-3.5 py-2.5 text-xs font-semibold text-[#065F46]">
+                {infoMsg}
+              </div>
+            )}
+
+            <form noValidate onSubmit={handleLogin} className="space-y-4">
               <Input
                 label={props.identifierLabel || 'Work Email or Employee ID'}
                 placeholder={props.identifierPlaceholder || 'name@shopixo.com or EMP-XXXXXX'}
                 value={identifier}
-                onChange={(e) => setIdentifier(e.target.value)}
-                required
+                error={fieldErrors.identifier}
+                onChange={(e) => {
+                  setIdentifier(e.target.value);
+                  setFieldErrors((prev) => ({ ...prev, identifier: undefined }));
+                  if (errorMsg) setErrorMsg(null);
+                }}
                 autoComplete="username"
               />
 
@@ -291,11 +377,18 @@ function ManagedLoginInner(props: ManagedStaffLoginProps) {
                   <input
                     type={showPassword ? 'text' : 'password'}
                     value={password}
-                    onChange={(e) => setPassword(e.target.value)}
+                    onChange={(e) => {
+                      setPassword(e.target.value);
+                      setFieldErrors((prev) => ({ ...prev, password: undefined }));
+                      if (errorMsg) setErrorMsg(null);
+                    }}
                     placeholder="Enter your password"
-                    required
                     autoComplete="current-password"
-                    className="w-full rounded-xl border border-[#CBD5E1] bg-white px-3.5 py-2.5 pr-10 text-sm text-[#0F172A] outline-none focus:border-[#0049C9] focus:ring-2 focus:ring-blue-500/20"
+                    className={`w-full rounded-xl border bg-white px-3.5 py-2.5 pr-10 text-sm text-[#0F172A] outline-none focus:ring-2 ${
+                      fieldErrors.password
+                        ? 'border-[#DC2626] focus:border-[#DC2626] focus:ring-red-500/20'
+                        : 'border-[#CBD5E1] focus:border-[#0049C9] focus:ring-blue-500/20'
+                    }`}
                   />
                   <button
                     type="button"
@@ -306,16 +399,24 @@ function ManagedLoginInner(props: ManagedStaffLoginProps) {
                     {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                   </button>
                 </div>
+                {fieldErrors.password && (
+                  <p role="alert" className="text-xs font-semibold text-[#B91C1C]">
+                    {fieldErrors.password}
+                  </p>
+                )}
               </div>
 
               <div className="flex items-center justify-between text-xs">
                 <span className="inline-flex items-center gap-1 text-[#64748B]">
                   <ShieldCheck className="h-3.5 w-3.5 text-[#059669]" />
-                  Department-locked JWT
+                  Role-locked portal session
                 </span>
                 <button
                   type="button"
-                  onClick={() => setForgotOpen((v) => !v)}
+                  onClick={() => {
+                    setFpMsg(null);
+                    setForgotOpen((v) => !v);
+                  }}
                   className="font-semibold text-[#0049C9] hover:underline"
                 >
                   Forgot password?
@@ -334,7 +435,18 @@ function ManagedLoginInner(props: ManagedStaffLoginProps) {
                   <KeyRound className="h-3.5 w-3.5 text-[#0049C9]" />
                   Reset Portal Password via Email OTP
                 </p>
-                {fpMsg && <p className="text-xs font-medium text-[#1D4ED8]">{fpMsg}</p>}
+                {fpMsg && (
+                  <p
+                    role={fpMsg.type === 'error' ? 'alert' : 'status'}
+                    className={
+                      fpMsg.type === 'error'
+                        ? 'rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs font-medium text-red-700'
+                        : 'rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-medium text-emerald-800'
+                    }
+                  >
+                    {fpMsg.text}
+                  </p>
+                )}
                 {!fpResetToken ? (
                   <>
                     <Input
@@ -349,7 +461,7 @@ function ManagedLoginInner(props: ManagedStaffLoginProps) {
                         type="button"
                         size="sm"
                         variant="outline"
-                        disabled={fpBusy || !fpEmail.trim()}
+                        disabled={fpBusy}
                         onClick={handleSendForgotOtp}
                       >
                         Send OTP
@@ -366,7 +478,7 @@ function ManagedLoginInner(props: ManagedStaffLoginProps) {
                         type="button"
                         size="sm"
                         variant="primary"
-                        disabled={fpBusy || fpOtp.trim().length !== 6}
+                        disabled={fpBusy}
                         onClick={handleVerifyForgotOtp}
                       >
                         Verify OTP
@@ -378,15 +490,24 @@ function ManagedLoginInner(props: ManagedStaffLoginProps) {
                     <Input
                       label="New Strong Password"
                       type="password"
+                      enablePasswordToggle
                       value={fpNewPass}
                       onChange={(e) => setFpNewPass(e.target.value)}
-                      placeholder="Min 8 chars, uppercase, number, symbol"
+                      placeholder="8–64 chars, uppercase, lowercase, number & symbol"
+                    />
+                    <Input
+                      label="Confirm New Password"
+                      type="password"
+                      enablePasswordToggle
+                      value={fpConfirmPass}
+                      onChange={(e) => setFpConfirmPass(e.target.value)}
+                      placeholder="Re-enter your new password"
                     />
                     <Button
                       type="button"
                       size="sm"
                       variant="primary"
-                      disabled={fpBusy || fpNewPass.length < 8}
+                      loading={fpBusy}
                       onClick={handleResetPassword}
                     >
                       Save New Password

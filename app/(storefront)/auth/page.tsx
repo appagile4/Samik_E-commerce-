@@ -9,7 +9,12 @@ import { useAppContext } from '@/components/providers/AppProviders';
 import { Button } from '@/components/ui/Button';
 import { Card, CardBody, CardHeader } from '@/components/ui/Card';
 import { Input } from '@/components/ui/Input';
-import { API_BASE_URL, apiRequest, ApiClientError } from '@/lib/api-client';
+import {
+  API_BASE_URL,
+  apiRequest,
+  ApiClientError,
+  formatUserFriendlyErrorMessage,
+} from '@/lib/api-client';
 import { buildPortalUnauthorizedMessage, isCustomerRole } from '@/lib/rbac';
 import type { AuthUser } from '@/lib/types';
 
@@ -166,17 +171,23 @@ function CustomerAuthContent() {
         body: JSON.stringify({ email, otp: otpCode, purpose: 'EMAIL_AUTH' }),
       });
 
-      if (res.status === 'AUTHENTICATED') {
+      if (res.status === 'AUTHENTICATED' && 'accessToken' in res && res.accessToken && res.refreshToken && res.user) {
         if (!routeAfterAuth(res.user)) return;
         setSession(res.accessToken, res.refreshToken, res.user);
         router.push('/');
         return;
       }
-      setRegistrationToken(res.registrationToken);
-      setOtpStep('COMPLETE_REG');
-      setInfoMsg('Email verified! Complete your profile and set a strong password.');
+      if ('registrationToken' in res && res.registrationToken) {
+        setRegistrationToken(res.registrationToken);
+        setOtpStep('COMPLETE_REG');
+        setInfoMsg('Email verified! Complete your profile and set a strong password.');
+        return;
+      }
+      setErrorMsg('Unable to verify your code right now. Please request a new code.');
     } catch (err) {
-      setErrorMsg(err instanceof ApiClientError ? err.message : 'OTP verification failed');
+      setErrorMsg(
+        err instanceof ApiClientError ? err.message : 'The verification code is incorrect or expired.',
+      );
     } finally {
       setLoading(false);
     }
@@ -184,6 +195,10 @@ function CustomerAuthContent() {
 
   const handleCompleteRegistration = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (password !== confirmPassword) {
+      setErrorMsg('Password and confirmation password do not match.');
+      return;
+    }
     setLoading(true);
     setErrorMsg(null);
     try {
@@ -202,7 +217,11 @@ function CustomerAuthContent() {
       setSession(res.accessToken, res.refreshToken, res.user);
       router.push('/');
     } catch (err) {
-      setErrorMsg(err instanceof ApiClientError ? err.message : 'Registration failed');
+      setErrorMsg(
+        err instanceof ApiClientError
+          ? err.message
+          : 'Unable to complete registration. Please check your details and try again.',
+      );
     } finally {
       setLoading(false);
     }
@@ -239,16 +258,15 @@ function CustomerAuthContent() {
   useEffect(() => {
     if (typeof window === 'undefined' || gsiReady) return;
     const gWin = window as unknown as GoogleAccountsWindow;
-    if (gWin.google?.accounts?.id) {
+    if (!gWin.google?.accounts?.id) return;
+    const timer = window.setTimeout(() => {
       setGsiReady(true);
-    }
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [gsiReady]);
 
   useEffect(() => {
     if (authChannel !== 'ROOT' || !GOOGLE_CLIENT_ID || !googleButtonRef.current) {
-      if (!GOOGLE_CLIENT_ID) {
-        setGsiFallback(true);
-      }
       return;
     }
     const gWin = window as unknown as GoogleAccountsWindow;
@@ -309,7 +327,13 @@ function CustomerAuthContent() {
     const cleanPath = window.location.pathname || '/auth';
     const timer = setTimeout(() => {
       if (googleError) {
-        setErrorMsg(googleError);
+        setErrorMsg(
+          formatUserFriendlyErrorMessage(
+            googleError,
+            undefined,
+            'Unable to complete Google Sign-In. Please try again.',
+          ),
+        );
         window.history.replaceState({}, '', cleanPath);
         return;
       }
@@ -323,7 +347,7 @@ function CustomerAuthContent() {
         })
           .then((res) => {
             if (!routeAfterAuth(res.user)) {
-              router.replace('/customer/login');
+              window.history.replaceState({}, '', cleanPath);
               return;
             }
             setSession(res.accessToken, res.refreshToken, res.user);
@@ -331,9 +355,11 @@ function CustomerAuthContent() {
           })
           .catch((err) => {
             setErrorMsg(
-              err instanceof ApiClientError ? err.message : 'Google Sign-In exchange failed',
+              err instanceof ApiClientError
+                ? err.message
+                : 'Unable to complete Google Sign-In. Please try again.',
             );
-            router.replace('/customer/login');
+            window.history.replaceState({}, '', cleanPath);
           })
           .finally(() => setLoading(false));
       }

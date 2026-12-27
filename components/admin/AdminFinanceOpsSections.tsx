@@ -21,6 +21,7 @@ import {
   useGetAdminMakerCheckerQuery,
   useGetAdminPartnerApplicationsQuery,
   useGetAdminPoliciesQuery,
+  useGetAdminReturnPoliciesQuery,
   useGetAdminReturnsQueueQuery,
   useGetAdminSecurityDepositAccountsQuery,
   useGetAdminSecurityDepositConfigsQuery,
@@ -46,8 +47,12 @@ import {
   useUpsertReturnPolicyMutation,
   useUpsertSecurityDepositConfigMutation,
 } from '@/store/platformApi';
+import { AdminRejectRiderModal } from '@/components/admin/AdminRejectRiderModal';
+import { AdminRiderDetailsModal } from '@/components/admin/AdminRiderDetailsModal';
 import { STAFF_ADMIN_ROLES } from '@/lib/rbac';
+import { extractRtkError } from '@/components/seller/SellerUiHelpers';
 import { Badge } from '@/components/ui/Badge';
+import { BottomSheetModal } from '@/components/ui/BottomSheetModal';
 import { Button } from '@/components/ui/Button';
 import { Card, CardBody, CardHeader } from '@/components/ui/Card';
 import { Input } from '@/components/ui/Input';
@@ -84,7 +89,7 @@ export function AdminLedgerGatewaysSection() {
 
       {/* Payment Gateway Toggles */}
       <Card>
-        <CardHeader title="Payment Gateways &amp; Checkout Methods" subtitle="Enable/disable gateways in Sandbox or Live mode (no secret exposure)" />
+        <CardHeader title="Payment Gateways & Checkout Methods" subtitle="Enable/disable gateways in Sandbox or Live mode (no secret exposure)" />
         <CardBody className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {(gatewaysQuery.data ?? []).map((gw) => (
             <div key={gw.provider} className="flex items-center justify-between rounded-md border border-[var(--border-hairline)] p-3 text-xs">
@@ -118,7 +123,7 @@ export function AdminLedgerGatewaysSection() {
       {/* Settlement Hold Release + Payout Batches + Commission + Charges + Refund Thresholds */}
       <div className="grid gap-6 lg:grid-cols-2">
         <Card>
-          <CardHeader title="Settlement Hold Release &amp; Batch Payouts" />
+          <CardHeader title="Settlement Hold Release & Batch Payouts" />
           <CardBody className="space-y-3 text-xs">
             <div className="flex flex-wrap gap-2">
               <Button loading={releasing} onClick={() => void releaseSettlements().unwrap().then(() => setMsg('Released matured settlements to Seller Available Wallets.'))}>
@@ -236,79 +241,289 @@ export function AdminLedgerGatewaysSection() {
 
 export function AdminReturnsQcSection() {
   const queueQuery = useGetAdminReturnsQueueQuery();
+  const policiesQuery = useGetAdminReturnPoliciesQuery();
   const [reviewReturn] = useAdminReviewReturnMutation();
   const [inspectReturn] = useAdminInspectReturnMutation();
   const [executeRefund] = useAdminExecuteReturnRefundMutation();
-  const [upsertPolicy] = useUpsertReturnPolicyMutation();
+  const [upsertPolicy, { isLoading: updatingPolicy }] = useUpsertReturnPolicyMutation();
 
-  const [windowDays, setWindowDays] = useState('7');
+  const [windowDaysDraft, setWindowDaysDraft] = useState<string | null>(null);
+  const [policyError, setPolicyError] = useState<string | null>(null);
   const [inspectId, setInspectId] = useState<string | null>(null);
   const [inspectResult, setInspectResult] = useState('ACCEPTED');
   const [inspectCondition, setInspectCondition] = useState('GOOD');
   const [msg, setMsg] = useState<string | null>(null);
 
+  const globalPolicy = (policiesQuery.data ?? []).find(
+    (p) =>
+      (p as { scopeType?: string; isActive?: boolean }).scopeType === 'GLOBAL' &&
+      (p as { isActive?: boolean }).isActive !== false,
+  ) as { returnWindowDays?: number } | undefined;
+
+  const windowDays =
+    windowDaysDraft ??
+    (typeof globalPolicy?.returnWindowDays === 'number'
+      ? String(globalPolicy.returnWindowDays)
+      : '7');
+
+  const validateReturnWindow = (raw: string): { valid: boolean; value?: number; error?: string } => {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      return { valid: false, error: 'Please enter a return window between 1 and 365 days.' };
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed) || !Number.isInteger(parsed)) {
+      return { valid: false, error: 'Return window must be a whole number of days (1 to 365).' };
+    }
+    if (parsed < 1 || parsed > 365) {
+      return {
+        valid: false,
+        error: 'Return window must be between 1 and 365 days. Values of 0, negative numbers, or over 365 days are not allowed.',
+      };
+    }
+    return { valid: true, value: parsed };
+  };
+
+  const handleUpdateReturnPolicy = async () => {
+    setMsg(null);
+    setPolicyError(null);
+    const check = validateReturnWindow(windowDays);
+    if (!check.valid || check.value === undefined) {
+      setPolicyError(check.error || 'Please enter a valid return window between 1 and 365 days.');
+      return;
+    }
+    try {
+      await upsertPolicy({
+        scopeType: 'GLOBAL',
+        returnWindowDays: check.value,
+        isReturnable: true,
+        replacementAllowed: true,
+        exchangeAllowed: true,
+      }).unwrap();
+      setWindowDaysDraft(String(check.value));
+      setMsg(`Global return window set to ${check.value} days.`);
+    } catch (err) {
+      setPolicyError(extractRtkError(err, 'Unable to update global return policy.'));
+    }
+  };
+
   const q = queueQuery.data;
 
   return (
     <div className="space-y-6">
-      {msg && <div className="rounded border border-blue-200 bg-blue-50 px-4 py-2 text-xs font-semibold text-[#0049C9]">{msg}</div>}
+      {msg && (
+        <div className="rounded border border-blue-200 bg-blue-50 px-4 py-2 text-xs font-semibold text-[#0049C9]">
+          {msg}
+        </div>
+      )}
+      {policyError && (
+        <div
+          role="alert"
+          className="rounded border border-red-200 bg-red-50 px-4 py-2 text-xs font-semibold text-[#B91C1C]"
+        >
+          {policyError}
+        </div>
+      )}
 
       <Card>
-        <CardHeader title="Global Return Window &amp; Eligibility Policy" />
-        <CardBody className="flex flex-wrap gap-3 items-end">
-          <Input label="Return Window (Days)" type="number" value={windowDays} onChange={(e) => setWindowDays(e.target.value)} />
-          <Button onClick={() => void upsertPolicy({ scopeType: 'GLOBAL', returnWindowDays: Number(windowDays), isReturnable: true, replacementAllowed: true, exchangeAllowed: true }).unwrap().then(() => setMsg(`Global return window set to ${windowDays} days.`))}>
-            Update Policy
-          </Button>
+        <CardHeader
+          title="Global Return Window & Eligibility Policy"
+          subtitle="Allowed range: 1 to 365 days from delivery confirmation"
+        />
+        <CardBody className="flex flex-wrap items-start gap-3">
+          <div className="min-w-[240px]">
+            <Input
+              label="Return Window (Days)"
+              name="returnWindowDays"
+              type="number"
+              value={windowDays}
+              error={policyError ?? undefined}
+              onChange={(e) => {
+                setWindowDaysDraft(e.target.value);
+                if (policyError) setPolicyError(null);
+                if (msg) setMsg(null);
+              }}
+            />
+          </div>
+          <div className="pt-0 sm:pt-[22px]">
+            <Button
+              type="button"
+              loading={updatingPolicy}
+              onClick={() => void handleUpdateReturnPolicy()}
+            >
+              Update Policy
+            </Button>
+          </div>
         </CardBody>
       </Card>
 
       <Card>
-        <CardHeader title={`Returns, Reverse Pickup &amp; Warehouse Inspection Queue (${q?.returns?.length ?? 0})`} />
+        <CardHeader
+          title={`Returns, Reverse Pickup & Warehouse Inspection Queue (${q?.returns?.length ?? 0})`}
+          subtitle="Schedule reverse pickups, inspect returned inventory in bottom sheet, and release verified refunds"
+        />
         <CardBody className="space-y-3">
-          {(q?.returns ?? []).map((item) => {
-            const r = item as { id: string; resolutionType: string; status: string; reason: string; requestedAmount: string; inspectionStatus?: string | null };
-            return (
-              <div key={r.id} className="rounded-md border border-[var(--border-hairline)] p-3 text-xs space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <Badge tone="neutral">{r.resolutionType}</Badge>
-                    <Badge tone={r.status === 'REFUNDED' ? 'emerald' : 'amber'}>{r.status}</Badge>
-                    {r.inspectionStatus && <Badge tone="neutral">QC: {r.inspectionStatus}</Badge>}
-                    <span className="ml-2 font-bold">{r.reason}</span>
+          {(q?.returns ?? []).length === 0 ? (
+            <p className="py-6 text-center text-xs text-[var(--ink-muted)]">
+              No active return or inspection items in the queue.
+            </p>
+          ) : (
+            (q?.returns ?? []).map((item) => {
+              const r = item as {
+                id: string;
+                resolutionType: string;
+                status: string;
+                reason: string;
+                requestedAmount: string;
+                inspectionStatus?: string | null;
+              };
+              return (
+                <div
+                  key={r.id}
+                  className="rounded-lg border border-[var(--border-hairline)] bg-white p-3.5 text-xs space-y-2.5 transition-colors hover:border-slate-300"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge tone="neutral">{r.resolutionType}</Badge>
+                      <Badge tone={r.status === 'REFUNDED' ? 'emerald' : 'amber'}>{r.status}</Badge>
+                      {r.inspectionStatus && <Badge tone="neutral">QC: {r.inspectionStatus}</Badge>}
+                      <span className="ml-1 font-bold text-[#0F172A]">{r.reason}</span>
+                    </div>
+                    <span className="font-mono font-bold tabular-nums text-[#0F172A]">
+                      {formatNpr(r.requestedAmount)}
+                    </span>
                   </div>
-                  <span className="font-bold">{formatNpr(r.requestedAmount)}</span>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <Button size="sm" variant="outline" onClick={() => void reviewReturn({ returnId: r.id, decision: 'PICKUP_SCHEDULED', reviewNote: 'Admin scheduled reverse pickup' }).unwrap().then(() => setMsg('Reverse pickup scheduled'))}>
-                    Schedule Reverse Pickup
-                  </Button>
-                  <Button size="sm" variant="outline" onClick={() => setInspectId(r.id)}>
-                    Record Warehouse Inspection
-                  </Button>
-                  <Button size="sm" onClick={() => void executeRefund({ returnId: r.id, reason: 'Admin refund approved' }).unwrap().then(() => setMsg('Refund executed cleanly.'))}>
-                    Approve &amp; Execute Refund
-                  </Button>
-                </div>
-                {inspectId === r.id && (
-                  <div className="mt-2 grid gap-2 sm:grid-cols-3 bg-slate-50 p-3 rounded border">
-                    <select value={inspectResult} onChange={(e) => setInspectResult(e.target.value)} className="h-9 rounded border px-2">
-                      <option value="ACCEPTED">QC ACCEPTED (Full Refund)</option>
-                      <option value="DAMAGED">DAMAGED BY CUSTOMER</option>
-                      <option value="WRONG_ITEM">WRONG ITEM RETURNED</option>
-                      <option value="MISSING_ACCESSORIES">MISSING ACCESSORIES</option>
-                    </select>
-                    <Input label="Condition" value={inspectCondition} onChange={(e) => setInspectCondition(e.target.value)} />
-                    <Button size="sm" onClick={() => void inspectReturn({ returnId: r.id, sku: 'QC-SKU', productCondition: inspectCondition, accessoriesPresent: true, packagingCondition: 'INTACT', result: inspectResult }).unwrap().then(() => { setInspectId(null); setMsg('Inspection saved.'); })}>
-                      Submit Inspection Report
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() =>
+                        void reviewReturn({
+                          returnId: r.id,
+                          decision: 'PICKUP_SCHEDULED',
+                          reviewNote: 'Admin scheduled reverse pickup',
+                        })
+                          .unwrap()
+                          .then(() => setMsg('Reverse pickup scheduled cleanly.'))
+                          .catch((err) =>
+                            setMsg(err?.data?.message || 'Could not schedule reverse pickup right now.'),
+                          )
+                      }
+                    >
+                      Schedule Reverse Pickup
+                    </Button>
+                    <Button size="sm" variant="outline" onClick={() => setInspectId(r.id)}>
+                      Record Warehouse Inspection
+                    </Button>
+                    <Button
+                      size="sm"
+                      onClick={() =>
+                        void executeRefund({ returnId: r.id, reason: 'Admin refund approved' })
+                          .unwrap()
+                          .then(() => setMsg('Refund executed cleanly.'))
+                          .catch((err) =>
+                            setMsg(err?.data?.message || 'Could not execute refund right now.'),
+                          )
+                      }
+                    >
+                      Approve &amp; Execute Refund
                     </Button>
                   </div>
-                )}
-              </div>
-            );
-          })}
+                </div>
+              );
+            })
+          )}
         </CardBody>
       </Card>
+
+      {(() => {
+        const activeReturn = (q?.returns ?? []).find(
+          (it) => (it as { id: string }).id === inspectId,
+        ) as
+          | {
+              id: string;
+              resolutionType: string;
+              status: string;
+              reason: string;
+              requestedAmount: string;
+            }
+          | undefined;
+        return (
+          <BottomSheetModal
+            open={Boolean(inspectId && activeReturn)}
+            mode="form"
+            size="md"
+            title="Warehouse QC Return Inspection"
+            subtitle={
+              activeReturn
+                ? `${activeReturn.resolutionType} · ${activeReturn.reason} · ${formatNpr(activeReturn.requestedAmount)}`
+                : 'Verify physical product condition before authorizing refund'
+            }
+            saveLabel="Submit Inspection Report"
+            discardLabel="Discard"
+            onDiscard={() => setInspectId(null)}
+            onSave={async () => {
+              if (!activeReturn) return;
+              try {
+                await inspectReturn({
+                  returnId: activeReturn.id,
+                  sku: 'QC-SKU',
+                  productCondition: inspectCondition.trim() || 'Checked at hub',
+                  accessoriesPresent: true,
+                  packagingCondition: 'INTACT',
+                  result: inspectResult,
+                }).unwrap();
+                setInspectId(null);
+                setMsg('Warehouse inspection report saved.');
+              } catch (err: unknown) {
+                const apiErr = err as { data?: { message?: string } };
+                setMsg(apiErr?.data?.message || 'Unable to submit warehouse inspection report.');
+              }
+            }}
+          >
+            <div className="space-y-4 text-xs">
+              {activeReturn && (
+                <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="font-bold text-[#0F172A]">{activeReturn.reason}</p>
+                    <p className="text-[11px] text-[#64748B]">
+                      Return ID: <span className="font-mono">{activeReturn.id}</span>
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Badge tone="amber">{activeReturn.status}</Badge>
+                    <span className="font-mono font-bold text-[#0F172A]">
+                      {formatNpr(activeReturn.requestedAmount)}
+                    </span>
+                  </div>
+                </div>
+              )}
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-[var(--ink-secondary)]">
+                  QC Disposition Result
+                </label>
+                <select
+                  value={inspectResult}
+                  onChange={(e) => setInspectResult(e.target.value)}
+                  className="h-10 w-full rounded-lg border border-[var(--border-hairline)] bg-white px-3 text-sm focus:border-[#0049C9] focus:outline-none focus:ring-2 focus:ring-[#0049C9]/15"
+                >
+                  <option value="ACCEPTED">QC ACCEPTED (Full Refund Eligible)</option>
+                  <option value="DAMAGED">DAMAGED BY CUSTOMER</option>
+                  <option value="WRONG_ITEM">WRONG ITEM RETURNED</option>
+                  <option value="MISSING_ACCESSORIES">MISSING ACCESSORIES</option>
+                </select>
+              </div>
+              <Input
+                label="Physical Condition Notes"
+                value={inspectCondition}
+                onChange={(e) => setInspectCondition(e.target.value)}
+                placeholder="Describe packaging, seals, scratches or missing parts..."
+                required
+              />
+            </div>
+          </BottomSheetModal>
+        );
+      })()}
     </div>
   );
 }
@@ -378,6 +593,13 @@ export function AdminDeliveryCompSection() {
   const [deductionAmtMap, setDeductionAmtMap] = useState<Record<string, string>>({});
   const [deductionBasisMap, setDeductionBasisMap] = useState<Record<string, string>>({});
   const [deductionEvidenceMap, setDeductionEvidenceMap] = useState<Record<string, string>>({});
+  const [detailsPartnerId, setDetailsPartnerId] = useState<string | null>(null);
+  const [rejectTarget, setRejectTarget] = useState<{
+    partnerId: string;
+    riderName: string;
+    applicationId?: string;
+    vehicleType?: string;
+  } | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
 
   return (
@@ -416,18 +638,28 @@ export function AdminDeliveryCompSection() {
                 <div className="flex flex-wrap gap-2">
                   <Button
                     size="sm"
-                    onClick={() =>
-                      void reviewPartner({
-                        partnerId: a._id,
-                        status: 'APPROVED',
-                        vehicleType: a.vehicleInfo?.vehicleType,
-                      })
-                        .unwrap()
-                        .then(() => setMsg(`Approved ${a.applicationId}`))
-                    }
+                    variant="outline"
+                    onClick={() => setDetailsPartnerId(a._id)}
                   >
-                    Approve Rider
+                    Details &amp; Deposit
                   </Button>
+                  {a.status !== 'APPROVED' && a.status !== 'ACTIVE' && (
+                    <Button
+                      size="sm"
+                      onClick={() =>
+                        void reviewPartner({
+                          partnerId: a._id,
+                          status: 'APPROVED',
+                          vehicleType: a.vehicleInfo?.vehicleType,
+                        })
+                          .unwrap()
+                          .then(() => setMsg(`Approved ${a.applicationId}`))
+                          .catch((err) => setMsg(extractRtkError(err, 'Unable to approve rider')))
+                      }
+                    >
+                      Approve Rider
+                    </Button>
+                  )}
                   <Button
                     size="sm"
                     variant="outline"
@@ -439,21 +671,27 @@ export function AdminDeliveryCompSection() {
                       })
                         .unwrap()
                         .then(() => setMsg(`Requested resubmission for ${a.applicationId}`))
+                        .catch((err) => setMsg(extractRtkError(err, 'Unable to request resubmission')))
                     }
                   >
                     Request Docs
                   </Button>
-                  <Button
-                    size="sm"
-                    variant="danger"
-                    onClick={() =>
-                      void reviewPartner({ partnerId: a._id, status: 'REJECTED', reason: 'Incomplete KYC' })
-                        .unwrap()
-                        .then(() => setMsg(`Rejected ${a.applicationId}`))
-                    }
-                  >
-                    Reject
-                  </Button>
+                  {a.status !== 'REJECTED' && (
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      onClick={() =>
+                        setRejectTarget({
+                          partnerId: a._id,
+                          riderName: a.personalInfo?.fullName || a.userId,
+                          applicationId: a.applicationId,
+                          vehicleType: a.vehicleInfo?.vehicleType,
+                        })
+                      }
+                    >
+                      Reject
+                    </Button>
+                  )}
                 </div>
               </div>
             );
@@ -465,8 +703,8 @@ export function AdminDeliveryCompSection() {
       <div className="grid gap-6 lg:grid-cols-2">
         <Card>
           <CardHeader
-            title="Vehicle Compensation, Salary &amp; Night Shift Rules"
-            subtitle="Configure per-vehicle rates (Bicycle to Four-Wheeler), fixed/hybrid salary &amp; night allowance"
+            title="Vehicle Compensation, Salary & Night Shift Rules"
+            subtitle="Configure per-vehicle rates (Bicycle to Four-Wheeler), fixed/hybrid salary & night allowance"
           />
           <CardBody className="space-y-3 text-xs">
             <Input label="Rule Name" value={planName} onChange={(e) => setPlanName(e.target.value)} />
@@ -553,7 +791,7 @@ export function AdminDeliveryCompSection() {
         </Card>
 
         <Card>
-          <CardHeader title="Incentive Campaigns &amp; Fixed Salary Payroll" />
+          <CardHeader title="Incentive Campaigns & Fixed Salary Payroll" />
           <CardBody className="space-y-4 text-xs">
             <div className="space-y-3 border-b border-[var(--border-hairline)] pb-4">
               <Input label="Campaign Name" value={incName} onChange={(e) => setIncName(e.target.value)} />
@@ -675,8 +913,8 @@ export function AdminDeliveryCompSection() {
 
         <Card>
           <CardHeader
-            title={`Security Deposit Accounts (${depositAccountsQuery.data?.items?.length ?? 0}) &amp; Refund Requests`}
-            subtitle="Deductions require documented reason, policy basis &amp; evidence URL"
+            title={`Security Deposit Accounts (${depositAccountsQuery.data?.items?.length ?? 0}) & Refund Requests`}
+            subtitle="Deductions require documented reason, policy basis & evidence URL"
           />
           <CardBody className="space-y-3 text-xs">
             {(depositRefundsQuery.data?.items ?? []).map((r) => {
@@ -765,7 +1003,7 @@ export function AdminDeliveryCompSection() {
 
       {/* 4. Delivery Operational Zones Management */}
       <Card>
-        <CardHeader title="Delivery Zones &amp; Geofencing Management" />
+        <CardHeader title="Delivery Zones & Geofencing Management" />
         <CardBody className="space-y-3 text-xs">
           <div className="grid gap-2 sm:grid-cols-7 items-end">
             <Input label="Zone Name" value={zoneName} onChange={(e) => setZoneName(e.target.value)} />
@@ -811,6 +1049,34 @@ export function AdminDeliveryCompSection() {
           </div>
         </CardBody>
       </Card>
+
+      <AdminRiderDetailsModal
+        partnerId={detailsPartnerId}
+        onClose={() => setDetailsPartnerId(null)}
+        onRequestReject={(info) => {
+          setDetailsPartnerId(null);
+          setRejectTarget(info);
+        }}
+      />
+
+      <AdminRejectRiderModal
+        isOpen={Boolean(rejectTarget)}
+        partnerId={rejectTarget?.partnerId || ''}
+        riderName={rejectTarget?.riderName || ''}
+        applicationId={rejectTarget?.applicationId}
+        vehicleType={rejectTarget?.vehicleType}
+        onClose={() => setRejectTarget(null)}
+        onSuccess={(res) => {
+          setRejectTarget(null);
+          const refSummary = res.refundRequest
+            ? ` Refund ${res.refundRequest.refundCode || ''} (${res.refundRequest.status}) created automatically.`
+            : ' No verified deposit refund was required.';
+          setMsg(`Rider rejected.${refSummary}`);
+          void appsQuery.refetch();
+          void depositAccountsQuery.refetch();
+          void depositRefundsQuery.refetch();
+        }}
+      />
     </div>
   );
 }
@@ -828,7 +1094,7 @@ export function AdminAdsControlSection() {
     <div className="space-y-6">
       {msg && <div className="rounded border border-blue-200 bg-blue-50 px-4 py-2 text-xs font-semibold text-[#0049C9]">{msg}</div>}
       <Card>
-        <CardHeader title="Configure Transparent Advertisement Pricing &amp; Surcharges" />
+        <CardHeader title="Configure Transparent Advertisement Pricing & Surcharges" />
         <CardBody className="grid gap-3 sm:grid-cols-4 items-end">
           <Input label="Setup Fee (NPR)" type="number" value={createFee} onChange={(e) => setCreateFee(e.target.value)} />
           <Input label="Homepage Daily Fee" type="number" value={homepageFee} onChange={(e) => setHomepageFee(e.target.value)} />
@@ -907,7 +1173,7 @@ export function AdminPoliciesGovernanceSection() {
 
       <div className="grid gap-6 lg:grid-cols-2">
         <Card>
-          <CardHeader title="Create &amp; Publish Legal / Platform Policy Version" />
+          <CardHeader title="Create & Publish Legal / Platform Policy Version" />
           <CardBody className="space-y-3 text-xs">
             <div className="grid grid-cols-2 gap-2">
               <select value={polType} onChange={(e) => setPolType(e.target.value)} className="h-10 rounded border px-2">
@@ -926,7 +1192,7 @@ export function AdminPoliciesGovernanceSection() {
         </Card>
 
         <Card>
-          <CardHeader title="Published &amp; Draft Policies" />
+          <CardHeader title="Published & Draft Policies" />
           <CardBody className="space-y-2 max-h-64 overflow-y-auto text-xs">
             {(policiesQuery.data ?? []).map((p) => (
               <div key={p.id} className="flex items-center justify-between rounded border p-2">
@@ -999,10 +1265,7 @@ export function AdminPoliciesGovernanceSection() {
                 setStaffEmail('');
                 setStaffPassword('');
               } catch (err) {
-                const errText =
-                  (err as { data?: { message?: string } })?.data?.message ||
-                  'Unable to provision Staff Admin account.';
-                setMsg(errText);
+                setMsg(extractRtkError(err, 'Unable to provision Staff Admin account.'));
               }
             }}
           >
@@ -1108,7 +1371,7 @@ export function AdminPoliciesGovernanceSection() {
       {/* Staff Admin RBAC Manager + Notification Templates */}
       <div className="grid gap-6 lg:grid-cols-2">
         <Card>
-          <CardHeader title="Staff Admin Role &amp; Suspension Management (RBAC)" subtitle="Update account roles (with immediate token invalidation) or suspend access" />
+          <CardHeader title="Staff Admin Role & Suspension Management (RBAC)" subtitle="Update account roles (with immediate token invalidation) or suspend access" />
           <CardBody className="space-y-2 max-h-72 overflow-y-auto text-xs">
             {(usersQuery.data ?? []).slice(0, 25).map((u) => {
               const usr = u as {

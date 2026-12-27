@@ -6,7 +6,14 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { BellRing, ExternalLink, X } from 'lucide-react';
 import { io, type Socket } from 'socket.io-client';
 import { WebPushPermissionPrompt } from '@/components/notifications/WebPushPermissionPrompt';
-import { apiRequest, getStoredTokens, refreshAuthSession, setStoredTokens } from '@/lib/api-client';
+import {
+  ApiClientError,
+  apiRequest,
+  formatUserFriendlyErrorMessage,
+  getStoredTokens,
+  refreshAuthSession,
+  setStoredTokens,
+} from '@/lib/api-client';
 import { resolveSafeNotificationRoute } from '@/lib/firebase/config';
 import {
   claimNotificationDisplaySlot,
@@ -170,8 +177,10 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
       if (typeof window !== 'undefined') {
         window.localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(normalized));
       }
-    } catch {
-      clearSession();
+    } catch (err) {
+      if (!(err instanceof ApiClientError && err.isNetworkError)) {
+        clearSession();
+      }
     } finally {
       setAuthLoading(false);
     }
@@ -303,10 +312,15 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
 
   const refreshSession = useCallback(async (): Promise<AuthUser | null> => {
     const refreshed = await refreshAuthSession<AuthUser>();
-    if (!refreshed?.user) return null;
+    if (!refreshed?.user) {
+      if (!getStoredTokens()?.refreshToken) {
+        clearSession();
+      }
+      return null;
+    }
     setSession(refreshed.accessToken, refreshed.refreshToken, refreshed.user);
     return refreshed.user;
-  }, [setSession]);
+  }, [clearSession, setSession]);
 
   useEffect(() => {
     if (typeof window === 'undefined' || oauthExchangeRef.current) return;
@@ -317,7 +331,12 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
 
     if (oauthError && state) {
       oauthExchangeRef.current = true;
-      window.location.replace(`/auth?google_error=${encodeURIComponent(oauthError)}`);
+      const friendlyErr = formatUserFriendlyErrorMessage(
+        oauthError,
+        undefined,
+        'Unable to complete Google Sign-In. Please try again.',
+      );
+      window.location.replace(`/auth?google_error=${encodeURIComponent(friendlyErr)}`);
       return;
     }
 
@@ -347,7 +366,11 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
         window.history.replaceState({}, '', window.location.pathname || '/');
       })
       .catch((err) => {
-        const msg = err instanceof Error ? err.message : 'Google Sign-In failed';
+        const msg = formatUserFriendlyErrorMessage(
+          err instanceof Error ? err.message : '',
+          err instanceof ApiClientError ? err.statusCode : undefined,
+          'Unable to complete Google Sign-In. Please try again.',
+        );
         window.location.replace(`/customer/login?google_error=${encodeURIComponent(msg)}`);
       });
   }, [clearSession, setSession]);

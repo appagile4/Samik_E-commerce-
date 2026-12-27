@@ -29,10 +29,12 @@ import {
   UserCheck,
   Wallet,
   X,
+  Search,
 } from 'lucide-react';
 import { AdminBannerManagerSection } from '@/components/admin/AdminBannerManagerSection';
 import { AdminBloggerManagementSection } from '@/components/admin/AdminBloggerManagementSection';
 import { AdminBrandsSection } from '@/components/admin/AdminBrandsSection';
+import { AdminDepositRefundsSection } from '@/components/admin/AdminDepositRefundsSection';
 import { AdminNotificationManagementSection } from '@/components/admin/AdminNotificationManagementSection';
 import { AdminSupportManagementSection } from '@/components/admin/AdminSupportManagementSection';
 import { UniversalNotificationBell } from '@/components/notifications/UniversalNotificationBell';
@@ -57,6 +59,7 @@ import {
 import { AdminSellerDrawer, statusBadgeTone } from '@/components/admin/AdminSellerDrawer';
 import { useAppContext } from '@/components/providers/AppProviders';
 import { Badge } from '@/components/ui/Badge';
+import { BottomSheetModal } from '@/components/ui/BottomSheetModal';
 import { Button } from '@/components/ui/Button';
 import { Card, CardBody, CardHeader } from '@/components/ui/Card';
 import { DataTable } from '@/components/ui/DataTable';
@@ -123,6 +126,7 @@ function AdminConsoleContent({ panelMode }: { panelMode: 'SUPER_ADMIN' | 'STAFF_
           : 'ORDERS_RETURNS';
 
   const [activeSection, setActiveSection] = useState<AdminSectionKey>(initialAdminSection);
+  const [selectedRefundIdForNav, setSelectedRefundIdForNav] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const SELLER_PAGE_SIZE = 15;
@@ -130,6 +134,7 @@ function AdminConsoleContent({ panelMode }: { panelMode: 'SUPER_ADMIN' | 'STAFF_
   const [sellerSearch, setSellerSearch] = useState('');
   const [sellerPage, setSellerPage] = useState(1);
   const [selectedSellerId, setSelectedSellerId] = useState<string | null>(null);
+  const [scopesSheetOpen, setScopesSheetOpen] = useState(false);
 
   const isAuthorizedAdmin = Boolean(
     user &&
@@ -297,6 +302,12 @@ function AdminConsoleContent({ panelMode }: { panelMode: 'SUPER_ADMIN' | 'STAFF_
         requiredPermissions: ['salary.manage', 'delivery.manage'],
       },
       {
+        key: 'DEPOSIT_REFUNDS',
+        label: 'Security Deposit Refunds',
+        icon: Wallet,
+        requiredPermissions: ['delivery.manage', 'payments.read', 'payouts.approve', 'refunds.approve'],
+      },
+      {
         key: 'ADS_ADMIN',
         label: 'Ads Governance & Pricing',
         icon: LayoutDashboard,
@@ -375,10 +386,101 @@ function AdminConsoleContent({ panelMode }: { panelMode: 'SUPER_ADMIN' | 'STAFF_
     return visibleSidebarItems[0]?.key ?? null;
   }, [activeSection, visibleSidebarItems]);
 
+  const isStaffPanel = panelMode === 'STAFF_ADMIN';
+
+  const sidebarGroups: Array<{ title: string; keys: AdminSectionKey[] }> = useMemo(
+    () => [
+      { title: 'Workspace', keys: ['OVERVIEW'] },
+      {
+        title: 'Sellers & Catalog',
+        keys: [
+          'SELLERS_KYC',
+          'ACTIVE_SELLERS',
+          'PRODUCTS',
+          'REVIEWS',
+          'BRANDS',
+          'WEBSITE_BANNER',
+          'APP_BANNER',
+        ],
+      },
+      {
+        title: 'Orders & Fleet',
+        keys: [
+          'ORDERS_RETURNS',
+          'RETURNS_QC',
+          'DELIVERIES_RIDERS',
+          'DELIVERY_COMP',
+          'DEPOSIT_REFUNDS',
+        ],
+      },
+      {
+        title: 'Finance & Policies',
+        keys: ['DUES_COD', 'GL_GATEWAYS', 'PAYOUTS', 'ADS_ADMIN', 'POLICIES_GOVERNANCE', 'SETTINGS'],
+      },
+      {
+        title: 'Support & Comms',
+        keys: [
+          'SUPPORT_MANAGEMENT',
+          'NOTIFICATION_MANAGEMENT',
+          'ADMIN_NOTIFICATIONS',
+          'BLOGGER_MANAGEMENT',
+          'SUPPORT',
+          'AUDIT',
+        ],
+      },
+    ],
+    [],
+  );
+
+  const groupedVisibleSidebar = useMemo(() => {
+    const byKey = new Map(visibleSidebarItems.map((it) => [it.key, it]));
+    const assigned = new Set<AdminSectionKey>();
+    const sections = sidebarGroups
+      .map((grp) => {
+        const items = grp.keys
+          .map((k) => {
+            const match = byKey.get(k);
+            if (match) assigned.add(k);
+            return match;
+          })
+          .filter((x): x is (typeof visibleSidebarItems)[number] => Boolean(x));
+        return { title: grp.title, items };
+      })
+      .filter((g) => g.items.length > 0);
+
+    const remaining = visibleSidebarItems.filter((it) => !assigned.has(it.key));
+    if (remaining.length > 0) {
+      sections.push({ title: 'Additional Tools', items: remaining });
+    }
+    return sections;
+  }, [sidebarGroups, visibleSidebarItems]);
+
+  const activeNavMeta = visibleSidebarItems.find((s) => s.key === effectiveSection);
+  const activeGroupTitle =
+    groupedVisibleSidebar.find((g) => g.items.some((i) => i.key === effectiveSection))?.title ??
+    'Operations';
+
+  const operatorInitials = useMemo(() => {
+    const src = (user?.fullName || user?.email || 'SA').trim();
+    const parts = src.split(/\s+/).filter(Boolean);
+    if (parts.length >= 2) return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+    return src.slice(0, 2).toUpperCase();
+  }, [user?.fullName, user?.email]);
+
   if (authLoading) {
     return (
-      <div className="min-h-screen bg-[#0F172A] px-4 py-12 flex items-center justify-center">
-        <div className="rounded-xl border border-slate-700 bg-slate-900 px-6 py-4 text-sm font-semibold text-slate-200">
+      <div
+        className={`min-h-screen px-4 py-12 flex items-center justify-center ${
+          isStaffPanel ? 'bg-[#F8FAFC]' : 'bg-[#0F172A]'
+        }`}
+      >
+        <div
+          className={`rounded-xl border px-6 py-4 text-sm font-semibold ${
+            isStaffPanel
+              ? 'border-[#E2E8F0] bg-white text-[#0F172A] shadow-xs'
+              : 'border-slate-700 bg-slate-900 text-slate-200'
+          }`}
+        >
           Verifying {panelMode === 'SUPER_ADMIN' ? 'Super Admin' : 'Staff Admin'} credentials...
         </div>
       </div>
@@ -387,27 +489,39 @@ function AdminConsoleContent({ panelMode }: { panelMode: 'SUPER_ADMIN' | 'STAFF_
 
   if (!isAuthorizedAdmin) {
     const portalTitle =
-      panelMode === 'SUPER_ADMIN' ? 'Samik Super Admin' : 'Samik Staff Admin';
+      panelMode === 'SUPER_ADMIN' ? 'Samik Super Admin' : 'Samik Staff Operations';
     const portalSubtitle =
       panelMode === 'SUPER_ADMIN'
         ? 'Strictly isolated Super Admin executive portal — requires SUPER_ADMIN role'
-        : 'Departmental Staff Admin workspace — permissions controlled by Super Admin';
+        : 'Departmental operations workspace for KYC, catalog moderation, orders & rider support';
     const otherAdminHref = panelMode === 'SUPER_ADMIN' ? '/staff-admin' : '/super-admin';
     const otherAdminLabel =
       panelMode === 'SUPER_ADMIN' ? 'Switch to Staff Admin Login' : 'Switch to Super Admin Login';
 
     return (
-      <div className="min-h-screen bg-[#0F172A] px-4 py-12 flex items-center justify-center">
+      <div
+        className={`min-h-screen px-4 py-12 flex items-center justify-center ${
+          isStaffPanel ? 'bg-[#F8FAFC]' : 'bg-[#0F172A]'
+        }`}
+      >
         <div className="w-full max-w-md space-y-5">
-          <div className="text-center text-white space-y-2">
-            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-[#0049C9] text-white shadow-lg">
-              <LockKeyhole className="h-6 w-6" />
+          <div className={`text-center space-y-2 ${isStaffPanel ? 'text-[#0F172A]' : 'text-white'}`}>
+            <div
+              className={`mx-auto flex h-11 w-11 items-center justify-center rounded-xl ${
+                isStaffPanel
+                  ? 'bg-[#0049C9] text-white shadow-xs'
+                  : 'bg-[#0049C9] text-white shadow-lg'
+              }`}
+            >
+              <LockKeyhole className="h-5 w-5" />
             </div>
             <h1 className="text-2xl font-extrabold tracking-tight">{portalTitle}</h1>
-            <p className="text-xs text-slate-300">{portalSubtitle}</p>
+            <p className={`text-xs ${isStaffPanel ? 'text-[#64748B]' : 'text-slate-300'}`}>
+              {portalSubtitle}
+            </p>
           </div>
 
-          <Card className="border-slate-700/70 bg-white">
+          <Card className={isStaffPanel ? 'border-[#E2E8F0] bg-white shadow-sm' : 'border-slate-700/70 bg-white'}>
             <CardHeader
               title={
                 panelMode === 'SUPER_ADMIN'
@@ -417,7 +531,7 @@ function AdminConsoleContent({ panelMode }: { panelMode: 'SUPER_ADMIN' | 'STAFF_
               subtitle={
                 panelMode === 'SUPER_ADMIN'
                   ? 'Staff Admin, Seller, Customer & Delivery accounts are blocked here'
-                  : 'Super Admin & non-staff accounts must use their own dedicated logins'
+                  : 'Role-verified access — permissions are enforced server-side per scope'
               }
             />
             <CardBody className="space-y-4">
@@ -457,7 +571,7 @@ function AdminConsoleContent({ panelMode }: { panelMode: 'SUPER_ADMIN' | 'STAFF_
                   placeholder={
                     panelMode === 'SUPER_ADMIN'
                       ? 'superadmin@shopixo.com'
-                      : 'staff@shopixo.com'
+                      : 'staff.admin1@shopixo.com.np'
                   }
                   required
                 />
@@ -491,80 +605,156 @@ function AdminConsoleContent({ panelMode }: { panelMode: 'SUPER_ADMIN' | 'STAFF_
   }
 
   return (
-    <div className="min-h-screen bg-[#F1F5F9] flex flex-col lg:flex-row">
+    <div
+      className={`min-h-screen flex flex-col lg:flex-row ${
+        isStaffPanel ? 'bg-[#F8FAFC]' : 'bg-[#F1F5F9]'
+      }`}
+    >
       {/* Monitoring Left Sidebar */}
       <aside
         className={`${
           mobileMenuOpen ? 'fixed inset-0 z-40 flex' : 'hidden'
-        } lg:sticky lg:top-0 lg:flex lg:h-screen lg:w-68 lg:shrink-0 flex-col bg-[#0F172A] text-white`}
+        } lg:sticky lg:top-0 lg:flex lg:h-screen lg:w-68 lg:shrink-0 flex-col ${
+          isStaffPanel
+            ? 'border-r border-[#E2E8F0] bg-white text-[#0F172A]'
+            : 'bg-[#0F172A] text-white'
+        }`}
       >
-        <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
+        <div
+          className={`flex items-center justify-between border-b px-5 py-4 ${
+            isStaffPanel ? 'border-[#E2E8F0]' : 'border-slate-800'
+          }`}
+        >
           <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-md bg-[#0049C9] font-bold">
-              <ShieldCheck className="h-5 w-5" />
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#0049C9] text-white font-bold shadow-xs">
+              <ShieldCheck className="h-4.5 w-4.5" />
             </div>
             <div>
               <p className="text-sm font-extrabold tracking-tight">
                 {panelMode === 'SUPER_ADMIN' ? 'Samik Super Admin' : 'Samik Staff Admin'}
               </p>
-              <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                {panelMode === 'SUPER_ADMIN' ? 'Root Executive Control' : 'Delegated Staff Ops'}
+              <p
+                className={`text-[10px] font-semibold uppercase tracking-wider ${
+                  isStaffPanel ? 'text-[#64748B]' : 'text-slate-400'
+                }`}
+              >
+                {panelMode === 'SUPER_ADMIN' ? 'Root Executive Control' : 'Operations Workspace'}
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={() => setMobileMenuOpen(false)}
-            className="lg:hidden rounded p-1 text-slate-300 hover:bg-slate-800"
+            className={`lg:hidden rounded p-1 ${
+              isStaffPanel
+                ? 'text-slate-600 hover:bg-slate-100'
+                : 'text-slate-300 hover:bg-slate-800'
+            }`}
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
-        <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1">
-          {visibleSidebarItems.map((item) => {
-            const Icon = item.icon;
-            const active = effectiveSection === item.key;
-            return (
-              <button
-                key={item.key}
-                type="button"
-                onClick={() => {
-                  setActiveSection(item.key);
-                  setSellerPage(1);
-                  setMobileMenuOpen(false);
-                }}
-                className={`flex w-full items-center justify-between rounded-md px-3 py-2.5 text-left text-xs font-semibold transition-colors cursor-pointer ${
-                  active
-                    ? 'bg-[#0049C9] text-white shadow-sm'
-                    : 'text-slate-300 hover:bg-slate-800/80 hover:text-white'
+        <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-4">
+          {groupedVisibleSidebar.map((group) => (
+            <div key={group.title} className="space-y-1">
+              <p
+                className={`px-2.5 text-[10px] font-bold uppercase tracking-wider ${
+                  isStaffPanel ? 'text-[#94A3B8]' : 'text-slate-500'
                 }`}
               >
-                <span className="flex items-center gap-2.5">
-                  <Icon className="h-4 w-4 shrink-0" />
-                  {item.label}
-                </span>
-                {item.badge !== undefined && (
-                  <span className="rounded-full bg-[#FFEA05] px-2 py-0.5 text-[10px] font-extrabold text-[#00266B]">
-                    {item.badge}
-                  </span>
-                )}
-              </button>
-            );
-          })}
+                {group.title}
+              </p>
+              {group.items.map((item) => {
+                const Icon = item.icon;
+                const active = effectiveSection === item.key;
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => {
+                      setActiveSection(item.key);
+                      setSellerPage(1);
+                      setMobileMenuOpen(false);
+                    }}
+                    className={`flex w-full items-center justify-between px-3 py-2 text-left text-xs transition-colors cursor-pointer ${
+                      isStaffPanel
+                        ? active
+                          ? 'rounded-r-md border-l-2 border-[#0049C9] bg-[#EFF6FF] font-semibold text-[#00389E]'
+                          : 'rounded-md font-medium text-[#475569] hover:bg-[#F8FAFC] hover:text-[#0F172A]'
+                        : active
+                          ? 'rounded-md bg-[#0049C9] font-semibold text-white shadow-sm'
+                          : 'rounded-md font-semibold text-slate-300 hover:bg-slate-800/80 hover:text-white'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <Icon className="h-4 w-4 shrink-0" />
+                      <span className="truncate">{item.label}</span>
+                    </span>
+                    {item.badge !== undefined && (
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold tabular-nums ${
+                          isStaffPanel
+                            ? 'border border-amber-200 bg-amber-50 text-amber-800'
+                            : 'bg-[#FFEA05] font-extrabold text-[#00266B]'
+                        }`}
+                      >
+                        {item.badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          ))}
         </nav>
 
-        <div className="border-t border-slate-800 p-4 space-y-3">
-          <div className="text-xs">
-            <p className="font-semibold truncate text-white">{user?.fullName || 'Administrator'}</p>
-            <p className="truncate text-[11px] text-slate-400">{user?.email}</p>
-            <p className="mt-1 font-mono text-[10px] text-[#FFEA05]">{user?.role}</p>
+        <div
+          className={`border-t p-3.5 space-y-3 ${
+            isStaffPanel ? 'border-[#E2E8F0] bg-[#F8FAFC]/70' : 'border-slate-800'
+          }`}
+        >
+          <div className="flex items-center gap-2.5 text-xs">
+            <div
+              className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[11px] font-bold ${
+                isStaffPanel
+                  ? 'border border-[#CBD5E1] bg-white text-[#0049C9]'
+                  : 'bg-slate-800 text-[#FFEA05]'
+              }`}
+            >
+              {operatorInitials}
+            </div>
+            <div className="min-w-0 flex-1">
+              <p className={`font-semibold truncate ${isStaffPanel ? 'text-[#0F172A]' : 'text-white'}`}>
+                {user?.fullName || 'Administrator'}
+              </p>
+              <p className={`truncate text-[11px] ${isStaffPanel ? 'text-[#64748B]' : 'text-slate-400'}`}>
+                {user?.email}
+              </p>
+            </div>
           </div>
+
+          {isStaffPanel ? (
+            <button
+              type="button"
+              onClick={() => setScopesSheetOpen(true)}
+              className="flex w-full items-center justify-between rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#334155] hover:border-[#0049C9] hover:text-[#0049C9] cursor-pointer transition-colors"
+            >
+              <span className="flex items-center gap-1.5">
+                <ShieldCheck className="h-3.5 w-3.5 text-[#0049C9]" />
+                {user?.permissions?.length ?? 0} Active Scopes
+              </span>
+              <span className="text-[10px] text-[#64748B]">Inspect</span>
+            </button>
+          ) : (
+            <p className="font-mono text-[10px] text-[#FFEA05]">{user?.role}</p>
+          )}
+
           <div className="flex gap-2">
             <Button
               size="sm"
-              variant="secondary"
-              className="flex-1 border border-slate-700 text-xs"
+              variant={isStaffPanel ? 'outline' : 'secondary'}
+              className={`flex-1 text-xs ${isStaffPanel ? '' : 'border border-slate-700'}`}
               onClick={() => void logout()}
             >
               <LogOut className="h-3.5 w-3.5" /> Sign Out
@@ -575,29 +765,46 @@ function AdminConsoleContent({ panelMode }: { panelMode: 'SUPER_ADMIN' | 'STAFF_
 
       {/* Main Monitoring Workspace */}
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="sticky top-0 z-20 flex items-center justify-between border-b border-[var(--border-hairline)] bg-white px-4 py-3 lg:px-6">
-          <div className="flex items-center gap-3">
+        <header className="sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-[var(--border-hairline)] bg-white/95 backdrop-blur-xs px-4 py-3 lg:px-6">
+          <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden rounded-md border border-[var(--border-hairline)] p-1.5"
+              className="lg:hidden rounded-md border border-[var(--border-hairline)] p-1.5 hover:bg-[#F8FAFC]"
+              aria-label="Open navigation menu"
             >
               <Menu className="h-5 w-5" />
             </button>
-            <div>
-              <h1 className="text-lg font-extrabold text-[#0F172A]">
-                {visibleSidebarItems.find((s) => s.key === effectiveSection)?.label ||
-                  'Admin Workspace'}
+            <div className="min-w-0">
+              {isStaffPanel ? (
+                <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#64748B]">
+                  <span>Operations Desk</span>
+                  <span>/</span>
+                  <span className="text-[#475569]">{activeGroupTitle}</span>
+                </div>
+              ) : null}
+              <h1 className="truncate text-lg font-extrabold tracking-tight text-[#0F172A]">
+                {activeNavMeta?.label || 'Admin Workspace'}
               </h1>
-              <p className="text-xs text-[var(--ink-secondary)]">
-                {panelMode === 'SUPER_ADMIN'
-                  ? 'Full marketplace governance, banners, RBAC, finance & telemetry'
-                  : `Permission-scoped operations · ${user?.permissions?.length ?? 0} permission(s) active`}
-              </p>
+              {!isStaffPanel && (
+                <p className="text-xs text-[var(--ink-secondary)]">
+                  Full marketplace governance, banners, RBAC, finance &amp; telemetry
+                </p>
+              )}
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5 shrink-0">
+            {isStaffPanel && (
+              <button
+                type="button"
+                onClick={() => setScopesSheetOpen(true)}
+                className="hidden sm:inline-flex items-center gap-1.5 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1.5 text-xs font-semibold text-[#334155] hover:border-[#0049C9] hover:text-[#0049C9] cursor-pointer transition-colors"
+              >
+                <ShieldCheck className="h-3.5 w-3.5 text-[#0049C9]" />
+                {user?.permissions?.length ?? 0} Scopes
+              </button>
+            )}
             <UniversalNotificationBell
               onOpenCenter={() => setActiveSection('ADMIN_NOTIFICATIONS')}
               label="Alerts"
@@ -611,7 +818,7 @@ function AdminConsoleContent({ panelMode }: { panelMode: 'SUPER_ADMIN' | 'STAFF_
           </div>
         </header>
 
-        <main className="flex-1 p-4 lg:p-6 space-y-5">
+        <main className="mx-auto w-full max-w-[1440px] flex-1 p-4 lg:p-6 space-y-5">
           {!effectiveSection && (
             <Card>
               <CardHeader
@@ -628,6 +835,10 @@ function AdminConsoleContent({ panelMode }: { panelMode: 'SUPER_ADMIN' | 'STAFF_
             <OverviewMonitoringSection
               pendingSellersCount={pendingApprovalCount}
               approvedSellersCount={approvedCount}
+              onNavigate={(sectionKey) => {
+                setActiveSection(sectionKey);
+                setSellerPage(1);
+              }}
             />
           )}
 
@@ -662,15 +873,18 @@ function AdminConsoleContent({ panelMode }: { panelMode: 'SUPER_ADMIN' | 'STAFF_
                         ))}
                       </div>
                     )}
-                    <input
-                      value={sellerSearch}
-                      onChange={(e) => {
-                        setSellerSearch(e.target.value);
-                        setSellerPage(1);
-                      }}
-                      placeholder="Search store, PAN, email, mobile or code..."
-                      className="h-9 w-72 rounded-md border border-[var(--border-hairline)] bg-white px-3 text-xs"
-                    />
+                    <div className="relative w-full sm:w-72">
+                      <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#94A3B8]" />
+                      <input
+                        value={sellerSearch}
+                        onChange={(e) => {
+                          setSellerSearch(e.target.value);
+                          setSellerPage(1);
+                        }}
+                        placeholder="Search store, PAN, email, mobile or code..."
+                        className="h-9 w-full rounded-lg border border-[var(--border-hairline)] bg-white pl-8 pr-3 text-xs focus:border-[#0049C9] focus:outline-none focus:ring-2 focus:ring-[#0049C9]/15"
+                      />
+                    </div>
                   </div>
 
                   <DataTable
@@ -772,12 +986,22 @@ function AdminConsoleContent({ panelMode }: { panelMode: 'SUPER_ADMIN' | 'STAFF_
             <AdminBannerManagerSection platform="APP" />
           )}
           {effectiveSection === 'ORDERS_RETURNS' && <OrdersReturnsSection />}
-          {effectiveSection === 'DELIVERIES_RIDERS' && <DeliveriesRidersSection />}
+          {effectiveSection === 'DELIVERIES_RIDERS' && (
+            <DeliveriesRidersSection
+              onOpenDepositRefunds={(refundId) => {
+                setSelectedRefundIdForNav(refundId || null);
+                setActiveSection('DEPOSIT_REFUNDS');
+              }}
+            />
+          )}
           {effectiveSection === 'DUES_COD' && <FinanceAdminSection mode="DUES_COD" />}
           {effectiveSection === 'GL_GATEWAYS' && <AdminLedgerGatewaysSection />}
           {effectiveSection === 'PAYOUTS' && <FinanceAdminSection mode="PAYOUTS" />}
           {effectiveSection === 'RETURNS_QC' && <AdminReturnsQcSection />}
           {effectiveSection === 'DELIVERY_COMP' && <AdminDeliveryCompSection />}
+          {effectiveSection === 'DEPOSIT_REFUNDS' && (
+            <AdminDepositRefundsSection initialSelectedRefundId={selectedRefundIdForNav} />
+          )}
           {effectiveSection === 'ADS_ADMIN' && <AdminAdsControlSection />}
           {effectiveSection === 'POLICIES_GOVERNANCE' && panelMode === 'SUPER_ADMIN' && (
             <AdminPoliciesGovernanceSection />
@@ -808,6 +1032,37 @@ function AdminConsoleContent({ panelMode }: { panelMode: 'SUPER_ADMIN' | 'STAFF_
           onClose={() => setSelectedSellerId(null)}
         />
       )}
+
+      <BottomSheetModal
+        open={scopesSheetOpen}
+        mode="inspect"
+        size="md"
+        title="Assigned Role & Permission Scopes"
+        subtitle={`${user?.fullName || user?.email || 'Staff Operator'} · Enforced server-side across every API`}
+        badge={<Badge tone={panelMode === 'SUPER_ADMIN' ? 'blue' : 'emerald'}>{user?.role}</Badge>}
+        discardLabel="Close"
+        onDiscard={() => setScopesSheetOpen(false)}
+      >
+        <div className="space-y-3 text-xs">
+          {(user?.permissions?.length ?? 0) === 0 ? (
+            <p className="rounded-lg border border-dashed border-[#CBD5E1] p-4 text-[#64748B]">
+              No explicit permission grants assigned to this account.
+            </p>
+          ) : (
+            <div className="grid gap-2 sm:grid-cols-2">
+              {(user?.permissions ?? []).map((perm) => (
+                <div
+                  key={perm}
+                  className="flex items-center gap-2 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2"
+                >
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 shrink-0" />
+                  <span className="font-mono text-[11px] font-semibold text-[#0F172A]">{perm}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </BottomSheetModal>
     </div>
   );
 }
