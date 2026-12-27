@@ -1,11 +1,15 @@
-/// <reference types="node" />
-import fs from 'node:fs';
-import path from 'node:path';
-import type { ConfigContext, ExpoConfig } from 'expo/config';
+// @ts-check
+/* global __dirname */
+const fs = require('node:fs');
+const path = require('node:path');
 
 const TARGET_ANDROID_PACKAGE = 'com.samik.app';
 
-function resolveValidGoogleServicesFile(): string | undefined {
+/**
+ * Resolves google-services.json only when its Firebase client matches `com.samik.app`.
+ * @returns {string | undefined}
+ */
+function resolveValidGoogleServicesFile() {
   const easSecretFile = process.env.GOOGLE_SERVICES_JSON?.trim();
   if (easSecretFile && fs.existsSync(easSecretFile)) {
     return easSecretFile;
@@ -17,11 +21,10 @@ function resolveValidGoogleServicesFile(): string | undefined {
   }
 
   try {
-    const raw = JSON.parse(fs.readFileSync(localCandidate, 'utf8')) as {
-      client?: Array<{ client_info?: { android_client_info?: { package_name?: string } } }>;
-    };
-    const matchesTarget = raw.client?.some(
-      (entry) => entry.client_info?.android_client_info?.package_name === TARGET_ANDROID_PACKAGE,
+    const raw = JSON.parse(fs.readFileSync(localCandidate, 'utf8'));
+    const clients = Array.isArray(raw?.client) ? raw.client : [];
+    const matchesTarget = clients.some(
+      (entry) => entry?.client_info?.android_client_info?.package_name === TARGET_ANDROID_PACKAGE,
     );
     return matchesTarget ? './google-services.json' : undefined;
   } catch {
@@ -29,7 +32,11 @@ function resolveValidGoogleServicesFile(): string | undefined {
   }
 }
 
-export default ({ config }: ConfigContext): ExpoConfig => {
+/**
+ * @param {import('expo/config').ConfigContext} ctx
+ * @returns {import('expo/config').ExpoConfig}
+ */
+module.exports = ({ config }) => {
   const googleServicesFile = resolveValidGoogleServicesFile();
 
   return {

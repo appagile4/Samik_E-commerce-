@@ -17,6 +17,7 @@
         "UIBackgroundModes": [
           "remote-notification"
         ],
+        "ITSAppUsesNonExemptEncryption": false,
         "NSLocationWhenInUseUsageDescription": "Samik uses your location to prefill your delivery address and check shipping distance.",
         "NSPhotoLibraryUsageDescription": "Samik needs access to your photos to upload return evidence, support images, or your profile photo.",
         "NSCameraUsageDescription": "Samik needs camera access to photograph items for returns or customer support."
