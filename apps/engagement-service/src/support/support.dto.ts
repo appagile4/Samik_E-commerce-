@@ -1,5 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { Transform, Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
   IsArray,
   IsBoolean,
   IsEmail,
@@ -10,11 +12,28 @@ import {
   IsObject,
   IsOptional,
   IsString,
+  Matches,
   Max,
   MaxLength,
   Min,
   MinLength,
+  ValidateNested,
 } from 'class-validator';
+
+const trimString = ({ value }: { value: unknown }) =>
+  typeof value === 'string' ? value.trim() : value;
+
+const trimOptionalUpper = ({ value }: { value: unknown }) => {
+  if (typeof value !== 'string') return value;
+  const cleaned = value.trim();
+  return cleaned ? cleaned.toUpperCase() : undefined;
+};
+
+const trimOptionalString = ({ value }: { value: unknown }) => {
+  if (typeof value !== 'string') return value;
+  const cleaned = value.trim();
+  return cleaned || undefined;
+};
 
 export class SupportAttachmentInputDto {
   @ApiProperty()
@@ -324,53 +343,78 @@ export class UpsertSlaRuleDto {
 
 export class CreateDepartmentTicketDto {
   @ApiProperty()
-  @IsString()
-  @MinLength(4)
+  @Transform(trimString)
+  @IsString({ message: 'Ticket subject must be text.' })
+  @MinLength(4, { message: 'Ticket subject must be at least 4 characters long.' })
+  @MaxLength(160, { message: 'Ticket subject cannot exceed 160 characters.' })
   subject!: string;
 
   @ApiProperty()
-  @IsString()
-  @MinLength(5)
+  @Transform(trimString)
+  @IsString({ message: 'Ticket description must be text.' })
+  @MinLength(5, { message: 'Please provide an issue description of at least 5 characters.' })
+  @MaxLength(4000, { message: 'Description cannot exceed 4000 characters.' })
   description!: string;
 
   @ApiPropertyOptional({ default: 'GENERAL' })
   @IsOptional()
-  @IsString()
+  @Transform(trimOptionalUpper)
+  @IsString({ message: 'Category must be a valid string.' })
+  @Matches(/^[A-Z0-9_ -]{2,60}$/, {
+    message: 'Category must contain 2–60 letters, numbers, spaces, hyphens, or underscores.',
+  })
   category?: string;
 
   @ApiPropertyOptional()
   @IsOptional()
-  @IsString()
+  @Transform(trimOptionalUpper)
+  @IsString({ message: 'Subcategory must be text.' })
+  @MaxLength(60, { message: 'Subcategory cannot exceed 60 characters.' })
   subcategory?: string;
 
   @ApiPropertyOptional({ enum: ['LOW', 'MEDIUM', 'HIGH', 'URGENT'], default: 'MEDIUM' })
   @IsOptional()
-  @IsEnum(['LOW', 'MEDIUM', 'HIGH', 'URGENT'])
+  @IsEnum(['LOW', 'MEDIUM', 'HIGH', 'URGENT'], {
+    message: 'Priority must be one of LOW, MEDIUM, HIGH, or URGENT.',
+  })
   priority?: 'LOW' | 'MEDIUM' | 'HIGH' | 'URGENT';
 
   @ApiPropertyOptional()
   @IsOptional()
-  @IsString()
+  @Transform(trimOptionalString)
+  @IsString({ message: 'Related user reference must be text.' })
+  @MaxLength(120, { message: 'Related user reference cannot exceed 120 characters.' })
   relatedUserId?: string;
 
   @ApiPropertyOptional()
   @IsOptional()
-  @IsString()
+  @Transform(trimOptionalString)
+  @IsString({ message: 'Related order ID must be text.' })
+  @MaxLength(80, { message: 'Related order ID cannot exceed 80 characters.' })
   relatedOrderId?: string;
 
   @ApiPropertyOptional()
   @IsOptional()
-  @IsString()
+  @Transform(trimOptionalUpper)
+  @IsString({ message: 'Order number must be text.' })
+  @Matches(/^[A-Z0-9-]{4,40}$/, {
+    message: 'Order number must be 4–40 characters using letters, numbers, or hyphens.',
+  })
   orderNumber?: string;
 
   @ApiPropertyOptional()
   @IsOptional()
-  @IsString()
+  @Transform(trimOptionalString)
+  @IsString({ message: 'Assignee selection must be text.' })
+  @MaxLength(80, { message: 'Assignee identifier cannot exceed 80 characters.' })
   assignToAgentId?: string;
 
   @ApiPropertyOptional({ type: [SupportAttachmentInputDto] })
   @IsOptional()
-  @IsArray()
+  @IsArray({ message: 'Attachments must be an array.' })
+  @ArrayMaxSize(6, { message: 'Maximum 6 attachments allowed per ticket.' })
+  @ValidateNested({ each: true })
+  @Type(() => SupportAttachmentInputDto)
   attachments?: SupportAttachmentInputDto[];
 }
 
@@ -536,7 +580,37 @@ export class UpsertKnowledgeBaseDto {
   @ApiPropertyOptional({ isArray: true })
   @IsOptional()
   @IsArray()
+  @ArrayMaxSize(20)
   tags?: string[];
+
+  @ApiPropertyOptional({ isArray: true })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(15)
+  @IsString({ each: true })
+  @MaxLength(300, { each: true })
+  steps?: string[];
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Transform(trimString)
+  @IsString()
+  @MaxLength(3000)
+  replyTemplate?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Transform(trimString)
+  @IsString()
+  @MaxLength(1000)
+  escalationCriteria?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @Transform(trimString)
+  @IsString()
+  @MaxLength(200)
+  slaHint?: string;
 
   @ApiPropertyOptional()
   @IsOptional()

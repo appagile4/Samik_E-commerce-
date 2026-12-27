@@ -473,3 +473,25 @@ export class AdCreativeMetadata {
   reviewNotes!: string | null;
 }
 export const AdCreativeMetadataSchema = SchemaFactory.createForClass(AdCreativeMetadata);
+
+export type NewsletterSubscriptionDocument = HydratedDocument<NewsletterSubscription>;
+
+@Schema({ timestamps: true, collection: 'engagement_newsletter_subscriptions' })
+export class NewsletterSubscription {
+  @Prop({ required: true, unique: true, lowercase: true, trim: true })
+  email!: string;
+
+  @Prop({ default: 'SUBSCRIBED', enum: ['SUBSCRIBED', 'UNSUBSCRIBED'], index: true })
+  status!: 'SUBSCRIBED' | 'UNSUBSCRIBED';
+
+  @Prop({ type: String, default: 'website_footer', trim: true })
+  source!: string;
+
+  @Prop({ type: String, default: null })
+  ipAddress!: string | null;
+
+  @Prop({ type: Date, default: () => new Date() })
+  subscribedAt!: Date;
+}
+export const NewsletterSubscriptionSchema =
+  SchemaFactory.createForClass(NewsletterSubscription);

@@ -77,7 +77,7 @@ export class RbacGuard implements CanActivate {
 
     if (internalOnly && !req.isInternalServiceCall) {
       throw new ForbiddenException({
-        message: 'This endpoint is restricted to verified internal microservice traffic',
+        message: 'Access denied for this request.',
         errorCode: 'INTERNAL_SERVICE_ONLY',
       });
     }
@@ -94,7 +94,7 @@ export class RbacGuard implements CanActivate {
     const user = req.user;
     if (!user) {
       throw new ForbiddenException({
-        message: 'Access denied: missing user context',
+        message: 'Access denied. Please sign in and try again.',
         errorCode: 'FORBIDDEN',
       });
     }
@@ -140,7 +140,7 @@ export class RbacGuard implements CanActivate {
       const hasAll = requiredPermissions.every((p) => effectivePerms.has(p));
       if (!hasAll) {
         throw new ForbiddenException({
-          message: 'Missing required permission(s)',
+          message: 'You do not have permission to perform this action.',
           errorCode: 'FORBIDDEN_PERMISSION',
         });
       }
@@ -154,7 +154,7 @@ export class RbacGuard implements CanActivate {
       const hasOne = anyPermissions.some((p) => effectivePerms.has(p));
       if (!hasOne) {
         throw new ForbiddenException({
-          message: 'Missing required permission(s)',
+          message: 'You do not have permission to perform this action.',
           errorCode: 'FORBIDDEN_PERMISSION',
         });
       }
@@ -174,7 +174,7 @@ export function assertResourceOwnership(
   }
   if (user.userId !== resourceOwnerId) {
     throw new ForbiddenException({
-      message: 'You do not have access to this resource',
+      message: 'You do not have access to this item.',
       errorCode: 'RESOURCE_FORBIDDEN',
     });
   }
@@ -193,7 +193,7 @@ export function assertVendorTenantIsolation(
   }
   if (!user.vendorId || user.vendorId !== targetVendorId) {
     throw new ForbiddenException({
-      message: 'Vendor tenant isolation violation',
+      message: 'You do not have permission to access another seller account.',
       errorCode: 'VENDOR_TENANT_FORBIDDEN',
     });
   }

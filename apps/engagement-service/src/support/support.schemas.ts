@@ -444,6 +444,18 @@ export class SupportKnowledgeBaseArticle {
   @Prop({ type: [String], default: [] })
   tags!: string[];
 
+  @Prop({ type: [String], default: [] })
+  steps?: string[];
+
+  @Prop({ default: '' })
+  replyTemplate?: string;
+
+  @Prop({ default: '' })
+  escalationCriteria?: string;
+
+  @Prop({ default: '' })
+  slaHint?: string;
+
   @Prop({ default: true })
   isPublished!: boolean;
 
@@ -453,8 +465,14 @@ export class SupportKnowledgeBaseArticle {
   @Prop({ default: 0 })
   helpfulCount!: number;
 
+  @Prop({ type: [String], default: [] })
+  helpfulVoterIds?: string[];
+
   @Prop({ default: 'system' })
   createdBy!: string;
+
+  @Prop({ default: '' })
+  updatedBy?: string;
 }
 
 export const SupportKnowledgeBaseArticleSchema = SchemaFactory.createForClass(

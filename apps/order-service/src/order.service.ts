@@ -958,17 +958,61 @@ export class OrderService {
     });
   }
 
-  async adminListOrders(query: { status?: string; page?: number; limit?: number }) {
+  async adminListOrders(query: {
+    status?: string;
+    search?: string;
+    customerIds?: string;
+    page?: number;
+    limit?: number;
+  }) {
     const page = Math.max(1, Number(query.page || 1));
     const limit = Math.min(100, Math.max(1, Number(query.limit || 20)));
     try {
-      const where =
-        query.status && query.status !== 'ALL' ? { status: query.status as OrderStatusType } : {};
+      const filters: Prisma.OrderWhereInput[] = [];
+      if (query.status && query.status !== 'ALL') {
+        filters.push({ status: query.status as OrderStatusType });
+      }
+      const parsedCustomerIds = (query.customerIds || '')
+        .split(',')
+        .map((id) => id.trim())
+        .filter(Boolean);
+      const q = query.search?.trim();
+
+      const searchOr: Prisma.OrderWhereInput[] = [];
+      if (parsedCustomerIds.length > 0) {
+        searchOr.push({ customerId: { in: parsedCustomerIds } });
+      }
+      if (q) {
+        searchOr.push(
+          { orderNumber: { contains: q, mode: 'insensitive' } },
+          { customerId: { equals: q } },
+          {
+            suborders: {
+              some: { suborderNumber: { contains: q, mode: 'insensitive' } },
+            },
+          },
+          {
+            addressSnapshot: {
+              is: { fullName: { contains: q, mode: 'insensitive' } },
+            },
+          },
+          {
+            addressSnapshot: {
+              is: { phone: { contains: q, mode: 'insensitive' } },
+            },
+          },
+        );
+      }
+      if (searchOr.length > 0) {
+        filters.push({ OR: searchOr });
+      }
+
+      const where: Prisma.OrderWhereInput = filters.length > 0 ? { AND: filters } : {};
       const [items, total] = await Promise.all([
         this.prisma.order.findMany({
           where,
           include: {
-            suborders: { include: { items: true } },
+            suborders: { include: { items: true, returnRequests: true } },
             addressSnapshot: true,
             payments: true,
           },

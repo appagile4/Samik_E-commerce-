@@ -165,10 +165,21 @@ enum DeliveryDepositTxType {
   DEDUCTION
   REFUND_REQUESTED
   REFUND_APPROVED
+  REFUND_PROCESSING
   REFUND_COMPLETED
+  REFUND_FAILED
   DISPUTE_OPENED
   DISPUTE_RESOLVED
   WAIVER
+}
+
+enum DeliveryDepositRefundStatusType {
+  NOT_ELIGIBLE
+  REFUND_PENDING
+  REFUND_PROCESSING
+  REFUND_COMPLETED
+  REFUND_FAILED
+  MANUAL_REFUND_REQUIRED
 }
 
 // ============================================================================
@@ -1500,34 +1511,108 @@ model DeliverySecurityDepositLedger {
   metadataJson   Json?
   createdAt      DateTime              @default(now()) @db.Timestamptz(6)
 
-  account DeliverySecurityDepositAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  account        DeliverySecurityDepositAccount  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  linkedRefunds  DeliveryDepositRefundRequest[]  @relation("OriginalDepositPayment")
 
   @@index([partnerId, createdAt(sort: Desc)])
   @@index([gatewayTxRef])
 }
 
-model DeliveryDepositRefundRequest {
-  id                   String    @id @default(uuid()) @db.Uuid
-  accountId            String    @db.Uuid
-  partnerId            String    @db.VarChar(64)
-  requestedAmount      Decimal   @db.Decimal(14, 2)
-  approvedAmount       Decimal   @default(0) @db.Decimal(14, 2)
-  deductionAmount      Decimal   @default(0) @db.Decimal(14, 2)
-  deductionReason      String?   @db.VarChar(500)
-  deductionPolicyBasis String?   @db.VarChar(256)
-  deductionEvidenceUrl String?   @db.VarChar(500)
-  eligibilityCheckJson Json
-  status               String    @default("PENDING_REVIEW") @db.VarChar(32)
-  partnerReason        String?   @db.VarChar(500)
-  adminNotes           String?   @db.VarChar(500)
-  reviewedBy           String?   @db.VarChar(64)
-  refundReference      String?   @db.VarChar(128)
-  reviewedAt           DateTime? @db.Timestamptz(6)
-  refundedAt           DateTime? @db.Timestamptz(6)
-  createdAt            DateTime  @default(now()) @db.Timestamptz(6)
-  updatedAt            DateTime  @updatedAt @db.Timestamptz(6)
+model DeliveryRiderRejection {
+  id                      String   @id @default(uuid()) @db.Uuid
+  partnerId               String   @db.VarChar(64)
+  userId                  String   @db.VarChar(64)
+  applicationId           String?  @db.VarChar(64)
+  riderName               String?  @db.VarChar(150)
+  riderPhone              String?  @db.VarChar(32)
+  vehicleType             String?  @db.VarChar(40)
+  rejectionCategory       String   @db.VarChar(64)
+  rejectionReason         String   @db.Text
+  rejectedBy              String   @db.VarChar(64)
+  rejectedByRole          String?  @db.VarChar(48)
+  rejectedAt              DateTime @default(now()) @db.Timestamptz(6)
+  idempotencyKey          String   @unique @db.VarChar(150)
+  depositAccountId        String?  @db.Uuid
+  depositVerificationJson Json
+  refundCreated           Boolean  @default(false)
+  createdAt               DateTime @default(now()) @db.Timestamptz(6)
 
-  account DeliverySecurityDepositAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  refundRequests DeliveryDepositRefundRequest[]
+
+  @@index([partnerId, rejectedAt(sort: Desc)])
+  @@index([rejectionCategory])
+}
+
+model DeliveryDepositRefundRequest {
+  id                         String    @id @default(uuid()) @db.Uuid
+  refundCode                 String?   @unique @db.VarChar(40)
+  accountId                  String    @db.Uuid
+  partnerId                  String    @db.VarChar(64)
+  refundTriggerType          String    @default("PARTNER_REQUESTED") @db.VarChar(40)
+  rejectionRecordId          String?   @db.Uuid
+  originalPaymentLedgerId    String?   @db.Uuid
+  originalPaymentAmount      Decimal   @default(0) @db.Decimal(14, 2)
+  originalPaymentGateway     String?   @db.VarChar(40)
+  originalPaymentTxId        String?   @db.VarChar(128)
+  originalPaymentStatus      String?   @db.VarChar(40)
+  requestedAmount            Decimal   @db.Decimal(14, 2)
+  approvedAmount             Decimal   @default(0) @db.Decimal(14, 2)
+  deductionAmount            Decimal   @default(0) @db.Decimal(14, 2)
+  outstandingLiabilityAmount Decimal   @default(0) @db.Decimal(14, 2)
+  liabilityDetailsJson       Json?
+  deductionReason            String?   @db.VarChar(500)
+  deductionPolicyBasis       String?   @db.VarChar(256)
+  deductionEvidenceUrl       String?   @db.VarChar(500)
+  eligibilityCheckJson       Json
+  status                     String    @default("REFUND_PENDING") @db.VarChar(40)
+  refundChannel              String?   @db.VarChar(40)
+  refundGateway              String?   @db.VarChar(40)
+  gatewayRefundRef           String?   @db.VarChar(128)
+  gatewayResponseJson        Json?
+  manualPaymentMethod        String?   @db.VarChar(48)
+  manualAccountDetails       String?   @db.VarChar(255)
+  manualEvidenceUrl          String?   @db.VarChar(500)
+  failureReason              String?   @db.VarChar(500)
+  retryCount                 Int       @default(0)
+  lastRetryAt                DateTime? @db.Timestamptz(6)
+  partnerReason              String?   @db.VarChar(500)
+  adminNotes                 String?   @db.VarChar(500)
+  initiatedBy                String?   @db.VarChar(64)
+  initiatedAt                DateTime? @db.Timestamptz(6)
+  reviewedBy                 String?   @db.VarChar(64)
+  completedBy                String?   @db.VarChar(64)
+  refundReference            String?   @db.VarChar(128)
+  idempotencyKey             String?   @unique @db.VarChar(150)
+  reviewedAt                 DateTime? @db.Timestamptz(6)
+  refundedAt                 DateTime? @db.Timestamptz(6)
+  createdAt                  DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt                  DateTime  @updatedAt @db.Timestamptz(6)
+
+  account               DeliverySecurityDepositAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  rejectionRecord       DeliveryRiderRejection?        @relation(fields: [rejectionRecordId], references: [id], onDelete: SetNull)
+  originalPaymentLedger DeliverySecurityDepositLedger? @relation("OriginalDepositPayment", fields: [originalPaymentLedgerId], references: [id], onDelete: SetNull)
+  auditLogs             DeliveryDepositRefundAuditLog[]
 
   @@index([partnerId, status])
+  @@index([status, createdAt(sort: Desc)])
+  @@index([originalPaymentTxId])
+}
+
+model DeliveryDepositRefundAuditLog {
+  id              String   @id @default(uuid()) @db.Uuid
+  refundRequestId String   @db.Uuid
+  partnerId       String   @db.VarChar(64)
+  action          String   @db.VarChar(64)
+  fromStatus      String?  @db.VarChar(40)
+  toStatus        String?  @db.VarChar(40)
+  actorId         String   @db.VarChar(64)
+  actorRole       String?  @db.VarChar(48)
+  notes           String?  @db.VarChar(500)
+  metadataJson    Json?
+  createdAt       DateTime @default(now()) @db.Timestamptz(6)
+
+  refundRequest DeliveryDepositRefundRequest @relation(fields: [refundRequestId], references: [id], onDelete: Cascade)
+
+  @@index([refundRequestId, createdAt(sort: Desc)])
+  @@index([partnerId, createdAt(sort: Desc)])
 }

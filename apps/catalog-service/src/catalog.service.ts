@@ -3,13 +3,17 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
 import { randomUUID } from 'crypto';
 import type { Model } from 'mongoose';
+import { CryptoSecurityUtil } from '@app/authentication';
 import { assertVendorTenantIsolation } from '@app/authorization';
-import { RequestUserContext } from '@app/common';
+import { Permission, RequestUserContext, UserRole } from '@app/common';
 import { DomainEventName } from '@app/event-contracts';
 import { RabbitmqService } from '@app/rabbitmq';
 import { RedisService } from '@app/redis';
@@ -37,6 +41,8 @@ import {
 
 @Injectable()
 export class CatalogService {
+  private readonly logger = new Logger(CatalogService.name);
+
   constructor(
     @InjectModel(Category.name) private readonly categoryModel: Model<CategoryDocument>,
     @InjectModel(Brand.name) private readonly brandModel: Model<BrandDocument>,
@@ -45,6 +51,7 @@ export class CatalogService {
     private readonly variantModel: Model<ProductVariantDocument>,
     private readonly redis: RedisService,
     private readonly rabbitmq: RabbitmqService,
+    @Optional() private readonly configService?: ConfigService,
   ) {}
 
   async createCategory(dto: CreateCategoryDto) {
@@ -320,6 +327,35 @@ export class CatalogService {
       });
     }
 
+    const normalizedSku = dto.sku.trim().toUpperCase();
+    if (
+      dto.discountPrice !== undefined &&
+      dto.discountPrice !== null &&
+      Number(dto.discountPrice) > Number(dto.basePrice)
+    ) {
+      throw new BadRequestException('Selling price cannot exceed the Maximum Retail Price (MRP).');
+    }
+    if (
+      dto.minPurchaseQty !== undefined &&
+      dto.maxPurchaseQty !== undefined &&
+      Number(dto.maxPurchaseQty) < Number(dto.minPurchaseQty)
+    ) {
+      throw new BadRequestException(
+        'Maximum order quantity cannot be less than minimum purchase quantity.',
+      );
+    }
+
+    const [existingProductSku, existingVariantSku] = await Promise.all([
+      this.productModel.exists({ sku: normalizedSku }),
+      this.variantModel.exists({ sku: normalizedSku }),
+    ]);
+    if (existingProductSku || existingVariantSku) {
+      throw new ConflictException({
+        message: `SKU "${normalizedSku}" is already in use. Please enter a unique SKU.`,
+        errorCode: 'DUPLICATE_SKU',
+      });
+    }
+
     let nextSpecs = dto.specifications ? { ...dto.specifications } : undefined;
     if (dto.brandId) {
       const brand = await this.validateBrandForCategory(
@@ -335,6 +371,10 @@ export class CatalogService {
     const slugBase = this.slugify(dto.name) || 'product';
     const product = await this.productModel.create({
       ...dto,
+      name: dto.name.trim(),
+      sku: normalizedSku,
+      description: dto.description.trim(),
+      shortDescription: dto.shortDescription?.trim() || '',
       specifications: nextSpecs,
       vendorId: user.vendorId,
       slug: `${slugBase}-${randomUUID().slice(0, 6)}`,
@@ -355,8 +395,19 @@ export class CatalogService {
     if (!product) throw new NotFoundException('Product not found');
     assertVendorTenantIsolation(user, product.vendorId, false);
 
+    const normalizedSku = dto.sku.trim().toUpperCase();
+    const existingSku = await this.variantModel.exists({ sku: normalizedSku });
+    if (existingSku) {
+      throw new ConflictException({
+        message: `Variant SKU "${normalizedSku}" is already in use. Please enter a unique variant SKU.`,
+        errorCode: 'DUPLICATE_SKU',
+      });
+    }
+
     const variant = await this.variantModel.create({
       ...dto,
+      sku: normalizedSku,
+      variantName: dto.variantName.trim(),
       productId: product.id,
       vendorId: product.vendorId,
       storeId: product.storeId,
@@ -402,6 +453,14 @@ export class CatalogService {
       }
     }
 
+    if (
+      product.discountPrice !== null &&
+      product.discountPrice !== undefined &&
+      Number(product.discountPrice) > Number(product.basePrice)
+    ) {
+      throw new BadRequestException('Discount price cannot exceed the Maximum Retail Price (MRP).');
+    }
+
     if (product.brandId) {
       await this.validateBrandForCategory(
         product.brandId,
@@ -415,27 +474,114 @@ export class CatalogService {
     return product;
   }
 
-  async moderateProduct(productId: string, dto: ModerateProductDto) {
+  async moderateProduct(
+    productId: string,
+    dto: ModerateProductDto,
+    actor?: RequestUserContext,
+  ) {
+    const trimmedReason = typeof dto.reason === 'string' ? dto.reason.trim() : '';
+    const requiresReason =
+      dto.approvalStatus === 'REJECTED' || dto.approvalStatus === 'SUSPENDED';
+
+    if (requiresReason && trimmedReason.length < 3) {
+      throw new BadRequestException(
+        'Please provide a clear rejection reason (at least 3 characters) to notify the seller.',
+      );
+    }
+
+    const moderationReason = dto.approvalStatus === 'APPROVED' ? null : trimmedReason || null;
     const product = await this.productModel.findByIdAndUpdate(
       productId,
       {
         $set: {
           approvalStatus: dto.approvalStatus,
-          moderationReason: dto.reason ?? null,
+          moderationReason,
         },
       },
       { new: true },
     );
     if (!product) throw new NotFoundException('Product not found');
-    await this.rabbitmq.publish(
+    const resolvedProductId = String(
+      (product as { _id?: unknown; id?: string })._id ??
+        (product as { id?: string }).id ??
+        productId,
+    );
+    const eventName =
       dto.approvalStatus === 'APPROVED'
         ? DomainEventName.PRODUCT_APPROVED
-        : DomainEventName.PRODUCT_REJECTED,
-      { productId, vendorId: product.vendorId, status: dto.approvalStatus, reason: dto.reason },
-      { producer: 'catalog-service' },
-    );
+        : DomainEventName.PRODUCT_REJECTED;
+    await this.dispatchDomainNotification(eventName, {
+      productId: resolvedProductId,
+      productName: product.name,
+      sku: product.sku,
+      vendorId: product.vendorId,
+      status: dto.approvalStatus,
+      reason: moderationReason,
+      actorId: actor?.userId ?? null,
+      moderatedByRole: actor?.role ?? null,
+      actionUrl: `/seller/products/edit/${resolvedProductId}`,
+      priority: dto.approvalStatus === 'APPROVED' ? 'NORMAL' : 'HIGH',
+    });
     await this.redis.invalidatePrefix('catalog:').catch(() => undefined);
     return product;
+  }
+
+  private async dispatchDomainNotification(
+    eventName: DomainEventName,
+    payload: Record<string, unknown>,
+  ): Promise<void> {
+    const published = await this.rabbitmq
+      .publish(eventName, payload, { producer: 'catalog-service' })
+      .catch(() => false);
+    if (published) return;
+
+    if (!this.configService) return;
+    const engagementUrl = this.configService.get<string>(
+      'ENGAGEMENT_SERVICE_URL',
+      'http://localhost:3010',
+    );
+    const internalSecret = this.configService.get<string>('INTERNAL_SERVICE_SECRET', '');
+    if (!internalSecret) {
+      this.logger.warn(
+        `RabbitMQ offline and INTERNAL_SERVICE_SECRET missing; ${eventName} notification skipped`,
+      );
+      return;
+    }
+
+    const systemContext: RequestUserContext = {
+      userId: 'system-catalog-service',
+      email: 'catalog@shopixo.internal',
+      role: UserRole.SUPER_ADMIN,
+      permissions: Object.values(Permission),
+    };
+    const encoded = Buffer.from(JSON.stringify(systemContext), 'utf8').toString('base64');
+    const signature = CryptoSecurityUtil.hmacHash(encoded, internalSecret);
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 5000);
+    try {
+      const response = await fetch(`${engagementUrl}/notifications/internal/dispatch`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-internal-user-context': encoded,
+          'x-internal-signature': signature,
+          'x-internal-service-caller': 'catalog-service',
+        },
+        body: JSON.stringify({ eventName, payload }),
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        this.logger.warn(
+          `Engagement HTTP fallback for ${eventName} returned status ${response.status}`,
+        );
+      }
+    } catch (err) {
+      this.logger.warn(
+        `Engagement HTTP fallback for ${eventName} failed: ${(err as Error).message}`,
+      );
+    } finally {
+      clearTimeout(timeoutId);
+    }
   }
 
   async searchPublicProducts(query: ProductSearchQueryDto) {

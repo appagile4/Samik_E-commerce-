@@ -261,7 +261,7 @@ export class DeliveryAuthService {
     const rawIdentifier = (dto.identifier || dto.email || dto.mobile || '').trim();
     if (!rawIdentifier) {
       throw new BadRequestException({
-        message: 'Email or mobile number is required',
+        message: 'Please enter your email address or mobile number.',
         errorCode: 'IDENTIFIER_REQUIRED',
       });
     }
@@ -274,7 +274,7 @@ export class DeliveryAuthService {
     const user = await this.userModel.findOne(query);
     if (!user || !user.passwordHash) {
       throw new UnauthorizedException({
-        message: 'Invalid delivery partner credentials',
+        message: 'Incorrect credentials. Please check your details and try again.',
         errorCode: 'INVALID_CREDENTIALS',
       });
     }
@@ -292,7 +292,9 @@ export class DeliveryAuthService {
 
     if (user.isSuspended || !user.isActive || user.accountStatus === 'DEACTIVATED') {
       throw new ForbiddenException({
-        message: user.suspensionReason || 'Your delivery partner account is suspended or inactive',
+        message:
+          user.suspensionReason ||
+          'Your delivery partner account has been suspended or disabled. Please contact support.',
         errorCode: 'ACCOUNT_SUSPENDED',
       });
     }
@@ -304,7 +306,7 @@ export class DeliveryAuthService {
         { $inc: { failedLoginAttempts: 1 }, $set: { lockedUntil: null } },
       );
       throw new UnauthorizedException({
-        message: 'Invalid delivery partner credentials',
+        message: 'Incorrect credentials. Please check your details and try again.',
         errorCode: 'INVALID_CREDENTIALS',
       });
     }
@@ -345,7 +347,7 @@ export class DeliveryAuthService {
       payload = await this.jwtService.verifyAsync(refreshToken, { secret: refreshSecret });
     } catch {
       throw new UnauthorizedException({
-        message: 'Invalid or expired refresh token',
+        message: 'Your session has expired. Please sign in again.',
         errorCode: 'INVALID_REFRESH_TOKEN',
       });
     }
@@ -359,7 +361,7 @@ export class DeliveryAuthService {
         );
       }
       throw new UnauthorizedException({
-        message: 'Session has expired or been revoked',
+        message: 'Your session has expired. Please sign in again.',
         errorCode: 'SESSION_REVOKED',
       });
     }
@@ -372,7 +374,7 @@ export class DeliveryAuthService {
     if (!validHash) {
       await this.sessionModel.updateMany({ tokenFamily: session.tokenFamily }, { $set: { revoked: true } });
       throw new UnauthorizedException({
-        message: 'Invalid refresh token signature',
+        message: 'Your session could not be verified. Please sign in again.',
         errorCode: 'INVALID_REFRESH_TOKEN',
       });
     }
@@ -380,13 +382,13 @@ export class DeliveryAuthService {
     const user = await this.userModel.findById(session.userId);
     if (!user || user.role !== UserRole.DELIVERY_PARTNER) {
       throw new ForbiddenException({
-        message: 'This session does not belong to an authorized Delivery Partner account',
+        message: 'This session does not belong to a Delivery Partner account.',
         errorCode: 'ROLE_PORTAL_MISMATCH',
       });
     }
     if (user.isSuspended || !user.isActive || user.accountStatus === 'DEACTIVATED') {
       throw new ForbiddenException({
-        message: 'Delivery partner account is suspended or inactive',
+        message: 'Your delivery partner account has been suspended or disabled. Please contact support.',
         errorCode: 'ACCOUNT_SUSPENDED',
       });
     }
@@ -411,7 +413,7 @@ export class DeliveryAuthService {
   async resetPassword(dto: DeliveryResetPasswordDto) {
     if (dto.password !== dto.confirmPassword) {
       throw new BadRequestException({
-        message: 'Passwords do not match',
+        message: 'Password and confirmation password do not match.',
         errorCode: 'PASSWORD_MISMATCH',
       });
     }
@@ -423,13 +425,16 @@ export class DeliveryAuthService {
       });
     } catch {
       throw new UnauthorizedException({
-        message: 'Invalid or expired password reset token',
+        message: 'Your password reset session has expired. Please request a new verification code.',
         errorCode: 'INVALID_RESET_TOKEN',
       });
     }
 
     if (payload.purpose !== 'PASSWORD_RESET') {
-      throw new UnauthorizedException('Invalid reset token purpose');
+      throw new UnauthorizedException({
+        message: 'Your password reset session is invalid. Please request a new verification code.',
+        errorCode: 'INVALID_RESET_TOKEN',
+      });
     }
 
     const user = await this.userModel.findById(payload.sub);
@@ -500,10 +505,12 @@ export class DeliveryAuthService {
   async getProfile(ctx: RequestUserContext) {
     const user = await this.userModel.findById(ctx.userId).lean();
     if (!user || user.role !== UserRole.DELIVERY_PARTNER) {
-      throw new ForbiddenException('Delivery partner account not found');
+      throw new ForbiddenException('Your delivery partner account could not be found.');
     }
     if (user.isSuspended || !user.isActive) {
-      throw new ForbiddenException('Delivery partner account is suspended or inactive');
+      throw new ForbiddenException(
+        'Your delivery partner account has been suspended or disabled. Please contact support.',
+      );
     }
     return {
       id: String(user._id),
@@ -560,7 +567,7 @@ export class DeliveryAuthService {
     if (active && active.resendAvailableAt > now) {
       const waitSeconds = Math.ceil((active.resendAvailableAt.getTime() - now.getTime()) / 1000);
       throw new BadRequestException({
-        message: `Please wait ${waitSeconds}s before requesting another OTP`,
+        message: `Please wait ${waitSeconds} ${waitSeconds === 1 ? 'second' : 'seconds'} before requesting another verification code.`,
         errorCode: 'OTP_RESEND_COOLDOWN',
         retryAfterSeconds: waitSeconds,
       });
@@ -648,7 +655,7 @@ export class DeliveryAuthService {
 
     if (!record) {
       throw new BadRequestException({
-        message: 'No active OTP found; request a new verification code',
+        message: 'No active verification code was found. Please request a new code.',
         errorCode: 'OTP_NOT_FOUND',
       });
     }
@@ -656,7 +663,7 @@ export class DeliveryAuthService {
     if (record.expiresAt <= new Date()) {
       await this.otpModel.updateOne({ _id: record._id }, { $set: { consumed: true } });
       throw new BadRequestException({
-        message: 'OTP has expired',
+        message: 'Your verification code has expired. Please request a new code.',
         errorCode: 'OTP_EXPIRED',
       });
     }
@@ -664,7 +671,7 @@ export class DeliveryAuthService {
     if (record.attempts >= record.maxAttempts) {
       await this.otpModel.updateOne({ _id: record._id }, { $set: { consumed: true } });
       throw new BadRequestException({
-        message: 'Maximum OTP attempts exceeded; request a new verification code',
+        message: 'Too many incorrect verification attempts. Please request a new code.',
         errorCode: 'OTP_MAX_ATTEMPTS',
       });
     }
@@ -678,6 +685,7 @@ export class DeliveryAuthService {
 
     if (!isValid) {
       const nextAttempts = record.attempts + 1;
+      const remainingAttempts = Math.max(0, record.maxAttempts - nextAttempts);
       await this.otpModel.updateOne(
         { _id: record._id },
         {
@@ -686,7 +694,7 @@ export class DeliveryAuthService {
         },
       );
       throw new UnauthorizedException({
-        message: `Invalid OTP code (${Math.max(0, record.maxAttempts - nextAttempts)} attempts left)`,
+        message: `Incorrect verification code (${remainingAttempts} ${remainingAttempts === 1 ? 'attempt' : 'attempts'} left).`,
         errorCode: 'INVALID_OTP',
       });
     }

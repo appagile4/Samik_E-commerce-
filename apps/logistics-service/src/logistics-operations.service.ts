@@ -335,6 +335,15 @@ export class LogisticsOperationsService implements OnModuleInit, OnModuleDestroy
       });
     }
 
+    if (partner.status === DeliveryPartnerStatus.REJECTED) {
+      throw new ForbiddenException({
+        message:
+          partner.rejectionReason ||
+          'Your delivery rider application has been rejected. Check refund & rejection details in Application Status.',
+        errorCode: 'PARTNER_APPLICATION_REJECTED',
+      });
+    }
+
     if (
       partner.status === DeliveryPartnerStatus.SUSPENDED ||
       partner.status === DeliveryPartnerStatus.DEACTIVATED ||
@@ -943,9 +952,10 @@ export class LogisticsOperationsService implements OnModuleInit, OnModuleDestroy
   }
 
   async internalPartnerCheck(partnerIdOrUserId: string) {
-    const partner = await this.partnerModel
-      .findOne({ $or: [{ _id: partnerIdOrUserId }, { userId: partnerIdOrUserId }] })
-      .lean();
+    const query = /^[a-f\d]{24}$/i.test(partnerIdOrUserId)
+      ? { $or: [{ _id: partnerIdOrUserId }, { userId: partnerIdOrUserId }] }
+      : { userId: partnerIdOrUserId };
+    const partner = await this.partnerModel.findOne(query).lean();
     const pid = partner?._id ? String(partner._id) : partnerIdOrUserId;
     const pendingDeliveriesCount = await this.jobModel.countDocuments({
       assignedPartnerId: pid,

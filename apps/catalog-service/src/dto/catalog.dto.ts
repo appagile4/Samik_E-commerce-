@@ -9,7 +9,11 @@ import {
   IsObject,
   IsOptional,
   IsString,
+  Matches,
+  MaxLength,
   Min,
+  MinLength,
+  ValidateIf,
 } from 'class-validator';
 import { PaginationQueryDto } from '@app/common';
 
@@ -172,33 +176,43 @@ export class UpdateBrandDto {
 
 export class CreateProductDto {
   @ApiProperty()
-  @IsString()
-  @IsNotEmpty()
+  @IsString({ message: 'Store reference must be valid.' })
+  @IsNotEmpty({ message: 'Your store profile is required before listing a product.' })
   storeId!: string;
 
   @ApiProperty({ example: 'Mustang Organic Marpha Apples 1kg' })
-  @IsString()
-  @IsNotEmpty()
+  @IsString({ message: 'Product title must be valid text.' })
+  @IsNotEmpty({ message: 'Product title is required.' })
+  @MinLength(3, { message: 'Product title must be at least 3 characters long.' })
+  @MaxLength(160, { message: 'Product title cannot exceed 160 characters.' })
   name!: string;
 
   @ApiProperty({ example: 'SKU-MARPHA-001' })
-  @IsString()
-  @IsNotEmpty()
+  @IsString({ message: 'SKU must be valid text.' })
+  @IsNotEmpty({ message: 'Product SKU is required.' })
+  @MinLength(3, { message: 'SKU must be at least 3 characters long.' })
+  @MaxLength(64, { message: 'SKU cannot exceed 64 characters.' })
+  @Matches(/^[A-Za-z0-9][A-Za-z0-9-_]{2,63}$/, {
+    message: 'SKU may only use letters, numbers, hyphens, or underscores.',
+  })
   sku!: string;
 
   @ApiProperty()
-  @IsString()
-  @IsNotEmpty()
+  @IsString({ message: 'Product description must be valid text.' })
+  @IsNotEmpty({ message: 'Full product description is required.' })
+  @MinLength(15, { message: 'Product description must be at least 15 characters long.' })
+  @MaxLength(4000, { message: 'Product description cannot exceed 4000 characters.' })
   description!: string;
 
   @ApiPropertyOptional()
   @IsOptional()
-  @IsString()
+  @IsString({ message: 'Short highlight must be valid text.' })
+  @MaxLength(240, { message: 'Short highlight cannot exceed 240 characters.' })
   shortDescription?: string;
 
   @ApiProperty()
-  @IsString()
-  @IsNotEmpty()
+  @IsString({ message: 'Please select a product category.' })
+  @IsNotEmpty({ message: 'Please select a product category.' })
   categoryId!: string;
 
   @ApiPropertyOptional()
@@ -223,8 +237,8 @@ export class CreateProductDto {
   tags?: string[];
 
   @ApiProperty({ example: 'https://res.cloudinary.com/example/image/upload/apple.webp' })
-  @IsString()
-  @IsNotEmpty()
+  @IsString({ message: 'Main product display image must be a valid URL.' })
+  @IsNotEmpty({ message: 'Main product display image is required.' })
   mainImageUrl!: string;
 
   @ApiPropertyOptional({ isArray: true })
@@ -234,41 +248,47 @@ export class CreateProductDto {
   galleryImageUrls?: string[];
 
   @ApiProperty({ example: 350 })
-  @IsNumber()
-  @Min(0)
+  @IsNumber({}, { message: 'Maximum Retail Price (MRP) must be a valid number.' })
+  @Min(1, { message: 'Maximum Retail Price (MRP) must be at least NPR 1.' })
   basePrice!: number;
 
   @ApiPropertyOptional({ example: 320 })
   @IsOptional()
-  @IsNumber()
-  @Min(0)
+  @IsNumber({}, { message: 'Selling price must be a valid number.' })
+  @Min(1, { message: 'Selling price must be at least NPR 1.' })
   discountPrice?: number;
 
   @ApiPropertyOptional({ enum: ['EXEMPT', 'STANDARD_VAT', 'ZERO_RATED'], default: 'STANDARD_VAT' })
   @IsOptional()
-  @IsEnum(['EXEMPT', 'STANDARD_VAT', 'ZERO_RATED'])
+  @IsEnum(['EXEMPT', 'STANDARD_VAT', 'ZERO_RATED'], {
+    message: 'Please choose a valid tax classification.',
+  })
   taxClassification?: 'EXEMPT' | 'STANDARD_VAT' | 'ZERO_RATED';
 
   @ApiPropertyOptional({ default: 1 })
   @IsOptional()
-  @IsInt()
-  @Min(1)
+  @IsInt({ message: 'Minimum purchase quantity must be a whole number.' })
+  @Min(1, { message: 'Minimum purchase quantity must be at least 1.' })
   minPurchaseQty?: number;
 
   @ApiPropertyOptional({ default: 20 })
   @IsOptional()
-  @IsInt()
-  @Min(1)
+  @IsInt({ message: 'Maximum purchase quantity must be a whole number.' })
+  @Min(1, { message: 'Maximum purchase quantity must be at least 1.' })
   maxPurchaseQty?: number;
 
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
+  @MaxLength(64, { message: 'Barcode cannot exceed 64 characters.' })
   barcode?: string;
 
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
+  @Matches(/^$|^https?:\/\/.+/i, {
+    message: 'Product video URL must start with http:// or https://.',
+  })
   videoUrl?: string;
 
   @ApiPropertyOptional()
@@ -294,13 +314,20 @@ export class CreateProductDto {
 
 export class CreateVariantDto {
   @ApiProperty({ example: 'SKU-SHIRT-RED-L' })
-  @IsString()
-  @IsNotEmpty()
+  @IsString({ message: 'Variant SKU must be valid text.' })
+  @IsNotEmpty({ message: 'Variant SKU is required.' })
+  @MinLength(3, { message: 'Variant SKU must be at least 3 characters long.' })
+  @MaxLength(64, { message: 'Variant SKU cannot exceed 64 characters.' })
+  @Matches(/^[A-Za-z0-9][A-Za-z0-9-_]{2,63}$/, {
+    message: 'Variant SKU may only use letters, numbers, hyphens, or underscores.',
+  })
   sku!: string;
 
   @ApiProperty({ example: 'Red / Size L' })
-  @IsString()
-  @IsNotEmpty()
+  @IsString({ message: 'Variant label must be valid text.' })
+  @IsNotEmpty({ message: 'Variant label is required.' })
+  @MinLength(1, { message: 'Variant label is required.' })
+  @MaxLength(120, { message: 'Variant label cannot exceed 120 characters.' })
   variantName!: string;
 
   @ApiProperty({ example: { color: 'Red', size: 'L' } })
@@ -308,19 +335,19 @@ export class CreateVariantDto {
   attributes!: Record<string, string>;
 
   @ApiProperty({ example: 1800 })
-  @IsNumber()
-  @Min(0)
+  @IsNumber({}, { message: 'Original price must be a valid number.' })
+  @Min(1, { message: 'Original price must be at least NPR 1.' })
   originalPrice!: number;
 
   @ApiProperty({ example: 1499 })
-  @IsNumber()
-  @Min(0)
+  @IsNumber({}, { message: 'Variant selling price must be a valid number.' })
+  @Min(1, { message: 'Variant selling price must be at least NPR 1.' })
   sellingPrice!: number;
 
   @ApiPropertyOptional({ example: 1399 })
   @IsOptional()
-  @IsNumber()
-  @Min(0)
+  @IsNumber({}, { message: 'Variant discount price must be a valid number.' })
+  @Min(1, { message: 'Variant discount price must be at least NPR 1.' })
   discountPrice?: number;
 
   @ApiPropertyOptional({ isArray: true })
@@ -331,8 +358,8 @@ export class CreateVariantDto {
 
   @ApiPropertyOptional({ example: 350 })
   @IsOptional()
-  @IsNumber()
-  @Min(0)
+  @IsNumber({}, { message: 'Weight must be a valid number.' })
+  @Min(1, { message: 'Weight must be at least 1 gram.' })
   weightGrams?: number;
 }
 
@@ -385,8 +412,16 @@ export class ModerateProductDto {
   @IsEnum(['APPROVED', 'REJECTED', 'SUSPENDED'])
   approvalStatus!: 'APPROVED' | 'REJECTED' | 'SUSPENDED';
 
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
+  @ApiPropertyOptional({
+    description: 'Mandatory reason when approvalStatus is REJECTED or SUSPENDED',
+  })
+  @ValidateIf(
+    (o: ModerateProductDto) =>
+      o.approvalStatus === 'REJECTED' || o.approvalStatus === 'SUSPENDED',
+  )
+  @IsString({ message: 'Rejection reason must be valid text.' })
+  @IsNotEmpty({ message: 'Please provide a rejection reason to notify the seller.' })
+  @MinLength(3, { message: 'Rejection reason must be at least 3 characters long.' })
+  @MaxLength(500, { message: 'Rejection reason cannot exceed 500 characters.' })
   reason?: string;
 }

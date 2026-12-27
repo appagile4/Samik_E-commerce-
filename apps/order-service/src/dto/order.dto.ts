@@ -336,9 +336,10 @@ export class UpsertReturnPolicyDto {
   @IsString()
   scopeId?: string;
 
-  @ApiProperty({ default: 7 })
-  @IsInt()
-  @Min(0)
+  @ApiProperty({ default: 7, minimum: 1, maximum: 365 })
+  @IsInt({ message: 'Return window must be a whole number between 1 and 365 days.' })
+  @Min(1, { message: 'Return window must be at least 1 day.' })
+  @Max(365, { message: 'Return window cannot exceed 365 days.' })
   returnWindowDays!: number;
 
   @ApiPropertyOptional({ default: true })

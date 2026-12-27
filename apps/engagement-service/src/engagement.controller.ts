@@ -1,4 +1,5 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query, Req } from '@nestjs/common';
+import type { Request } from 'express';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { CurrentUser, InternalOnly, Public } from '@app/authentication';
 import { Permissions, Roles } from '@app/authorization';
@@ -12,6 +13,7 @@ import {
   RegisterDevicePushTokenDto,
   ReplyReviewDto,
   SignedMediaRequestDto,
+  SubscribeNewsletterDto,
   TicketReplyDto,
   UnregisterDevicePushTokenDto,
 } from './dto/engagement.dto';
@@ -221,5 +223,17 @@ export class EngagementController {
     },
   ) {
     return this.engagementService.upsertNotificationTemplate(body);
+  }
+
+  @Public()
+  @Post('newsletter/subscribe')
+  @ApiOperation({ summary: 'Subscribe an email address to storefront newsletter & flash deals' })
+  subscribeNewsletter(@Body() dto: SubscribeNewsletterDto, @Req() req: Request) {
+    const forwardedFor = req.headers['x-forwarded-for'];
+    const clientIp =
+      (Array.isArray(forwardedFor) ? forwardedFor[0] : forwardedFor)?.split(',')[0]?.trim() ||
+      req.ip ||
+      null;
+    return this.engagementService.subscribeNewsletter(dto, clientIp);
   }
 }

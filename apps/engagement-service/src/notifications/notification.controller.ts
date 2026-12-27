@@ -479,7 +479,7 @@ export class NotificationController {
     @Body() body: { eventName: DomainEventName; payload: Record<string, unknown> },
   ) {
     await this.engagementService.processNotificationEvent(
-      `internal-${Date.now()}`,
+      `internal-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       body.eventName,
       body.payload,
       true,

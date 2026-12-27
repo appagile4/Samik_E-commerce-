@@ -250,7 +250,10 @@ export class AuthController {
       const frontendBase = this.configService
         .get<string>('PUBLIC_APP_URL', 'http://localhost:3100')
         .replace(/\/$/, '');
-      const msg = err instanceof Error ? err.message : 'Google OAuth unavailable';
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Google Sign-In is temporarily unavailable. Please try again or use email sign-in.';
       return res.redirect(302, `${frontendBase}/auth?google_error=${encodeURIComponent(msg)}`);
     }
   }
@@ -357,9 +360,18 @@ export class AuthController {
 
   @ApiBearerAuth()
   @Post('password/change')
-  @ApiOperation({ summary: 'Change password and revoke active sessions' })
-  changePassword(@CurrentUser() user: RequestUserContext, @Body() dto: ChangePasswordDto) {
-    return this.authService.changePassword(user.userId, dto);
+  @ApiOperation({ summary: 'Change password and rotate active sessions' })
+  changePassword(
+    @CurrentUser() user: RequestUserContext,
+    @Body() dto: ChangePasswordDto,
+    @Req() req: Request,
+  ) {
+    return this.authService.changePassword(
+      user.userId,
+      dto,
+      String(req.headers['user-agent'] || 'web').slice(0, 80),
+      req.ip || '',
+    );
   }
 
   @ApiBearerAuth()

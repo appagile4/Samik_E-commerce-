@@ -58,7 +58,7 @@ import {
   SupportStaffProfileDocument,
 } from './support.schemas';
 import { SupportAuditNotifyService } from './support-audit-notify.service';
-import { csvCell } from './support-helper';
+import { buildKnowledgeBaseUpsertFields, csvCell } from './support-helper';
 
 const DEFAULT_PERMISSION_CATALOG: Array<{
   key: Permission;
@@ -307,14 +307,135 @@ export class SupportAdminService implements OnModuleInit {
     const defaultKb = [
       {
         slug: 'customer-track-order-and-returns',
-        title: 'How to Track Orders, Cancellations & Returns',
-        summary: 'Real-time order tracking and eligible 7-day pickup return workflow on Samik.',
+        title: 'How to Track Orders, Cancellations & 7-Day Returns',
+        summary: 'Real-time order tracking, cancellation cutoffs, and eligible 7-day pickup return workflow on Samik.',
         content:
-          'Open Orders -> Select your order -> Track Shipment for live courier updates. Eligible delivered items show Return or Replacement directly inside Order Details.',
+          'Customers can track every seller shipment independently in My Orders -> Order Details. Pre-dispatch items can be cancelled directly before packing begins. Delivered eligible items support Return or Replacement requests within the configured return window.',
         audience: 'CUSTOMER',
         departmentCode: SupportDepartmentCode.CUSTOMER_SUPPORT,
         category: 'ORDER_ISSUE',
-        tags: ['tracking', 'returns', 'refund'],
+        tags: ['tracking', 'returns', 'cancellation', 'order'],
+        slaHint: 'Target First Response: 15 min • Resolution: 4 hours',
+        steps: [
+          'Confirm the exact Order Number (SHP-...) and suborder status in Customer Lookup.',
+          'Check whether the seller suborder is still PLACED/PACKING (eligible for direct cancel) or OUT_FOR_DELIVERY/DELIVERED.',
+          'For delivered items within the return window, guide the customer to Orders -> Order Details -> Request Return/Replacement with clear item photos.',
+          'If courier status has not updated for >24 hours, link the order to this ticket and check Delivery Partner assignment details.',
+        ],
+        escalationCriteria:
+          'Escalate to Team Leader or Logistics Support if suborder tracking is stalled >48 hours or marked Delivered without customer OTP confirmation.',
+        replyTemplate:
+          'Namaste {customerName},\n\nThank you for contacting Samik Customer Support regarding Order #{orderNumber}. Your shipment is currently in stage {status}. You can view live updates under My Orders -> Order Details.\n\nIf you need a return or replacement for an eligible delivered item, please submit it directly from Order Details with photos so our pickup team can schedule collection.\n\nWarm regards,\nSamik Customer Support',
+      },
+      {
+        slug: 'customer-payment-deducted-esewa-khalti-fonepay',
+        title: 'eSewa / Khalti / Fonepay Debited but Order Pending Payment',
+        summary: 'SOP for reconciling wallet or bank deductions when checkout shows PENDING_PAYMENT or FAILED.',
+        content:
+          'Occasionally gateway webhooks lag during peak traffic or app switching on mobile. Verify the order payment gateway, ask for the gateway transaction reference screenshot, and avoid asking the customer to pay twice until verification completes.',
+        audience: 'CUSTOMER',
+        departmentCode: SupportDepartmentCode.CUSTOMER_SUPPORT,
+        category: 'PAYMENT_FAILURE',
+        tags: ['esewa', 'khalti', 'fonepay', 'payment', 'deducted'],
+        slaHint: 'Target First Response: 15 min • Finance Reconciliation: 2-24 hours',
+        steps: [
+          'Open Customer Lookup and inspect paymentMethod and paymentStatus for the SHP order number.',
+          'Collect the payment screenshot showing Transaction ID, timestamp, and deducted NPR amount.',
+          'Check whether a duplicate order was created or if the single order remains in PENDING_PAYMENT.',
+          'If payment was verified by the gateway but not synced to the order, submit a Payment Investigation request with the transaction reference.',
+        ],
+        escalationCriteria:
+          'Escalate immediately to Finance / Payment Investigation if the amount exceeds NPR 5,000 or remains unreconciled after 24 hours.',
+        replyTemplate:
+          'Namaste {customerName},\n\nWe understand NPR {amount} was deducted via your payment app for Order #{orderNumber}. Please do not make a second payment while we verify the transaction.\n\nKindly reply with your Transaction Reference ID / screenshot so we can reconcile or process an automatic reversal to your original wallet/bank account.\n\nWarm regards,\nSamik Customer Support',
+      },
+      {
+        slug: 'customer-refund-timeline-and-bank-reversal',
+        title: 'Refund Approval Timelines & Wallet / Bank Reversal Rules',
+        summary: 'Standard refund processing windows across eSewa, Khalti, Fonepay, cards, and COD bank transfers.',
+        content:
+          'Refunds trigger automatically once a return pickup passes QC or a prepaid order is cancelled. Wallet refunds (eSewa/Khalti) typically reflect within 24-72 hours, whereas bank/card reversals take 3-7 business days depending on the issuing bank.',
+        audience: 'CUSTOMER',
+        departmentCode: SupportDepartmentCode.CUSTOMER_SUPPORT,
+        category: 'REFUND_STATUS',
+        tags: ['refund', 'reversal', 'wallet', 'bank', 'timeline'],
+        slaHint: 'Target First Response: 30 min • Standard Reversal Window: 24h-7d',
+        steps: [
+          'Verify return/cancellation status in Customer Lookup and confirm paymentStatus (PAID vs REFUNDED vs PENDING).',
+          'Confirm original payment rail (eSewa/Khalti instant wallet vs Fonepay/Card/COD bank payout).',
+          'If refund was approved >72 hours ago for eSewa/Khalti or >7 business days for bank/card, raise a REFUND_APPROVAL investigation.',
+          'Never promise an exact bank clearing hour unless a verified gateway refund reference ID is present.',
+        ],
+        escalationCriteria:
+          'Raise REFUND_APPROVAL investigation when pickup shows COMPLETED for >48 hours without refund initiation or when gateway reversal fails.',
+        replyTemplate:
+          'Namaste {customerName},\n\nYour refund request for Order #{orderNumber} has been reviewed. Refunds to eSewa/Khalti normally reflect within 24-72 hours after return inspection, and bank/card reversals within 3-7 business days.\n\nWe are tracking this under Ticket #{ticketNumber} and will share your reversal reference as soon as settlement completes.\n\nWarm regards,\nSamik Customer Support',
+      },
+      {
+        slug: 'internal-customer-return-replacement-qc-sop',
+        title: 'SOP: Handling Damaged, Wrong Item & Missing Unit Claims',
+        summary: 'Internal verification checklist before approving return pickups, replacements, or partial refunds.',
+        content:
+          'Always verify unboxing photo/video evidence, check product seal condition, and confirm warehouse/seller stock before promising an instant replacement instead of a refund.',
+        audience: 'INTERNAL',
+        departmentCode: SupportDepartmentCode.CUSTOMER_SUPPORT,
+        category: 'RETURN_REPLACEMENT',
+        tags: ['internal', 'sop', 'return', 'replacement', 'damaged', 'qc'],
+        slaHint: 'Internal SOP • Decision SLA: Within 4 business hours',
+        steps: [
+          'Check order delivery timestamp in Customer Lookup to verify eligibility within the return window.',
+          'Inspect attached photos/screenshots for clear outer packaging label (SHP-...) and product defect or mismatch.',
+          'Check if customer opted for Replacement vs Refund and verify whether seller has active inventory.',
+          'Log an Internal Note summarizing evidence quality, then submit REFUND_APPROVAL or REPLACEMENT investigation if manual override is needed.',
+        ],
+        escalationCriteria:
+          'Escalate to Return Manager / Fraud Review if customer has >=3 high-value missing-item claims in 30 days or tamper evidence appears.',
+        replyTemplate:
+          'Namaste {customerName},\n\nThank you for sharing the photos for Order #{orderNumber}. Our team has verified the item discrepancy and initiated your return/replacement workflow. Our rider will coordinate pickup shortly.\n\nWarm regards,\nSamik Customer Support',
+      },
+      {
+        slug: 'internal-delivery-delay-otp-handover-sop',
+        title: 'SOP: Delayed Delivery & Unverified OTP Handover Protocol',
+        summary: 'Internal coordination steps with Delivery Support when parcels stall in transit or OTP fails.',
+        content:
+          'Customers frequently contact support when a rider marks a delivery attempt failed or when arrival exceeds estimated delivery time. Never cancel an active DISPATCHED order without checking live rider status first.',
+        audience: 'INTERNAL',
+        departmentCode: SupportDepartmentCode.CUSTOMER_SUPPORT,
+        category: 'DELIVERY_DELAY',
+        tags: ['internal', 'sop', 'delivery', 'otp', 'rider', 'delay'],
+        slaHint: 'Urgent Dispatch Check • SLA: 15 min callback',
+        steps: [
+          'Verify customer delivery phone number and Kathmandu/province address accuracy in Customer Lookup.',
+          'Check suborder status (PACKING, READY_FOR_PICKUP, PICKED_UP, OUT_FOR_DELIVERY).',
+          'Add an Internal Note with updated landmark/alternate phone if unreachable, and escalate to Delivery Support if stuck >24 hours.',
+          'Remind customers never to share their delivery OTP before physically inspecting outer package integrity for COD orders.',
+        ],
+        escalationCriteria:
+          'Escalate immediately as HIGH/URGENT if marked DELIVERED without customer receipt or rider unreachable for >12 hours.',
+        replyTemplate:
+          'Namaste {customerName},\n\nWe apologize for the delivery delay on Order #{orderNumber}. We have coordinated with our dispatch team and shared your contact confirmation for priority delivery.\n\nPlease share the 4/6-digit Delivery OTP only when our rider hands over your parcel in person.\n\nWarm regards,\nSamik Customer Support',
+      },
+      {
+        slug: 'internal-customer-account-otp-security-sop',
+        title: 'SOP: Account Login, OTP Lockout & Cross-Portal Guardrails',
+        summary: 'How to troubleshoot customer sign-in errors, OTP delays, and cross-portal access blocks safely.',
+        content:
+          'Shopixo enforces strict role isolation between Customer, Seller, Delivery, and Admin logins. Verify which portal the user tried to sign into and never ask for or reveal account passwords or OTP codes.',
+        audience: 'INTERNAL',
+        departmentCode: SupportDepartmentCode.CUSTOMER_SUPPORT,
+        category: 'LOGIN_REGISTRATION',
+        tags: ['internal', 'otp', 'login', 'security', 'account'],
+        slaHint: 'Security Priority • Never request OTP or password',
+        steps: [
+          'Look up the customer email or +977 mobile number in Customer Lookup to verify account status (ACTIVE vs SUSPENDED).',
+          'Confirm the user is signing in on the Customer app/website login flow (Sellers/Riders must use their dedicated portals).',
+          'If email OTP fails, confirm spam folder check and verify registered email spelling without exposing redacted contact to unverified callers.',
+          'Escalate suspected unauthorized access or account takeover immediately using Escalate to Supervisor.',
+        ],
+        escalationCriteria:
+          'Escalate to Super Admin / Security immediately if the customer reports unauthorized orders, password changes, or suspicious logins.',
+        replyTemplate:
+          'Namaste {customerName},\n\nYour Samik customer account is verified. Please ensure you sign in from the main Customer Sign In page using your registered email or mobile number. For your security, we will never ask for your password or OTP.\n\nWarm regards,\nSamik Customer Support',
       },
       {
         slug: 'seller-settlement-and-kyc-guidelines',
@@ -325,7 +446,97 @@ export class SupportAdminService implements OnModuleInit {
         audience: 'SELLER',
         departmentCode: SupportDepartmentCode.SELLER_SUPPORT,
         category: 'WALLET_SETTLEMENT',
-        tags: ['kyc', 'settlement', 'payout'],
+        tags: ['kyc', 'settlement', 'payout', 'seller'],
+        slaHint: 'Seller Support SLA: 60 min first response',
+        steps: [
+          'Verify Seller KYC status and uploaded PAN/VAT legibility in Seller Lookup.',
+          'Confirm delivered order hold period has cleared before releasing wallet balance.',
+          'Raise SETTLEMENT_INVESTIGATION for mismatched commission or delayed payout UTR.',
+        ],
+        escalationCriteria: 'Escalate payouts delayed >72 hours after scheduled batch to Finance Ops.',
+        replyTemplate:
+          'Namaste Partner,\n\nThank you for contacting Samik Seller Support. We have checked your settlement status and documented your payout reference under Ticket #{ticketNumber}.\n\nWarm regards,\nSamik Seller Support',
+      },
+      {
+        slug: 'seller-product-moderation-and-rejection-appeals',
+        title: 'Catalog Product Moderation & Rejection Appeals',
+        summary: 'How product review rejection reasons work and how sellers fix & resubmit listings cleanly.',
+        content:
+          'Products rejected by Catalog Moderation include an explicit rejection reason visible inside Seller Notifications and Product Details. Sellers should fix image resolution, brand authorization, MRP/tax accuracy, or restricted claims before resubmitting.',
+        audience: 'SELLER',
+        departmentCode: SupportDepartmentCode.SELLER_SUPPORT,
+        category: 'PRODUCT_MODERATION',
+        tags: ['product', 'moderation', 'rejected', 'catalog'],
+        slaHint: 'Catalog Query SLA: 2 hours • Re-review: 24 hours',
+        steps: [
+          'Look up the seller account in Seller Lookup and check account KYC approval status.',
+          'Review the rejection notification reason cited on the product SKU.',
+          'Guide the seller to update images, category/brand match, or compliance details and resubmit from Seller Dashboard -> Products.',
+        ],
+        escalationCriteria: 'Escalate suspected false-positive trademark or category moderation blocks to Product Moderation Admin.',
+        replyTemplate:
+          'Namaste Partner,\n\nWe reviewed your listing inquiry under Ticket #{ticketNumber}. Please update the highlighted product details in Seller Dashboard -> Products as noted in the moderation feedback and resubmit for approval.\n\nWarm regards,\nSamik Seller Support',
+      },
+      {
+        slug: 'seller-kyc-verification-and-bank-approval',
+        title: 'Seller KYC Document Standards & Bank Verification',
+        summary: 'Checklist for business registration, PAN/VAT certificates, and matching payout bank accounts.',
+        content:
+          'All seller payouts require a verified Nepali business PAN/VAT certificate and a bank account title matching the registered proprietor or private limited entity.',
+        audience: 'SELLER',
+        departmentCode: SupportDepartmentCode.SELLER_SUPPORT,
+        category: 'KYC_VERIFICATION',
+        tags: ['kyc', 'pan', 'vat', 'bank', 'verification'],
+        slaHint: 'KYC Query SLA: 60 min first response',
+        steps: [
+          'Check seller onboarding & KYC status in Seller Lookup using email, store name, or PAN number.',
+          'Confirm Citizenship/Company Registration, PAN/VAT, and bank cheque/statement clarity.',
+          'If KYC was rejected for blurry scans, instruct the seller to re-upload clear PNG/JPG/PDF scans under Onboarding.',
+        ],
+        escalationCriteria: 'Escalate bank mismatch or stalled KYC applications >48 hours to Vendor Verification Admin.',
+        replyTemplate:
+          'Namaste Partner,\n\nThank you for reaching out regarding Seller KYC under Ticket #{ticketNumber}. Please verify that your PAN/VAT certificate and payout bank account name match your registered business entity before resubmitting.\n\nWarm regards,\nSamik Seller Support',
+      },
+      {
+        slug: 'internal-seller-settlement-commission-dispute-sop',
+        title: 'SOP: Investigating Commission Discrepancies & Withheld Payouts',
+        summary: 'Internal Seller Support runbook for auditing commission tiers, COD fees, and settlement holds.',
+        content:
+          'Seller Support agents must never directly credit or debit seller wallets. Audit order delivery completion, return-window hold expiration, and category commission rate before submitting a Finance investigation.',
+        audience: 'INTERNAL',
+        departmentCode: SupportDepartmentCode.SELLER_SUPPORT,
+        category: 'COMMISSION_QUERY',
+        tags: ['internal', 'sop', 'commission', 'settlement', 'finance'],
+        slaHint: 'Internal Finance SLA • Submit investigation within 4h',
+        steps: [
+          'Verify Vendor ID, store name, and commission rate in Seller Lookup.',
+          'Confirm associated order delivery completion date and check whether any return/dispute hold applies.',
+          'Use Submit Investigation -> SETTLEMENT_INVESTIGATION or PAYMENT_INVESTIGATION with exact suborder & payout reference.',
+          'Log detailed calculation breakdown inside Private Internal Staff Notes.',
+        ],
+        escalationCriteria: 'Escalate settlement variances above NPR 5,000 or gateway webhook failures immediately via Escalate + Investigation Request.',
+        replyTemplate:
+          'Namaste Partner,\n\nWe have logged your commission and settlement review under Ticket #{ticketNumber} and forwarded your transaction references to Finance Operations for verification.\n\nWarm regards,\nSamik Seller Support',
+      },
+      {
+        slug: 'internal-seller-order-handover-otp-sop',
+        title: 'SOP: Seller Order Packing, Rider Handover OTP & Return Disputes',
+        summary: 'Handling pickup OTP confirmation failures, rider wait delays, and damaged return disputes.',
+        content:
+          'Riders confirm seller pickup using the Samik Handover OTP before an order transitions to Out for Delivery. Never ask sellers to release parcels without verified OTP handover.',
+        audience: 'INTERNAL',
+        departmentCode: SupportDepartmentCode.SELLER_SUPPORT,
+        category: 'SELLER_ORDERS',
+        tags: ['internal', 'sop', 'otp', 'handover', 'pickup', 'returns'],
+        slaHint: 'Dispatch Priority • SLA: 30 min response',
+        steps: [
+          'Verify the exact Suborder Number (SHP-...-V1) and linked seller in Seller Lookup.',
+          'Confirm seller marked the package Ready for Pickup cleanly.',
+          'If rider arrived without matching OTP or disputed return condition, collect clear package photos and escalate to Delivery Support / Return Manager.',
+        ],
+        escalationCriteria: 'Escalate missing-parcel handover disputes immediately to Operations & Delivery Ops.',
+        replyTemplate:
+          'Namaste Partner,\n\nThank you for reporting this pickup/order query on Ticket #{ticketNumber}. Please release shipments only after verifying the rider Handover OTP on your Seller Orders screen. Our dispatch team is coordinating follow-up now.\n\nWarm regards,\nSamik Seller Support',
       },
       {
         slug: 'delivery-partner-payout-and-penalty-disputes',
@@ -336,14 +547,127 @@ export class SupportAdminService implements OnModuleInit {
         audience: 'DELIVERY',
         departmentCode: SupportDepartmentCode.DELIVERY_SUPPORT,
         category: 'PENALTY_DISPUTE',
-        tags: ['rider', 'earnings', 'penalty'],
+        tags: ['rider', 'earnings', 'penalty', 'cod'],
+        slaHint: 'Delivery Support SLA: 30 min response',
+        steps: [
+          'Verify Rider ID, active assignment logs, and OTP timestamp in Delivery Lookup.',
+          'Inspect GPS arrival trail and seller handover timestamp before reversing SLA deductions.',
+          'Submit PENALTY_REVIEW investigation with evidence for verified false-positive penalties.',
+        ],
+        escalationCriteria: 'Escalate disputed security deposits or COD mismatches > NPR 2,000 to Delivery Ops Manager.',
+        replyTemplate:
+          'Namaste Rider Partner,\n\nWe have reviewed your Delivery ID under Ticket #{ticketNumber} and submitted your log evidence for Delivery Ops review.\n\nWarm regards,\nSamik Delivery Support',
+      },
+      {
+        slug: 'delivery-partner-kyc-and-security-deposit-refund',
+        title: 'Rider KYC Verification, Rejection & Security Deposit Refunds',
+        summary: 'Explains driving license/vehicle RC approval rules and automatic deposit refund tracking.',
+        content:
+          'Motorized delivery partners require valid Driving License, Vehicle RC, Insurance, and Citizenship verification. Rejected applicants who paid a verified security deposit can track refund progress inside the Samik Delivery app.',
+        audience: 'DELIVERY',
+        departmentCode: SupportDepartmentCode.DELIVERY_SUPPORT,
+        category: 'KYC_DOCUMENTS',
+        tags: ['kyc', 'deposit', 'refund', 'vehicle', 'license'],
+        slaHint: 'Rider KYC & Deposit SLA: 60 min response',
+        steps: [
+          'Look up the rider by phone, email, Partner Code (DLV-...), or plate number in Delivery Partner Lookup.',
+          'Confirm KYC status (PENDING / APPROVED / REJECTED) and verify whether a security deposit payment was captured.',
+          'Submit PAYOUT_INVESTIGATION if a verified deposit refund stays REFUND_PENDING or MANUAL_REFUND_REQUIRED > 3 business days.',
+        ],
+        escalationCriteria: 'Escalate eSewa/Khalti deposit gateway reconciliation errors to Finance & Delivery Ops Admin.',
+        replyTemplate:
+          'Namaste Rider Partner,\n\nWe checked your KYC and Security Deposit record under Ticket #{ticketNumber}. Any verified refundable security deposit is processed back to your original payment rail and live status updates appear directly in your Samik Delivery app.\n\nWarm regards,\nSamik Delivery Support',
+      },
+      {
+        slug: 'delivery-partner-pickup-handover-otp-guide',
+        title: 'Seller Pickup OTP, Customer Delivery OTP & COD Handling Guide',
+        summary: 'Step-by-step protocol for seller pickup OTP, customer handover OTP, and COD cash collection.',
+        content:
+          'Riders receive one active delivery assignment at a time, collect the parcel using Seller Pickup OTP, collect exact COD NPR amount if applicable, and complete Delivery OTP at the customer doorstep.',
+        audience: 'DELIVERY',
+        departmentCode: SupportDepartmentCode.DELIVERY_SUPPORT,
+        category: 'PICKUP_DELIVERY',
+        tags: ['pickup', 'otp', 'cod', 'handover', 'delivery'],
+        slaHint: 'Live Dispatch Support • SLA: 15 min response',
+        steps: [
+          'Look up the active delivery job in Delivery Partner Lookup using Rider ID, phone, or Suborder ID.',
+          'Confirm rider arrived at verified seller pin before requesting pickup OTP reset or customer callback.',
+          'Never advise a rider to leave an OTP-protected parcel unattended or mark DELIVERED prematurely.',
+        ],
+        escalationCriteria: 'Escalate unreachable customer >15 min at drop location or suspected COD cash fraud immediately to Delivery Ops.',
+        replyTemplate:
+          'Namaste Rider Partner,\n\nThank you for contacting Samik Delivery Support on Ticket #{ticketNumber}. Please complete seller pickup OTP before departing the store and verify Customer OTP upon final parcel handover.\n\nWarm regards,\nSamik Delivery Support',
+      },
+      {
+        slug: 'internal-delivery-assignment-and-penalty-review-sop',
+        title: 'SOP: Reviewing Order Assignment Locks & Unfair SLA Penalties',
+        summary: 'Internal Delivery Support runbook for assignment offer timeouts, GPS freshness, and penalty reversals.',
+        content:
+          'The Samik dispatch engine allows one active delivery offer or job per rider at a time and tracks GPS freshness + road ETA. Use this SOP before raising a PENALTY_REVIEW request.',
+        audience: 'INTERNAL',
+        departmentCode: SupportDepartmentCode.DELIVERY_SUPPORT,
+        category: 'ORDER_ASSIGNMENT',
+        tags: ['internal', 'sop', 'assignment', 'penalty', 'gps'],
+        slaHint: 'Internal Dispatch SOP • Review within 2 hours',
+        steps: [
+          'Open Delivery Partner Lookup to inspect dutyStatus, online state, vehicleType, active deliveries, and assignedZoneName.',
+          'Review attached timestamps/screenshots showing store wait delays or road/weather blockage.',
+          'Add an Internal Note with GPS/handover findings and submit Supervision -> PENALTY_REVIEW with exact Delivery ID.',
+        ],
+        escalationCriteria: 'Escalate repeat system assignment failures or stuck active delivery locks after completion to Delivery Ops Engineering.',
+        replyTemplate:
+          'Namaste Rider Partner,\n\nWe verified your assignment and duty status under Ticket #{ticketNumber}. Our team has submitted your penalty dispute with timestamp evidence for Delivery Ops review.\n\nWarm regards,\nSamik Delivery Support',
+      },
+      {
+        slug: 'internal-delivery-cod-settlement-payout-sop',
+        title: 'SOP: COD Reconciliation Holds & Weekly Rider Payout Investigation',
+        summary: 'Internal checklist before escalating withheld rider payouts or unsettled COD cash balances.',
+        content:
+          'Weekly rider settlements automatically deduct unremitted COD cash or pending compliance holds. Delivery Support must verify completed deliveries and COD receipts before raising PAYOUT_INVESTIGATION.',
+        audience: 'INTERNAL',
+        departmentCode: SupportDepartmentCode.DELIVERY_SUPPORT,
+        category: 'PAYOUT_QUERY',
+        tags: ['internal', 'sop', 'payout', 'cod', 'earnings'],
+        slaHint: 'Finance Escalation SLA • Within 4 business hours',
+        steps: [
+          'Verify rider userId, partnerCode, and recent deliveries in Delivery Partner Lookup.',
+          'Confirm all DELIVERED COD jobs show completed settlement before investigating payout hold.',
+          'Submit Supervised Investigation -> PAYOUT_INVESTIGATION with exact payout batch reference.',
+        ],
+        escalationCriteria: 'Escalate payout discrepancies above NPR 2,000 or duplicate deductions to Finance & Super Admin.',
+        replyTemplate:
+          'Namaste Rider Partner,\n\nYour earnings and COD settlement inquiry has been documented under Ticket #{ticketNumber} and forwarded to our Finance team for reconciliation.\n\nWarm regards,\nSamik Delivery Support',
       },
     ];
     for (const kb of defaultKb) {
       await this.kbModel.updateOne(
         { slug: kb.slug },
-        { $setOnInsert: { ...kb, isPublished: true, createdBy: 'system' } },
+        {
+          $setOnInsert: {
+            ...kb,
+            isPublished: true,
+            createdBy: 'system',
+            updatedBy: 'system',
+          },
+        },
         { upsert: true },
+      );
+      await this.kbModel.updateOne(
+        {
+          slug: kb.slug,
+          createdBy: 'system',
+          $or: [{ replyTemplate: { $in: [null, ''] } }, { steps: { $size: 0 } }],
+        },
+        {
+          $set: {
+            category: kb.category,
+            steps: kb.steps,
+            replyTemplate: kb.replyTemplate,
+            escalationCriteria: kb.escalationCriteria,
+            slaHint: kb.slaHint,
+            tags: kb.tags,
+          },
+        },
       );
     }
   }
@@ -1213,29 +1537,12 @@ export class SupportAdminService implements OnModuleInit {
   }
 
   async upsertKnowledgeBase(dto: UpsertKnowledgeBaseDto, actor: RequestUserContext) {
-    const slug = (
-      dto.slug?.trim() ||
-      dto.title
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-|-$/g, '')
-    ).slice(0, 96);
+    const { slug, setFields } = buildKnowledgeBaseUpsertFields(dto, actor.userId);
 
     return this.kbModel.findOneAndUpdate(
       { slug },
       {
-        $set: {
-          title: dto.title.trim(),
-          summary: dto.summary.trim(),
-          content: dto.content.trim(),
-          audience: dto.audience,
-          departmentCode: dto.departmentCode
-            ? normalizeSupportDepartmentCode(dto.departmentCode)
-            : undefined,
-          category: (dto.category || 'GENERAL').trim().toUpperCase(),
-          tags: dto.tags ?? [],
-          isPublished: dto.isPublished ?? true,
-        },
+        $set: setFields,
         $setOnInsert: { createdBy: actor.userId },
       },
       { upsert: true, new: true },

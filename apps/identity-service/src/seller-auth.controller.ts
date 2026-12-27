@@ -72,7 +72,7 @@ export class SellerAuthController {
   @ApiOperation({ summary: 'Internal/admin lookup of seller identity verification state' })
   getUserState(@CurrentUser() caller: RequestUserContext, @Param('userId') userId: string) {
     if (caller.userId !== userId && !caller.permissions.includes(Permission.VENDORS_READ)) {
-      throw new ForbiddenException('Insufficient permissions to inspect seller identity state');
+      throw new ForbiddenException('You do not have permission to view this seller account.');
     }
     return this.sellerAuthService.getSellerVerificationState(userId);
   }

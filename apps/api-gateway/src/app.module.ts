@@ -24,12 +24,15 @@ const GatewayHealthController = createServiceHealthController('api-gateway');
     AuthorizationModule,
     ThrottlerModule.forRootAsync({
       inject: [ConfigService],
-      useFactory: (config: ConfigService) => [
-        {
-          ttl: config.get<number>('RATE_LIMIT_TTL_SECONDS', 60) * 1000,
-          limit: config.get<number>('RATE_LIMIT_MAX_REQUESTS', 120),
-        },
-      ],
+      useFactory: (config: ConfigService) => ({
+        errorMessage: 'Too many requests right now. Please wait a moment and try again.',
+        throttlers: [
+          {
+            ttl: config.get<number>('RATE_LIMIT_TTL_SECONDS', 60) * 1000,
+            limit: config.get<number>('RATE_LIMIT_MAX_REQUESTS', 120),
+          },
+        ],
+      }),
     }),
   ],
   controllers: [GatewayHealthController, GatewayController],

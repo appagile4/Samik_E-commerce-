@@ -14,8 +14,8 @@ const STRONG_PASSWORD_REGEX = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9])
 
 export class SellerRegisterDto {
   @ApiProperty({ example: 'Rohan Sharma' })
-  @IsString()
-  @MinLength(2)
+  @IsString({ message: 'Please enter your full name.' })
+  @MinLength(2, { message: 'Full name must be at least 2 characters long.' })
   fullName!: string;
 
   @ApiProperty({ example: '+9779801234567' })
@@ -23,18 +23,19 @@ export class SellerRegisterDto {
   mobile!: string;
 
   @ApiProperty({ example: 'rohan@himalayanshop.com' })
-  @IsEmail()
+  @IsEmail({}, { message: 'Please enter a valid email address.' })
   email!: string;
 
   @ApiProperty({ example: 'SellerPass@2026' })
   @Matches(STRONG_PASSWORD_REGEX, {
-    message: 'Password must be 8-64 chars with uppercase, lowercase, number, and symbol',
+    message:
+      'Password must be 8–64 characters and include uppercase, lowercase, number, and symbol.',
   })
   password!: string;
 
   @ApiProperty({ example: 'SellerPass@2026' })
-  @IsString()
-  @IsNotEmpty()
+  @IsString({ message: 'Please confirm your password.' })
+  @IsNotEmpty({ message: 'Please confirm your password.' })
   confirmPassword!: string;
 
   @ApiPropertyOptional()
@@ -45,19 +46,19 @@ export class SellerRegisterDto {
 
 export class SendSellerEmailOtpDto {
   @ApiProperty({ example: 'rohan@himalayanshop.com' })
-  @IsEmail()
+  @IsEmail({}, { message: 'Please enter a valid email address.' })
   email!: string;
 }
 
 export class ConfirmSellerEmailOtpDto {
   @ApiProperty({ example: 'rohan@himalayanshop.com' })
-  @IsEmail()
+  @IsEmail({}, { message: 'Please enter a valid email address.' })
   email!: string;
 
   @ApiProperty({ example: '482910' })
-  @IsString()
-  @Length(6, 6)
-  @Matches(/^\d{6}$/, { message: 'OTP must be a 6-digit numeric code' })
+  @IsString({ message: 'Please enter the 6-digit verification code.' })
+  @Length(6, 6, { message: 'Verification code must be 6 digits.' })
+  @Matches(/^\d{6}$/, { message: 'Verification code must contain 6 digits.' })
   otp!: string;
 }
 
@@ -73,9 +74,9 @@ export class ConfirmSellerMobileOtpDto {
   mobile!: string;
 
   @ApiProperty({ example: '482910' })
-  @IsString()
-  @Length(6, 6)
-  @Matches(/^\d{6}$/, { message: 'OTP must be a 6-digit numeric code' })
+  @IsString({ message: 'Please enter the 6-digit verification code.' })
+  @Length(6, 6, { message: 'Verification code must be 6 digits.' })
+  @Matches(/^\d{6}$/, { message: 'Verification code must contain 6 digits.' })
   otp!: string;
 }
 

@@ -15,6 +15,7 @@ import {
   CustomerReportHandoverIssueDto,
   MarkDeliveryPickupDto,
   PartnerDutyToggleDto,
+  RejectDeliveryPartnerDto,
   ReportFailedDeliveryDto,
   RequestDispatchDto,
   ReviewPartnerDto,
@@ -70,7 +71,18 @@ export class LogisticsController {
   @ApiOperation({
     summary: 'Get authenticated delivery partner application, masked KYC profile & stats',
   })
-  getMyApplicationAndProfile(@CurrentUser() user: RequestUserContext) {
+  getMyApplicationAndProfile(@CurrentUser() user: RequestUserContext): Promise<{
+    application: unknown;
+    partner: Record<string, unknown> | null;
+    stats: {
+      activeCount: number;
+      completedCount: number;
+      failedCount: number;
+      offeredCount: number;
+    };
+    rejectionDetails: Record<string, unknown> | null;
+    depositRefundSummary: Record<string, unknown> | null;
+  }> {
     return this.partnerPortal.getMyApplicationAndProfile(user);
   }
 
@@ -93,6 +105,28 @@ export class LogisticsController {
     @Body() dto: ReviewPartnerDto,
   ) {
     return this.partnerPortal.adminReviewPartnerOrApplication(admin, partnerId, dto);
+  }
+
+  @Permissions(Permission.DELIVERY_MANAGE)
+  @Post('admin/delivery-partners/:partnerId/reject')
+  @ApiOperation({
+    summary: 'Admin: Reject delivery rider application & automatically assess/initiate deposit refund',
+  })
+  rejectDeliveryPartner(
+    @CurrentUser() admin: RequestUserContext,
+    @Param('partnerId') partnerId: string,
+    @Body() dto: RejectDeliveryPartnerDto,
+  ) {
+    return this.partnerPortal.rejectDeliveryPartner(admin, partnerId, dto);
+  }
+
+  @Permissions(Permission.DELIVERY_MANAGE)
+  @Get('admin/delivery-partners/:partnerId/rejection-details')
+  @ApiOperation({
+    summary: 'Admin: Get delivery rider details, rejection record, deposit verification & refund status',
+  })
+  getAdminPartnerRejectionDetails(@Param('partnerId') partnerId: string) {
+    return this.partnerPortal.getAdminPartnerRejectionDetails(partnerId);
   }
 
   @Roles(UserRole.DELIVERY_PARTNER)
@@ -329,7 +363,18 @@ export class LogisticsController {
 
   @Roles(UserRole.DELIVERY_PARTNER)
   @Get('delivery/profile')
-  getDeliveryProfile(@CurrentUser() user: RequestUserContext) {
+  getDeliveryProfile(@CurrentUser() user: RequestUserContext): Promise<{
+    application: unknown;
+    partner: Record<string, unknown> | null;
+    stats: {
+      activeCount: number;
+      completedCount: number;
+      failedCount: number;
+      offeredCount: number;
+    };
+    rejectionDetails: Record<string, unknown> | null;
+    depositRefundSummary: Record<string, unknown> | null;
+  }> {
     return this.partnerPortal.getMyApplicationAndProfile(user);
   }
 

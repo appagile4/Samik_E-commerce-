@@ -68,15 +68,18 @@ export class GatewayController {
   @Public()
   @Get('api/v1/gateway/services-health')
   @ApiOperation({ summary: 'Aggregate upstream microservice health' })
-  async servicesHealth() {
+  async servicesHealth(@Res({ passthrough: true }) res: Response) {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
     const services = await this.proxyService.checkAllUpstreams();
-    return { services };
+    return { services, checkedAt: new Date().toISOString() };
   }
 
   private async verifyLiveUserSecurity(user: RequestUserContext): Promise<RequestUserContext> {
     if (!user.userId) {
       throw new UnauthorizedException({
-        message: 'Invalid token claims: missing user identifier',
+        message: 'Your session could not be verified. Please sign in again.',
         errorCode: 'INVALID_ACCESS_TOKEN',
       });
     }
@@ -89,7 +92,7 @@ export class GatewayController {
           );
           if (isRevoked === '1') {
             throw new UnauthorizedException({
-              message: 'Session has been logged out or expired. Please sign in again.',
+              message: 'Your session has expired. Please sign in again.',
               errorCode: 'SESSION_REVOKED',
             });
           }
@@ -101,7 +104,7 @@ export class GatewayController {
         if (cached) {
           if (!cached.isActive || cached.isSuspended) {
             throw new ForbiddenException({
-              message: 'Account is suspended or disabled.',
+              message: 'Your account has been suspended or disabled. Please contact support.',
               errorCode: 'ACCOUNT_SUSPENDED',
             });
           }
@@ -113,7 +116,7 @@ export class GatewayController {
           }
           if (user.iat && cached.minIatSec && user.iat < cached.minIatSec) {
             throw new UnauthorizedException({
-              message: 'Your session has been invalidated. Please sign in again.',
+              message: 'Your session has ended for security reasons. Please sign in again.',
               errorCode: 'SESSION_INVALIDATED',
             });
           }
@@ -246,7 +249,7 @@ export class GatewayController {
       path.startsWith('/api/v1/finance/internal')
     ) {
       throw new ForbiddenException({
-        message: 'Internal endpoints cannot be accessed directly',
+        message: 'This action cannot be accessed directly.',
         errorCode: 'INTERNAL_ENDPOINT_BLOCKED',
       });
     }
@@ -254,7 +257,7 @@ export class GatewayController {
     const target = this.proxyService.resolveTarget(path);
     if (!target) {
       throw new NotFoundException({
-        message: `No gateway route configured for ${path}`,
+        message: 'The requested service could not be found.',
         errorCode: 'GATEWAY_ROUTE_NOT_FOUND',
       });
     }
@@ -292,7 +295,7 @@ export class GatewayController {
       } catch {
         if (!isPublic) {
           throw new UnauthorizedException({
-            message: 'Invalid or expired access token',
+            message: 'Your session has expired. Please sign in again.',
             errorCode: 'INVALID_ACCESS_TOKEN',
           });
         }
@@ -303,7 +306,7 @@ export class GatewayController {
       }
     } else if (!isPublic) {
       throw new UnauthorizedException({
-        message: 'Bearer authentication token required',
+        message: 'Please sign in to continue.',
         errorCode: 'UNAUTHORIZED',
       });
     }

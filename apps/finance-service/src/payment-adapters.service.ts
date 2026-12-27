@@ -33,11 +33,17 @@ export interface GatewayRefundRequest {
   reason: string;
 }
 
+export interface GatewayRefundStatusRequest {
+  refundRef: string;
+  originalProviderRef?: string;
+}
+
 export interface GatewayRefundResult {
   initiated: boolean;
   status: 'PROCESSING' | 'COMPLETED' | 'FAILED';
   refundRef: string;
   rawResponse: Record<string, unknown>;
+  failureReason?: string;
 }
 
 export interface IPaymentProviderAdapter {
@@ -49,7 +55,9 @@ export interface IPaymentProviderAdapter {
     payload?: Record<string, unknown>,
   ): Promise<PaymentVerificationResult>;
   verifyWebhookSignature(payload: Record<string, unknown>, signatureHeader?: string): boolean;
+  supportsAutomaticRefund?(): boolean;
   initiateRefund?(req: GatewayRefundRequest): Promise<GatewayRefundResult>;
+  verifyRefundStatus?(req: GatewayRefundStatusRequest): Promise<GatewayRefundResult>;
 }
 
 @Injectable()
@@ -131,6 +139,90 @@ export class EsewaPaymentAdapter implements IPaymentProviderAdapter {
     const b = Buffer.from(incomingSig);
     return a.length === b.length && timingSafeEqual(a, b);
   }
+
+  supportsAutomaticRefund(): boolean {
+    const refundUrl = this.configService.get<string>('ESEWA_REFUND_API_URL', '').trim();
+    const merchantCode = this.configService.get<string>('ESEWA_MERCHANT_CODE', '').trim();
+    const secretKey = this.configService.get<string>('ESEWA_SECRET_KEY', '').trim();
+    return Boolean(refundUrl && merchantCode && secretKey);
+  }
+
+  async initiateRefund(req: GatewayRefundRequest): Promise<GatewayRefundResult> {
+    const refundUrl = this.configService.get<string>('ESEWA_REFUND_API_URL', '').trim();
+    const merchantCode = this.configService.get<string>('ESEWA_MERCHANT_CODE', '').trim();
+    const secretKey = this.configService.get<string>('ESEWA_SECRET_KEY', '').trim();
+    if (!refundUrl || !merchantCode || !secretKey) {
+      throw new BadRequestException({
+        message: 'Automatic refunds are not supported on this eSewa merchant integration; manual refund required.',
+        errorCode: 'GATEWAY_MANUAL_REFUND_REQUIRED',
+      });
+    }
+    const signature = createHmac('sha256', secretKey)
+      .update(`${req.providerRef}:${req.amount}:${merchantCode}`)
+      .digest('base64');
+    const res = await axios.post<Record<string, unknown>>(
+      refundUrl,
+      {
+        product_code: merchantCode,
+        transaction_uuid: req.providerRef,
+        refund_amount: req.amount,
+        refund_reference: req.refundId,
+        reason: req.reason,
+        signature,
+      },
+      { timeout: 10000 },
+    );
+    const gatewayStatus = String(res.data?.status || '').toUpperCase();
+    if (gatewayStatus === 'FAILED' || gatewayStatus === 'REJECTED') {
+      return {
+        initiated: false,
+        status: 'FAILED',
+        refundRef: String(res.data?.refund_id || res.data?.ref_id || req.refundId),
+        rawResponse: res.data,
+        failureReason: String(res.data?.message || 'eSewa rejected refund request'),
+      };
+    }
+    // Always stay PROCESSING on initiate until verified by verifyRefundStatus
+    return {
+      initiated: true,
+      status: 'PROCESSING',
+      refundRef: String(res.data?.refund_id || res.data?.ref_id || req.refundId),
+      rawResponse: res.data,
+    };
+  }
+
+  async verifyRefundStatus(req: GatewayRefundStatusRequest): Promise<GatewayRefundResult> {
+    const statusUrl = this.configService.get<string>('ESEWA_REFUND_STATUS_URL', '').trim();
+    const merchantCode = this.configService.get<string>('ESEWA_MERCHANT_CODE', '').trim();
+    if (!statusUrl || !merchantCode) {
+      return {
+        initiated: true,
+        status: 'PROCESSING',
+        refundRef: req.refundRef,
+        rawResponse: { message: 'eSewa refund status lookup URL not configured' },
+      };
+    }
+    const res = await axios.get<Record<string, unknown>>(
+      `${statusUrl}?product_code=${encodeURIComponent(merchantCode)}&refund_id=${encodeURIComponent(req.refundRef)}`,
+      { timeout: 8000 },
+    );
+    const st = String(res.data?.status || '').toUpperCase();
+    return {
+      initiated: true,
+      status:
+        st === 'COMPLETE' || st === 'COMPLETED' || st === 'REFUNDED' || st === 'SETTLED'
+          ? 'COMPLETED'
+          : st === 'FAILED' || st === 'CANCELED' || st === 'REJECTED'
+            ? 'FAILED'
+            : 'PROCESSING',
+      refundRef: String(res.data?.refund_id || req.refundRef),
+      rawResponse: res.data,
+      failureReason:
+        st === 'FAILED' || st === 'REJECTED'
+          ? String(res.data?.message || 'eSewa refund failed verification')
+          : undefined,
+    };
+  }
 }
 
 @Injectable()
@@ -193,6 +285,107 @@ export class KhaltiPaymentAdapter implements IPaymentProviderAdapter {
     const b = Buffer.from(signatureHeader);
     return a.length === b.length && timingSafeEqual(a, b);
   }
+
+  supportsAutomaticRefund(): boolean {
+    const refundUrl = this.configService.get<string>('KHALTI_REFUND_API_URL', '').trim();
+    const key = this.configService.get<string>('KHALTI_SECRET_KEY', '').trim();
+    return Boolean(refundUrl && key && !key.startsWith('example_'));
+  }
+
+  async initiateRefund(req: GatewayRefundRequest): Promise<GatewayRefundResult> {
+    const { key } = this.assertConfigured();
+    const refundUrl = this.configService.get<string>('KHALTI_REFUND_API_URL', '').trim();
+    if (!refundUrl) {
+      throw new BadRequestException({
+        message: 'Automatic refunds are not configured for Khalti; manual refund required.',
+        errorCode: 'GATEWAY_MANUAL_REFUND_REQUIRED',
+      });
+    }
+    const targetUrl = refundUrl.includes('{pidx}')
+      ? refundUrl.replace('{pidx}', encodeURIComponent(req.providerRef))
+      : refundUrl;
+    const res = await axios.post<Record<string, unknown>>(
+      targetUrl,
+      {
+        pidx: req.providerRef,
+        amount: Math.round(Number(req.amount) * 100),
+        refund_id: req.refundId,
+        reason: req.reason,
+      },
+      { headers: { Authorization: `Key ${key}` }, timeout: 10000 },
+    );
+    const statusText = String(res.data?.status || '').toUpperCase();
+    if (statusText === 'FAILED' || statusText === 'REJECTED') {
+      return {
+        initiated: false,
+        status: 'FAILED',
+        refundRef: String(res.data?.refund_id || res.data?.idx || req.refundId),
+        rawResponse: res.data,
+        failureReason: String(res.data?.detail || res.data?.message || 'Khalti rejected refund'),
+      };
+    }
+    return {
+      initiated: true,
+      status: 'PROCESSING',
+      refundRef: String(res.data?.refund_id || res.data?.idx || req.refundId),
+      rawResponse: res.data,
+    };
+  }
+
+  async verifyRefundStatus(req: GatewayRefundStatusRequest): Promise<GatewayRefundResult> {
+    const { key, base } = this.assertConfigured();
+    const statusUrl = this.configService.get<string>('KHALTI_REFUND_STATUS_URL', '').trim();
+    if (statusUrl) {
+      const target = statusUrl.includes('{refundRef}')
+        ? statusUrl.replace('{refundRef}', encodeURIComponent(req.refundRef))
+        : `${statusUrl}?refund_id=${encodeURIComponent(req.refundRef)}`;
+      const res = await axios.get<Record<string, unknown>>(target, {
+        headers: { Authorization: `Key ${key}` },
+        timeout: 8000,
+      });
+      const st = String(res.data?.status || '').toUpperCase();
+      return {
+        initiated: true,
+        status:
+          st === 'COMPLETED' || st === 'REFUNDED' || st === 'SETTLED'
+            ? 'COMPLETED'
+            : st === 'FAILED' || st === 'REJECTED'
+              ? 'FAILED'
+              : 'PROCESSING',
+        refundRef: String(res.data?.refund_id || req.refundRef),
+        rawResponse: res.data,
+        failureReason:
+          st === 'FAILED' || st === 'REJECTED'
+            ? String(res.data?.detail || res.data?.message || 'Khalti refund failed')
+            : undefined,
+      };
+    }
+    if (req.originalProviderRef) {
+      const res = await axios.post<Record<string, unknown>>(
+        `${base}/epayment/lookup/`,
+        { pidx: req.originalProviderRef },
+        { headers: { Authorization: `Key ${key}` }, timeout: 8000 },
+      );
+      const st = String(res.data?.status || '').toUpperCase();
+      return {
+        initiated: true,
+        status:
+          st === 'REFUNDED' || st === 'PARTIALLY REFUNDED'
+            ? 'COMPLETED'
+            : st === 'FAILED'
+              ? 'FAILED'
+              : 'PROCESSING',
+        refundRef: req.refundRef,
+        rawResponse: res.data,
+      };
+    }
+    return {
+      initiated: true,
+      status: 'PROCESSING',
+      refundRef: req.refundRef,
+      rawResponse: { message: 'Khalti refund status pending gateway settlement' },
+    };
+  }
 }
 
 @Injectable()
@@ -246,6 +439,77 @@ export class FonepayPaymentAdapter implements IPaymentProviderAdapter {
     const a = Buffer.from(expected);
     const b = Buffer.from(signatureHeader);
     return a.length === b.length && timingSafeEqual(a, b);
+  }
+
+  supportsAutomaticRefund(): boolean {
+    const refundUrl = this.configService.get<string>('FONEPAY_REFUND_API_URL', '').trim();
+    const pid = this.configService.get<string>('FONEPAY_MERCHANT_CODE', '').trim();
+    const secret = this.configService.get<string>('FONEPAY_SECRET_KEY', '').trim();
+    return Boolean(refundUrl && pid && secret && !pid.startsWith('example_'));
+  }
+
+  async initiateRefund(req: GatewayRefundRequest): Promise<GatewayRefundResult> {
+    const refundUrl = this.configService.get<string>('FONEPAY_REFUND_API_URL', '').trim();
+    const pid = this.configService.get<string>('FONEPAY_MERCHANT_CODE', '').trim();
+    const secret = this.configService.get<string>('FONEPAY_SECRET_KEY', '').trim();
+    if (!refundUrl || !pid || !secret || pid.startsWith('example_')) {
+      throw new BadRequestException({
+        message: 'Automatic refunds are not configured for Fonepay; manual refund required.',
+        errorCode: 'GATEWAY_MANUAL_REFUND_REQUIRED',
+      });
+    }
+    const dv = createHmac('sha512', secret)
+      .update(`${pid},${req.amount},${req.providerRef}`)
+      .digest('hex');
+    const res = await axios.post<Record<string, unknown>>(
+      refundUrl,
+      { PID: pid, PRN: req.providerRef, AMT: req.amount, REFUND_ID: req.refundId, DV: dv },
+      { timeout: 10000 },
+    );
+    const st = String(res.data?.status || '').toUpperCase();
+    return {
+      initiated: st !== 'FAILED' && st !== 'REJECTED',
+      status: st === 'FAILED' || st === 'REJECTED' ? 'FAILED' : 'PROCESSING',
+      refundRef: String(res.data?.refundRef || res.data?.id || req.refundId),
+      rawResponse: res.data,
+      failureReason:
+        st === 'FAILED' || st === 'REJECTED'
+          ? String(res.data?.message || 'Fonepay refund failed')
+          : undefined,
+    };
+  }
+
+  async verifyRefundStatus(req: GatewayRefundStatusRequest): Promise<GatewayRefundResult> {
+    const statusUrl = this.configService.get<string>('FONEPAY_REFUND_STATUS_URL', '').trim();
+    const pid = this.configService.get<string>('FONEPAY_MERCHANT_CODE', '').trim();
+    if (!statusUrl || !pid) {
+      return {
+        initiated: true,
+        status: 'PROCESSING',
+        refundRef: req.refundRef,
+        rawResponse: { message: 'Fonepay refund status lookup URL not configured' },
+      };
+    }
+    const res = await axios.get<Record<string, unknown>>(
+      `${statusUrl}?PID=${encodeURIComponent(pid)}&refundRef=${encodeURIComponent(req.refundRef)}`,
+      { timeout: 8000 },
+    );
+    const st = String(res.data?.status || '').toUpperCase();
+    return {
+      initiated: true,
+      status:
+        st === 'COMPLETED' || st === 'REFUNDED' || st === 'SETTLED'
+          ? 'COMPLETED'
+          : st === 'FAILED' || st === 'REJECTED'
+            ? 'FAILED'
+            : 'PROCESSING',
+      refundRef: String(res.data?.refundRef || req.refundRef),
+      rawResponse: res.data,
+      failureReason:
+        st === 'FAILED' || st === 'REJECTED'
+          ? String(res.data?.message || 'Fonepay refund failed verification')
+          : undefined,
+    };
   }
 }
 
@@ -341,6 +605,14 @@ export class RazorpayPaymentAdapter implements IPaymentProviderAdapter {
     return a.length === b.length && timingSafeEqual(a, b);
   }
 
+  supportsAutomaticRefund(): boolean {
+    const keyId = this.configService.get<string>('RAZORPAY_KEY_ID', '');
+    const keySecret = this.configService.get<string>('RAZORPAY_KEY_SECRET', '');
+    return Boolean(
+      keyId && keySecret && !keyId.startsWith('example_') && !keySecret.startsWith('example_'),
+    );
+  }
+
   async initiateRefund(req: GatewayRefundRequest): Promise<GatewayRefundResult> {
     const { authHeader } = this.assertConfigured();
     const res = await axios.post<Record<string, unknown>>(
@@ -351,11 +623,34 @@ export class RazorpayPaymentAdapter implements IPaymentProviderAdapter {
       },
       { headers: { Authorization: authHeader }, timeout: 8000 },
     );
+    const gwStatus = String(res.data?.status || '').toLowerCase();
     return {
-      initiated: true,
-      status: String(res.data?.status || '') === 'processed' ? 'COMPLETED' : 'PROCESSING',
+      initiated: gwStatus !== 'failed',
+      status: gwStatus === 'failed' ? 'FAILED' : 'PROCESSING',
       refundRef: String(res.data?.id || req.refundId),
       rawResponse: res.data,
+      failureReason: gwStatus === 'failed' ? 'Razorpay failed to accept refund' : undefined,
+    };
+  }
+
+  async verifyRefundStatus(req: GatewayRefundStatusRequest): Promise<GatewayRefundResult> {
+    const { authHeader } = this.assertConfigured();
+    const res = await axios.get<Record<string, unknown>>(
+      `https://api.razorpay.com/v1/refunds/${encodeURIComponent(req.refundRef)}`,
+      { headers: { Authorization: authHeader }, timeout: 8000 },
+    );
+    const gwStatus = String(res.data?.status || '').toLowerCase();
+    return {
+      initiated: true,
+      status:
+        gwStatus === 'processed'
+          ? 'COMPLETED'
+          : gwStatus === 'failed'
+            ? 'FAILED'
+            : 'PROCESSING',
+      refundRef: String(res.data?.id || req.refundRef),
+      rawResponse: res.data,
+      failureReason: gwStatus === 'failed' ? 'Razorpay refund failed' : undefined,
     };
   }
 }
@@ -440,6 +735,10 @@ export class CashfreePaymentAdapter implements IPaymentProviderAdapter {
     const a = Buffer.from(expected);
     const b = Buffer.from(signatureHeader);
     return a.length === b.length && timingSafeEqual(a, b);
+  }
+
+  supportsAutomaticRefund(): boolean {
+    return false;
   }
 }
 
@@ -550,5 +849,20 @@ export class PaymentAdapterRegistry {
       throw new BadRequestException(`No payment adapter registered for ${method}`);
     }
     return adapter;
+  }
+
+  tryGetAdapter(method?: string | null): IPaymentProviderAdapter | null {
+    if (!method) return null;
+    const upper = String(method).trim().toUpperCase() as PaymentMethod;
+    return this.adapters.get(upper) ?? null;
+  }
+
+  supportsAutomaticRefund(method?: string | null): boolean {
+    const adapter = this.tryGetAdapter(method);
+    if (!adapter) return false;
+    if (typeof adapter.supportsAutomaticRefund === 'function') {
+      return adapter.supportsAutomaticRefund();
+    }
+    return typeof adapter.initiateRefund === 'function';
   }
 }

@@ -1,5 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
+  Equals,
   IsBoolean,
   IsEnum,
   IsInt,
@@ -7,10 +8,12 @@ import {
   IsNumber,
   IsOptional,
   IsString,
+  MaxLength,
   Min,
+  MinLength,
   ValidateIf,
 } from 'class-validator';
-import { PaymentMethod } from '@app/common';
+import { DeliveryRejectionCategory, PaymentMethod } from '@app/common';
 
 export class UpsertSecurityDepositConfigDto {
   @ApiProperty({ example: 'MOTORCYCLE' })
@@ -168,4 +171,161 @@ export class AdminRecordDepositDeductionDto {
   @IsString()
   @IsNotEmpty()
   evidenceUrl!: string;
+}
+
+export class ProcessRejectionDepositDto {
+  @ApiProperty()
+  @IsString()
+  @IsNotEmpty()
+  partnerId!: string;
+
+  @ApiProperty()
+  @IsString()
+  @IsNotEmpty()
+  userId!: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  applicationId?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  riderName?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  riderPhone?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  vehicleType?: string;
+
+  @ApiProperty({ enum: DeliveryRejectionCategory })
+  @IsEnum(DeliveryRejectionCategory)
+  rejectionCategory!: DeliveryRejectionCategory;
+
+  @ApiProperty()
+  @IsString()
+  @IsNotEmpty()
+  rejectionReason!: string;
+
+  @ApiProperty()
+  @IsString()
+  @IsNotEmpty()
+  rejectedBy!: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  rejectedByRole?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  rejectedAt?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  pendingDeliveriesCount?: number;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  idempotencyKey?: string;
+}
+
+export class InitiateDepositRefundDto {
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  adminNotes?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  idempotencyKey?: string;
+}
+
+export class VerifyDepositRefundDto {
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  adminNotes?: string;
+}
+
+export class RetryDepositRefundDto {
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  adminNotes?: string;
+}
+
+export class RecordManualDepositRefundDto {
+  @ApiProperty({ enum: ['BANK_TRANSFER', 'ESEWA', 'KHALTI', 'FONEPAY', 'OTHER'] })
+  @IsEnum(['BANK_TRANSFER', 'ESEWA', 'KHALTI', 'FONEPAY', 'OTHER'])
+  manualPaymentMethod!: 'BANK_TRANSFER' | 'ESEWA' | 'KHALTI' | 'FONEPAY' | 'OTHER';
+
+  @ApiProperty()
+  @IsString()
+  @IsNotEmpty({ message: 'Verified bank or wallet destination details are required.' })
+  @MinLength(4)
+  @MaxLength(255)
+  manualAccountDetails!: string;
+
+  @ApiProperty()
+  @IsString()
+  @IsNotEmpty({ message: 'Actual payment refund transaction reference is required.' })
+  @MinLength(3)
+  @MaxLength(128)
+  refundReference!: string;
+
+  @ApiProperty()
+  @IsString()
+  @IsNotEmpty({ message: 'Payment proof / receipt evidence URL is required.' })
+  @MaxLength(500)
+  manualEvidenceUrl!: string;
+
+  @ApiProperty({ default: true })
+  @IsBoolean()
+  @Equals(true, {
+    message: 'You must confirm that the manual refund payment was actually transferred.',
+  })
+  paymentConfirmed!: boolean;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  adminNotes?: string;
+
+  @ApiPropertyOptional({ default: 0 })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  deductionAmount?: number;
+
+  @ValidateIf((o: RecordManualDepositRefundDto) => Number(o.deductionAmount || 0) > 0)
+  @IsString()
+  @IsNotEmpty({ message: 'Documented deductionReason is required when deductionAmount > 0' })
+  deductionReason?: string;
+
+  @ValidateIf((o: RecordManualDepositRefundDto) => Number(o.deductionAmount || 0) > 0)
+  @IsString()
+  @IsNotEmpty({ message: 'Policy basis is required when deductionAmount > 0' })
+  deductionPolicyBasis?: string;
+
+  @ValidateIf((o: RecordManualDepositRefundDto) => Number(o.deductionAmount || 0) > 0)
+  @IsString()
+  @IsNotEmpty({ message: 'Supporting evidence URL is required when deductionAmount > 0' })
+  deductionEvidenceUrl?: string;
 }

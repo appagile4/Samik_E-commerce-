@@ -1,7 +1,9 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { Transform } from 'class-transformer';
 import {
   ArrayMaxSize,
   IsArray,
+  IsEmail,
   IsEnum,
   IsInt,
   IsNotEmpty,
@@ -11,6 +13,7 @@ import {
   Max,
   MaxLength,
   Min,
+  MinLength,
 } from 'class-validator';
 import type { MediaVisibility } from '@app/cloudinary';
 
@@ -160,23 +163,33 @@ export class UnregisterDevicePushTokenDto {
 
 export class CreateSupportTicketDto {
   @ApiProperty({ example: 'ORDER_NOT_RECEIVED' })
-  @IsString()
-  @IsNotEmpty()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @IsString({ message: 'Ticket category must be text.' })
+  @IsNotEmpty({ message: 'Please select a ticket category.' })
+  @MaxLength(60, { message: 'Category cannot exceed 60 characters.' })
   category!: string;
 
   @ApiProperty()
-  @IsString()
-  @IsNotEmpty()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @IsString({ message: 'Ticket subject must be text.' })
+  @MinLength(4, { message: 'Subject must be at least 4 characters long.' })
+  @MaxLength(160, { message: 'Subject cannot exceed 160 characters.' })
   subject!: string;
 
   @ApiProperty()
-  @IsString()
-  @IsNotEmpty()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @IsString({ message: 'Ticket description must be text.' })
+  @MinLength(5, { message: 'Description must be at least 5 characters long.' })
+  @MaxLength(4000, { message: 'Description cannot exceed 4000 characters.' })
   description!: string;
 
   @ApiPropertyOptional()
   @IsOptional()
-  @IsString()
+  @Transform(({ value }) =>
+    typeof value === 'string' && value.trim() ? value.trim() : undefined,
+  )
+  @IsString({ message: 'Order reference must be text.' })
+  @MaxLength(80, { message: 'Order reference cannot exceed 80 characters.' })
   orderId?: string;
 
   @ApiPropertyOptional({ enum: ['LOW', 'MEDIUM', 'HIGH', 'EMERGENCY'], default: 'MEDIUM' })
@@ -282,4 +295,18 @@ export class AnswerQuestionDto {
   @IsString()
   @IsNotEmpty()
   answer!: string;
+}
+
+export class SubscribeNewsletterDto {
+  @ApiProperty({ example: 'customer@example.com' })
+  @IsEmail({}, { message: 'Please enter a valid email address.' })
+  @IsNotEmpty({ message: 'Email address is required.' })
+  @MaxLength(180)
+  email!: string;
+
+  @ApiPropertyOptional({ example: 'website_footer' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  source?: string;
 }

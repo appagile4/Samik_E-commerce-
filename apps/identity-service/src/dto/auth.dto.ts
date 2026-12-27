@@ -28,12 +28,12 @@ const STRONG_PASSWORD_REGEX = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9])
 
 export class PasswordLoginDto {
   @ApiProperty({ example: 'customer@example.com.np' })
-  @IsEmail()
+  @IsEmail({}, { message: 'Please enter a valid email address.' })
   email!: string;
 
   @ApiProperty({ example: 'StrongPass@123' })
-  @IsString()
-  @IsNotEmpty()
+  @IsString({ message: 'Please enter your password.' })
+  @IsNotEmpty({ message: 'Please enter your password.' })
   password!: string;
 
   @ApiPropertyOptional({ example: 'Chrome 131 / Windows' })
@@ -43,35 +43,39 @@ export class PasswordLoginDto {
 
   @ApiPropertyOptional({ enum: AuthPortal })
   @IsOptional()
-  @IsEnum(AuthPortal)
+  @IsEnum(AuthPortal, { message: 'Invalid login portal selected.' })
   portal?: AuthPortal;
 }
 
 export class RequestOtpDto {
   @ApiProperty({ example: 'customer@example.com.np' })
-  @IsEmail()
+  @IsEmail({}, { message: 'Please enter a valid email address.' })
   email!: string;
 
   @ApiPropertyOptional({ enum: ['EMAIL_AUTH', 'PASSWORD_RESET'], default: 'EMAIL_AUTH' })
   @IsOptional()
-  @IsEnum(['EMAIL_AUTH', 'PASSWORD_RESET'])
+  @IsEnum(['EMAIL_AUTH', 'PASSWORD_RESET'], {
+    message: 'Invalid verification request type.',
+  })
   purpose: 'EMAIL_AUTH' | 'PASSWORD_RESET' = 'EMAIL_AUTH';
 }
 
 export class VerifyOtpDto {
   @ApiProperty({ example: 'customer@example.com.np' })
-  @IsEmail()
+  @IsEmail({}, { message: 'Please enter a valid email address.' })
   email!: string;
 
   @ApiProperty({ example: '482910' })
-  @IsString()
-  @Length(6, 6)
-  @Matches(/^\d{6}$/, { message: 'OTP must be a 6-digit code' })
+  @IsString({ message: 'Please enter the 6-digit verification code.' })
+  @Length(6, 6, { message: 'Verification code must be 6 digits.' })
+  @Matches(/^\d{6}$/, { message: 'Verification code must contain 6 digits.' })
   otp!: string;
 
   @ApiPropertyOptional({ enum: ['EMAIL_AUTH', 'PASSWORD_RESET'], default: 'EMAIL_AUTH' })
   @IsOptional()
-  @IsEnum(['EMAIL_AUTH', 'PASSWORD_RESET'])
+  @IsEnum(['EMAIL_AUTH', 'PASSWORD_RESET'], {
+    message: 'Invalid verification request type.',
+  })
   purpose: 'EMAIL_AUTH' | 'PASSWORD_RESET' = 'EMAIL_AUTH';
 
   @ApiPropertyOptional()
@@ -82,13 +86,13 @@ export class VerifyOtpDto {
 
 export class CompleteEmailRegistrationDto {
   @ApiProperty({ description: 'Registration token issued after email OTP verification' })
-  @IsString()
-  @IsNotEmpty()
+  @IsString({ message: 'Your email verification session has expired. Please verify your email again.' })
+  @IsNotEmpty({ message: 'Your email verification session has expired. Please verify your email again.' })
   registrationToken!: string;
 
   @ApiProperty({ example: 'Aarav Shrestha' })
-  @IsString()
-  @MinLength(2)
+  @IsString({ message: 'Please enter your full name.' })
+  @MinLength(2, { message: 'Full name must be at least 2 characters long.' })
   fullName!: string;
 
   @ApiProperty({ example: '+9779801234567' })
@@ -97,13 +101,14 @@ export class CompleteEmailRegistrationDto {
 
   @ApiProperty({ example: 'StrongPass@123' })
   @Matches(STRONG_PASSWORD_REGEX, {
-    message: 'Password must be 8-64 chars with uppercase, lowercase, number, and symbol',
+    message:
+      'Password must be 8–64 characters and include uppercase, lowercase, number, and symbol.',
   })
   password!: string;
 
   @ApiProperty({ example: 'StrongPass@123' })
-  @IsString()
-  @IsNotEmpty()
+  @IsString({ message: 'Please confirm your password.' })
+  @IsNotEmpty({ message: 'Please confirm your password.' })
   confirmPassword!: string;
 
   @ApiPropertyOptional()
@@ -114,12 +119,12 @@ export class CompleteEmailRegistrationDto {
 
 export class PartnerOrVendorSignupDto {
   @ApiProperty({ example: 'Sita Gurung' })
-  @IsString()
-  @MinLength(2)
+  @IsString({ message: 'Please enter your full name.' })
+  @MinLength(2, { message: 'Full name must be at least 2 characters long.' })
   fullName!: string;
 
   @ApiProperty({ example: 'sita.store@example.com.np' })
-  @IsEmail()
+  @IsEmail({}, { message: 'Please enter a valid email address.' })
   email!: string;
 
   @ApiProperty({ example: '+9779812345678' })
@@ -128,7 +133,8 @@ export class PartnerOrVendorSignupDto {
 
   @ApiProperty({ example: 'StrongPass@123' })
   @Matches(STRONG_PASSWORD_REGEX, {
-    message: 'Password must be 8-64 chars with uppercase, lowercase, number, and symbol',
+    message:
+      'Password must be 8–64 characters and include uppercase, lowercase, number, and symbol.',
   })
   password!: string;
 }
@@ -152,8 +158,8 @@ export class GoogleIdTokenDto {
 
 export class ExchangeMobileGoogleCodeDto {
   @ApiProperty({ description: 'Google PKCE authorization code returned to mobile redirect URI' })
-  @IsString()
-  @IsNotEmpty()
+  @IsString({ message: 'Google sign-in details could not be verified. Please try again.' })
+  @IsNotEmpty({ message: 'Google sign-in details could not be verified. Please try again.' })
   code!: string;
 
   @ApiPropertyOptional({ description: 'PKCE code verifier from expo-auth-session' })
@@ -162,8 +168,8 @@ export class ExchangeMobileGoogleCodeDto {
   codeVerifier?: string;
 
   @ApiProperty({ description: 'Mobile redirect URI used to start Google OAuth request' })
-  @IsString()
-  @IsNotEmpty()
+  @IsString({ message: 'Google sign-in details could not be verified. Please try again.' })
+  @IsNotEmpty({ message: 'Google sign-in details could not be verified. Please try again.' })
   redirectUri!: string;
 
   @ApiPropertyOptional({ description: 'Google OAuth Client ID (Android / iOS / Web)' })
@@ -179,8 +185,8 @@ export class ExchangeMobileGoogleCodeDto {
 
 export class ExchangeGoogleCodeDto {
   @ApiProperty({ description: 'Single-use OAuth exchange code returned from Google callback' })
-  @IsString()
-  @IsNotEmpty()
+  @IsString({ message: 'Google sign-in details could not be verified. Please try again.' })
+  @IsNotEmpty({ message: 'Google sign-in details could not be verified. Please try again.' })
   code!: string;
 
   @ApiPropertyOptional()
@@ -191,13 +197,13 @@ export class ExchangeGoogleCodeDto {
 
 export class ExchangeGoogleAuthCodeDto {
   @ApiProperty({ description: 'Raw Google OAuth authorization code received on frontend callback' })
-  @IsString()
-  @IsNotEmpty()
+  @IsString({ message: 'Google sign-in details could not be verified. Please try again.' })
+  @IsNotEmpty({ message: 'Google sign-in details could not be verified. Please try again.' })
   code!: string;
 
   @ApiProperty({ description: 'Signed OAuth CSRF state parameter' })
-  @IsString()
-  @IsNotEmpty()
+  @IsString({ message: 'Your Google sign-in session could not be verified. Please try again.' })
+  @IsNotEmpty({ message: 'Your Google sign-in session could not be verified. Please try again.' })
   state!: string;
 
   @ApiPropertyOptional({ description: 'Optional frontend callback URI override' })
@@ -213,35 +219,36 @@ export class ExchangeGoogleAuthCodeDto {
 
 export class RefreshTokenDto {
   @ApiProperty()
-  @IsString()
-  @IsNotEmpty()
+  @IsString({ message: 'Your session verification failed. Please sign in again.' })
+  @IsNotEmpty({ message: 'Your session verification failed. Please sign in again.' })
   refreshToken!: string;
 }
 
 export class SetupPasswordDto {
   @ApiProperty()
   @Matches(STRONG_PASSWORD_REGEX, {
-    message: 'Password must be 8-64 chars with uppercase, lowercase, number, and symbol',
+    message:
+      'Password must be 8–64 characters and include uppercase, lowercase, number, and symbol.',
   })
   password!: string;
 
   @ApiProperty()
-  @IsString()
-  @IsNotEmpty()
+  @IsString({ message: 'Please confirm your password.' })
+  @IsNotEmpty({ message: 'Please confirm your password.' })
   confirmPassword!: string;
 }
 
 export class ChangePasswordDto extends SetupPasswordDto {
   @ApiProperty()
-  @IsString()
-  @IsNotEmpty()
+  @IsString({ message: 'Please enter your current password.' })
+  @IsNotEmpty({ message: 'Please enter your current password.' })
   currentPassword!: string;
 }
 
 export class ResetPasswordDto extends SetupPasswordDto {
   @ApiProperty()
-  @IsString()
-  @IsNotEmpty()
+  @IsString({ message: 'Your password reset session is missing or expired. Please request a new code.' })
+  @IsNotEmpty({ message: 'Your password reset session is missing or expired. Please request a new code.' })
   resetToken!: string;
 }
 
@@ -254,7 +261,7 @@ export class UpdateRolePermissionsDto {
 
 export class AssignUserRoleDto {
   @ApiProperty({ enum: UserRole })
-  @IsEnum(UserRole)
+  @IsEnum(UserRole, { message: 'Please select a valid role.' })
   role!: UserRole;
 
   @ApiPropertyOptional({ enum: Permission, isArray: true })
@@ -267,8 +274,8 @@ export class AssignUserRoleDto {
 export class PortalIdentifierLoginDto {
   @ApiPropertyOptional({ description: 'Email address, Employee ID, Username, or Blogger ID' })
   @IsOptional()
-  @IsString()
-  @IsNotEmpty()
+  @IsString({ message: 'Please enter your email address, Employee ID, or username.' })
+  @IsNotEmpty({ message: 'Please enter your email address, Employee ID, or username.' })
   identifier?: string;
 
   @ApiPropertyOptional({ description: 'Email address alias' })
@@ -277,8 +284,8 @@ export class PortalIdentifierLoginDto {
   email?: string;
 
   @ApiProperty({ example: 'StrongPass@123' })
-  @IsString()
-  @IsNotEmpty()
+  @IsString({ message: 'Please enter your password.' })
+  @IsNotEmpty({ message: 'Please enter your password.' })
   password!: string;
 
   @ApiPropertyOptional()
@@ -294,26 +301,27 @@ export class PortalIdentifierLoginDto {
 
 export class VerifyActivationDto {
   @ApiProperty()
-  @IsString()
-  @IsNotEmpty()
+  @IsString({ message: 'Your activation link is invalid or incomplete.' })
+  @IsNotEmpty({ message: 'Your activation link is invalid or incomplete.' })
   token!: string;
 }
 
 export class CompleteActivationDto {
   @ApiProperty()
-  @IsString()
-  @IsNotEmpty()
+  @IsString({ message: 'Your activation link is invalid or incomplete.' })
+  @IsNotEmpty({ message: 'Your activation link is invalid or incomplete.' })
   token!: string;
 
   @ApiProperty({ example: 'StrongPass@123' })
   @Matches(STRONG_PASSWORD_REGEX, {
-    message: 'Password must be 8-64 chars with uppercase, lowercase, number, and symbol',
+    message:
+      'Password must be 8–64 characters and include uppercase, lowercase, number, and symbol.',
   })
   password!: string;
 
   @ApiProperty({ example: 'StrongPass@123' })
-  @IsString()
-  @IsNotEmpty()
+  @IsString({ message: 'Please confirm your password.' })
+  @IsNotEmpty({ message: 'Please confirm your password.' })
   confirmPassword!: string;
 }
 
@@ -546,12 +554,12 @@ export class InternalUpdateManagedUserSecurityDto {
 
 export class CreateStaffAdminDto {
   @ApiProperty({ example: 'Nisha Karki' })
-  @IsString()
-  @MinLength(2)
+  @IsString({ message: 'Please enter the staff member’s full name.' })
+  @MinLength(2, { message: 'Full name must be at least 2 characters long.' })
   fullName!: string;
 
   @ApiProperty({ example: 'staff.ops@shopixo.com' })
-  @IsEmail()
+  @IsEmail({}, { message: 'Please enter a valid email address.' })
   email!: string;
 
   @ApiProperty({ example: '+9779801234567' })
@@ -560,13 +568,14 @@ export class CreateStaffAdminDto {
 
   @ApiProperty({ example: 'StaffAdmin@2026' })
   @Matches(STRONG_PASSWORD_REGEX, {
-    message: 'Password must be 8-64 chars with uppercase, lowercase, number, and symbol',
+    message:
+      'Password must be 8–64 characters and include uppercase, lowercase, number, and symbol.',
   })
   password!: string;
 
   @ApiProperty({ enum: STAFF_ADMIN_ROLES })
   @IsIn(STAFF_ADMIN_ROLES, {
-    message: 'Staff Admin role must be a valid departmental or staff admin role (never SUPER_ADMIN or non-staff)',
+    message: 'Please select a valid Staff Admin role.',
   })
   role!: UserRole;
 

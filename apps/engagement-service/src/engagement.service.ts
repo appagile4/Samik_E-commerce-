@@ -33,6 +33,7 @@ import {
   RegisterDevicePushTokenDto,
   ReplyReviewDto,
   SignedMediaRequestDto,
+  SubscribeNewsletterDto,
   TicketReplyDto,
   UnregisterDevicePushTokenDto,
 } from './dto/engagement.dto';
@@ -54,12 +55,15 @@ import {
   MANDATORY_SECURITY_CATEGORIES,
   mapEventCategoryFromName,
   preferenceGroupForCategory,
+  sanitizePlainText,
   validateActionUrl,
   VENDOR_ONLY_EVENTS,
 } from './notifications/notification-helpers';
 import {
   DevicePushToken,
   DevicePushTokenDocument,
+  NewsletterSubscription,
+  NewsletterSubscriptionDocument,
   Notification,
   NotificationDocument,
   NotificationTemplate,
@@ -262,12 +266,20 @@ const EVENT_FRIENDLY_MESSAGES: Record<string, { title: string; body: string }> =
     body: 'Your security deposit transaction could not be verified. Please retry.',
   },
   [DomainEventName.DELIVERY_SECURITY_DEPOSIT_REFUND_REQUESTED]: {
-    title: 'Security Deposit Refund Requested',
-    body: 'Your refundable deposit clearance request is under finance review.',
+    title: 'Security Deposit Refund Initiated',
+    body: 'Your refundable security deposit clearance request has been created.',
+  },
+  [DomainEventName.DELIVERY_SECURITY_DEPOSIT_REFUND_PROCESSING]: {
+    title: 'Security Deposit Refund Processing',
+    body: 'Your security deposit refund is being processed through the payment gateway.',
   },
   [DomainEventName.DELIVERY_SECURITY_DEPOSIT_REFUNDED]: {
-    title: 'Security Deposit Refund Update',
-    body: 'Your security deposit refund status has been updated.',
+    title: 'Security Deposit Refund Completed',
+    body: 'Your security deposit refund has been completed.',
+  },
+  [DomainEventName.DELIVERY_SECURITY_DEPOSIT_REFUND_FAILED]: {
+    title: 'Security Deposit Refund Failed',
+    body: 'Your security deposit refund attempt could not be completed and is flagged for review.',
   },
   [DomainEventName.DELIVERY_SECURITY_DEPOSIT_DISPUTED]: {
     title: 'Security Deposit Dispute Logged',
@@ -509,6 +521,9 @@ export class EngagementService implements OnModuleInit {
     @Optional()
     @InjectModel(NotificationAuditLog.name)
     private readonly auditLogModel?: Model<NotificationAuditLogDocument>,
+    @Optional()
+    @InjectModel(NewsletterSubscription.name)
+    private readonly newsletterModel?: Model<NewsletterSubscriptionDocument>,
   ) {
     const smtpHost = this.configService.get<string>('SMTP_HOST', '').trim();
     if (smtpHost && smtpHost !== 'smtp.example.com') {
@@ -610,7 +625,9 @@ export class EngagementService implements OnModuleInit {
           DomainEventName.DELIVERY_SECURITY_DEPOSIT_PAID,
           DomainEventName.DELIVERY_SECURITY_DEPOSIT_FAILED,
           DomainEventName.DELIVERY_SECURITY_DEPOSIT_REFUND_REQUESTED,
+          DomainEventName.DELIVERY_SECURITY_DEPOSIT_REFUND_PROCESSING,
           DomainEventName.DELIVERY_SECURITY_DEPOSIT_REFUNDED,
+          DomainEventName.DELIVERY_SECURITY_DEPOSIT_REFUND_FAILED,
           DomainEventName.DELIVERY_SECURITY_DEPOSIT_DISPUTED,
           DomainEventName.DELIVERY_WITHDRAWAL_REQUESTED,
           DomainEventName.DELIVERY_WITHDRAWAL_REJECTED,
@@ -673,12 +690,33 @@ export class EngagementService implements OnModuleInit {
   private async resolveVendorOwnerUserId(vendorId: string): Promise<string | null> {
     if (!vendorId) return null;
     try {
-      const col = this.notificationModel.db.collection('vendors');
-      const query = Types.ObjectId.isValid(vendorId)
-        ? { $or: [{ _id: new Types.ObjectId(vendorId) }, { _id: vendorId as unknown as Types.ObjectId }] }
+      const idQuery = Types.ObjectId.isValid(vendorId)
+        ? {
+            $or: [
+              { _id: new Types.ObjectId(vendorId) },
+              { _id: vendorId as unknown as Types.ObjectId },
+            ],
+          }
         : { _id: vendorId as unknown as Types.ObjectId };
-      const vendor = await col.findOne(query, { projection: { ownerUserId: 1 } });
-      return vendor?.ownerUserId ? String(vendor.ownerUserId) : null;
+
+      const vendor = await this.notificationModel.db
+        .collection('vendors')
+        .findOne(idQuery, { projection: { ownerUserId: 1 } });
+      if (vendor?.ownerUserId) return String(vendor.ownerUserId);
+
+      const sellerAcc = await this.notificationModel.db
+        .collection('seller_accounts')
+        .findOne(
+          { $or: [idQuery, { vendorId }] },
+          { projection: { ownerUserId: 1, userId: 1 } },
+        );
+      if (sellerAcc?.ownerUserId) return String(sellerAcc.ownerUserId);
+      if (sellerAcc?.userId) return String(sellerAcc.userId);
+
+      const ownerUser = await this.notificationModel.db
+        .collection('identity_users')
+        .findOne({ vendorId }, { projection: { _id: 1 } });
+      return ownerUser?._id ? String(ownerUser._id) : null;
     } catch {
       return null;
     }
@@ -688,10 +726,17 @@ export class EngagementService implements OnModuleInit {
     if (!partnerId) return null;
     try {
       const col = this.notificationModel.db.collection('logistics_delivery_partners');
-      const query = Types.ObjectId.isValid(partnerId)
-        ? { $or: [{ _id: new Types.ObjectId(partnerId) }, { _id: partnerId as unknown as Types.ObjectId }] }
-        : { _id: partnerId as unknown as Types.ObjectId };
-      const partner = await col.findOne(query, { projection: { userId: 1, ownerUserId: 1 } });
+      const orClauses: Record<string, unknown>[] = [
+        { _id: partnerId as unknown as Types.ObjectId },
+        { userId: partnerId },
+      ];
+      if (Types.ObjectId.isValid(partnerId)) {
+        orClauses.unshift({ _id: new Types.ObjectId(partnerId) });
+      }
+      const partner = await col.findOne(
+        { $or: orClauses },
+        { projection: { userId: 1, ownerUserId: 1 } },
+      );
       return partner?.userId
         ? String(partner.userId)
         : partner?.ownerUserId
@@ -996,10 +1041,11 @@ export class EngagementService implements OnModuleInit {
     throwOnFailure = false,
   ): Promise<void> {
     if (!this.mailTransporter) {
-      const msg = 'Email SMTP service is not configured. Check SMTP_HOST/SMTP_USER/SMTP_PASS.';
-      this.logger.warn(msg);
+      this.logger.warn('Email SMTP service is not configured. Check SMTP_HOST/SMTP_USER/SMTP_PASS.');
       if (throwOnFailure) {
-        throw new ServiceUnavailableException(msg);
+        throw new ServiceUnavailableException(
+          'Unable to send the verification email right now. Please try again in a few minutes.',
+        );
       }
       return;
     }
@@ -1036,13 +1082,8 @@ export class EngagementService implements OnModuleInit {
       const errMsg = (err as Error).message;
       this.logger.warn(`Email OTP delivery failed (${errMsg})`);
       if (throwOnFailure) {
-        const isAuthRejected = /535|Invalid login|BadCredentials|EAUTH|Username and Password not accepted/i.test(
-          errMsg,
-        );
         throw new ServiceUnavailableException(
-          isAuthRejected
-            ? 'Email verification service cannot authenticate with the configured Gmail SMTP account. Update SMTP_USER and a valid 16-character Gmail App Password (SMTP_PASS) in Backend/.env.'
-            : `Failed to send OTP email via SMTP: ${errMsg}`,
+          'Unable to send the verification email right now. Please try again in a few minutes.',
         );
       }
     }
@@ -1264,8 +1305,118 @@ export class EngagementService implements OnModuleInit {
       typeof payload.orderNumber === 'string' && payload.orderNumber
         ? ` (${payload.orderNumber})`
         : '';
-    const title = customTemplate?.titleTemplate || `${defaultMsg.title}${orderNumSuffix}`;
-    const body = customTemplate?.bodyTemplate || defaultMsg.body;
+    const modProductName =
+      typeof payload.productName === 'string' && payload.productName.trim()
+        ? sanitizePlainText(payload.productName)
+        : '';
+    const modProductSku =
+      typeof payload.sku === 'string' && payload.sku.trim()
+        ? sanitizePlainText(payload.sku)
+        : '';
+    const modReason =
+      typeof payload.reason === 'string' && payload.reason.trim()
+        ? sanitizePlainText(payload.reason)
+        : '';
+    const modStatus =
+      typeof payload.status === 'string' ? payload.status.trim().toUpperCase() : '';
+
+    let dynamicTitle = `${defaultMsg.title}${orderNumSuffix}`;
+    let dynamicBody = defaultMsg.body;
+    let description: string | null = null;
+
+    if (eventName === DomainEventName.PRODUCT_REJECTED) {
+      const isSuspended = modStatus === 'SUSPENDED';
+      const actionVerb = isSuspended ? 'suspended' : 'rejected';
+      const productLabel = modProductName
+        ? `"${modProductName}"${modProductSku ? ` (SKU: ${modProductSku})` : ''}`
+        : 'Your product listing';
+      dynamicTitle = isSuspended
+        ? modProductName
+          ? `Product Suspended: ${modProductName}`
+          : 'Product Listing Suspended'
+        : modProductName
+          ? `Product Rejected: ${modProductName}`
+          : 'Product Rejected';
+      dynamicBody = modReason
+        ? `${productLabel} was ${actionVerb} by admin. Reason: ${modReason}`
+        : `${productLabel} was ${actionVerb} during admin review. Open Seller Products to view details.`;
+      if (modReason) {
+        description = `Rejection Reason: ${modReason}\nPlease update the product listing and save your changes to resubmit for moderation.`;
+      }
+    } else if (eventName === DomainEventName.PRODUCT_APPROVED && modProductName) {
+      dynamicTitle = `Product Approved: ${modProductName}`;
+      dynamicBody = `Your product "${modProductName}"${modProductSku ? ` (SKU: ${modProductSku})` : ''} passed admin review and is now live on Samik Shopping.`;
+    } else if (eventName === DomainEventName.DELIVERY_KYC_STATUS_CHANGED) {
+      const catLabel =
+        typeof payload.rejectionCategoryLabel === 'string' && payload.rejectionCategoryLabel.trim()
+          ? sanitizePlainText(payload.rejectionCategoryLabel)
+          : '';
+      if (modStatus === 'REJECTED') {
+        dynamicTitle = 'Delivery Application Rejected';
+        dynamicBody = modReason
+          ? `Your delivery rider application has been rejected${catLabel ? ` (${catLabel})` : ''}. Reason: ${modReason}`
+          : 'Your delivery rider application has been rejected. Open the Delivery Partner App to review details and any security deposit refund status.';
+        if (modReason) {
+          description = `${catLabel ? `Category: ${catLabel}\n` : ''}Reason: ${modReason}`;
+        }
+      } else if (modStatus === 'APPROVED' || modStatus === 'ACTIVE') {
+        dynamicTitle = 'Delivery Application Approved';
+        dynamicBody =
+          'Your delivery partner application was approved. Complete any required security deposit to start receiving orders.';
+      }
+    } else if (eventName === DomainEventName.DELIVERY_SECURITY_DEPOSIT_REFUND_REQUESTED) {
+      const amt = Number(payload.requestedAmount || 0);
+      const refundCode = typeof payload.refundCode === 'string' ? payload.refundCode : '';
+      const refundStatus = typeof payload.status === 'string' ? payload.status : 'REFUND_PENDING';
+      if (refundStatus === 'NOT_ELIGIBLE') {
+        dynamicTitle = 'Security Deposit Refund Blocked';
+        dynamicBody = `Deposit refund verification${refundCode ? ` (${refundCode})` : ''} found unresolved COD or delivery liabilities against${amt > 0 ? ` NPR ${amt.toFixed(2)}` : ' your deposit'}.`;
+      } else {
+        dynamicTitle =
+          refundStatus === 'MANUAL_REFUND_REQUIRED'
+            ? 'Security Deposit Refund Queued (Manual Review)'
+            : 'Security Deposit Refund Request Created';
+        dynamicBody = `Your security deposit refund request${refundCode ? ` (${refundCode})` : ''} for NPR ${amt.toFixed(2)} has been created${refundStatus === 'MANUAL_REFUND_REQUIRED' ? ' for verified bank/wallet transfer' : ''}.`;
+      }
+    } else if (eventName === DomainEventName.DELIVERY_SECURITY_DEPOSIT_REFUND_PROCESSING) {
+      const amt = Number(payload.requestedAmount || 0);
+      const refundCode = typeof payload.refundCode === 'string' ? payload.refundCode : '';
+      const gw =
+        typeof payload.gateway === 'string' && payload.gateway.trim()
+          ? sanitizePlainText(payload.gateway)
+          : 'payment gateway';
+      dynamicTitle = 'Security Deposit Refund Processing';
+      dynamicBody = `Your security deposit refund${refundCode ? ` (${refundCode})` : ''} of NPR ${amt.toFixed(2)} is now processing via ${gw}.`;
+    } else if (eventName === DomainEventName.DELIVERY_SECURITY_DEPOSIT_REFUNDED) {
+      const amt = Number(payload.approvedAmount || payload.requestedAmount || 0);
+      const ref =
+        typeof payload.refundReference === 'string' && payload.refundReference.trim()
+          ? sanitizePlainText(payload.refundReference)
+          : '';
+      const refundCode = typeof payload.refundCode === 'string' ? payload.refundCode : '';
+      dynamicTitle = 'Security Deposit Refund Completed';
+      dynamicBody = `Your security deposit refund${refundCode ? ` (${refundCode})` : ''} of NPR ${amt.toFixed(2)} has been completed${ref ? ` (Ref: ${ref})` : ''}.`;
+    } else if (eventName === DomainEventName.DELIVERY_SECURITY_DEPOSIT_REFUND_FAILED) {
+      const amt = Number(payload.requestedAmount || 0);
+      const refundCode = typeof payload.refundCode === 'string' ? payload.refundCode : '';
+      const failReason =
+        typeof payload.failureReason === 'string' && payload.failureReason.trim()
+          ? sanitizePlainText(payload.failureReason)
+          : '';
+      dynamicTitle = 'Security Deposit Refund Failed';
+      dynamicBody = `Your security deposit refund${refundCode ? ` (${refundCode})` : ''} for NPR ${amt.toFixed(2)} failed${failReason ? `: ${failReason}` : ''}. Finance review is queued for retry or manual transfer.`;
+    }
+
+    const title = customTemplate?.titleTemplate || dynamicTitle;
+    let body = customTemplate?.bodyTemplate || dynamicBody;
+    if (
+      customTemplate?.bodyTemplate &&
+      eventName === DomainEventName.PRODUCT_REJECTED &&
+      modReason &&
+      !customTemplate.bodyTemplate.includes(modReason)
+    ) {
+      body = `${customTemplate.bodyTemplate} Reason: ${modReason}`;
+    }
     const category = mapEventCategoryFromName(
       eventName,
       typeof payload.category === 'string' ? payload.category : null,
@@ -1283,6 +1434,9 @@ export class EngagementService implements OnModuleInit {
       }
       if (typeof payload.orderId === 'string' && payload.orderId) {
         return { type: 'ORDER', id: payload.orderId };
+      }
+      if (typeof payload.productId === 'string' && payload.productId) {
+        return { type: 'PRODUCT', id: payload.productId };
       }
       if (typeof payload.ticketId === 'string' && payload.ticketId) {
         return { type: 'SUPPORT_TICKET', id: payload.ticketId };
@@ -1303,11 +1457,15 @@ export class EngagementService implements OnModuleInit {
 
       if (!candidateUrl) {
         if (upperRole === UserRole.DELIVERY_PARTNER) {
-          if (typeof payload.deliveryId === 'string' && payload.deliveryId) {
+          if (eventName === DomainEventName.DELIVERY_KYC_STATUS_CHANGED) {
+            candidateUrl = '/onboarding/application-status';
+          } else if (eventName.includes('security_deposit') || eventName.includes('deposit')) {
+            candidateUrl = '/wallet/security-deposit';
+          } else if (typeof payload.deliveryId === 'string' && payload.deliveryId) {
             candidateUrl = `/orders/${payload.deliveryId}`;
           } else if (typeof payload.ticketId === 'string' && payload.ticketId) {
             candidateUrl = `/support/${payload.ticketId}`;
-          } else if (eventName.includes('payout') || eventName.includes('earning') || eventName.includes('deposit')) {
+          } else if (eventName.includes('payout') || eventName.includes('earning')) {
             candidateUrl = '/wallet';
           } else {
             candidateUrl = '/notifications';
@@ -1317,6 +1475,8 @@ export class EngagementService implements OnModuleInit {
             candidateUrl = `/seller/orders/${payload.suborderId}`;
           } else if (typeof payload.orderId === 'string' && payload.orderId) {
             candidateUrl = '/seller/orders';
+          } else if (typeof payload.productId === 'string' && payload.productId) {
+            candidateUrl = `/seller/products/edit/${payload.productId}`;
           } else {
             candidateUrl = '/seller/notifications';
           }
@@ -1388,6 +1548,7 @@ export class EngagementService implements OnModuleInit {
             eventId,
             title,
             body,
+            description,
             category,
             priority: typeof payload.priority === 'string' ? payload.priority : 'NORMAL',
             actionUrl,
@@ -1825,12 +1986,29 @@ export class EngagementService implements OnModuleInit {
   }
 
   async createTicket(user: RequestUserContext, dto: CreateSupportTicketDto) {
+    const subject = String(dto.subject || '').trim();
+    const description = String(dto.description || '').trim();
+    const category = String(dto.category || 'GENERAL').trim().toUpperCase();
+    if (subject.length < 4) {
+      throw new BadRequestException('Subject must be at least 4 characters long.');
+    }
+    if (description.length < 5) {
+      throw new BadRequestException('Description must be at least 5 characters long.');
+    }
+
     const requesterType =
       user.role === UserRole.VENDOR
         ? 'VENDOR'
         : user.role === UserRole.DELIVERY_PARTNER
           ? 'DELIVERY_PARTNER'
           : 'CUSTOMER';
+
+    const departmentCode =
+      requesterType === 'VENDOR'
+        ? 'SELLER_SUPPORT'
+        : requesterType === 'DELIVERY_PARTNER'
+          ? 'DELIVERY_SUPPORT'
+          : 'CUSTOMER_SUPPORT';
 
     const priority = dto.priority ?? 'MEDIUM';
     const slaHours = priority === 'EMERGENCY' ? 1 : priority === 'HIGH' ? 4 : 24;
@@ -1839,10 +2017,12 @@ export class EngagementService implements OnModuleInit {
       ticketNumber: `TKT-${randomUUID().slice(0, 8).toUpperCase()}`,
       requesterId: user.userId,
       requesterType,
-      orderId: dto.orderId ?? null,
-      category: dto.category,
-      subject: dto.subject,
-      description: dto.description,
+      requesterRole: user.role,
+      departmentCode,
+      orderId: dto.orderId?.trim() || null,
+      category: category || 'GENERAL',
+      subject,
+      description,
       attachments: dto.attachments ?? [],
       priority,
       status: priority === 'EMERGENCY' ? 'ESCALATED' : 'OPEN',
@@ -2378,5 +2558,66 @@ export class EngagementService implements OnModuleInit {
     q.answeredAt = new Date();
     q.status = 'ANSWERED';
     return q.save();
+  }
+
+  /**
+   * Subscribes a normalized email address to storefront flash deal updates,
+   * rejecting active duplicate subscriptions with HTTP 409 Conflict.
+   */
+  async subscribeNewsletter(dto: SubscribeNewsletterDto, ipAddress?: string | null) {
+    if (!this.newsletterModel) {
+      throw new BadRequestException('Newsletter subscription service is unavailable');
+    }
+
+    const normalizedEmail = (dto.email || '').trim().toLowerCase();
+    if (!normalizedEmail) {
+      throw new BadRequestException('Please enter a valid email address.');
+    }
+
+    const source = dto.source?.trim() || 'website_footer';
+    const duplicateError = {
+      message: 'This email is already subscribed. Please use another email address.',
+      errorCode: 'NEWSLETTER_ALREADY_SUBSCRIBED',
+    };
+
+    const existing = await this.newsletterModel.findOne({ email: normalizedEmail }).exec();
+    if (existing && existing.status !== 'UNSUBSCRIBED') {
+      throw new ConflictException(duplicateError);
+    }
+
+    let record: NewsletterSubscriptionDocument;
+    if (existing) {
+      existing.status = 'SUBSCRIBED';
+      existing.source = source;
+      existing.ipAddress = ipAddress ?? existing.ipAddress ?? null;
+      existing.subscribedAt = new Date();
+      record = await existing.save();
+    } else {
+      try {
+        record = await this.newsletterModel.create({
+          email: normalizedEmail,
+          status: 'SUBSCRIBED',
+          source,
+          ipAddress: ipAddress ?? null,
+          subscribedAt: new Date(),
+        });
+      } catch (error: unknown) {
+        const mongoCode =
+          typeof error === 'object' && error !== null && 'code' in error
+            ? (error as { code?: number }).code
+            : undefined;
+        if (mongoCode === 11000) {
+          throw new ConflictException(duplicateError);
+        }
+        throw error;
+      }
+    }
+
+    return {
+      subscribed: true,
+      email: record.email,
+      subscribedAt: record.subscribedAt,
+      message: 'Subscribed to Samik Shopping flash deals!',
+    };
   }
 }

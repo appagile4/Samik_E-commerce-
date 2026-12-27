@@ -277,6 +277,14 @@ export class LogisticsService {
   async setOnlineStatus(userId: string, isOnline: boolean) {
     const partner = await this.partnerModel.findOne({ userId });
     if (!partner) throw new NotFoundException('Delivery partner profile not found');
+    if (partner.status === DeliveryPartnerStatus.REJECTED) {
+      throw new ForbiddenException({
+        message:
+          partner.rejectionReason ||
+          'Your delivery rider application has been rejected. Open Application Status for details.',
+        errorCode: 'PARTNER_APPLICATION_REJECTED',
+      });
+    }
     if (
       partner.status !== DeliveryPartnerStatus.APPROVED &&
       partner.status !== DeliveryPartnerStatus.ACTIVE
@@ -816,6 +824,14 @@ export class LogisticsService {
 
   async acceptAssignment(userId: string, deliveryId: string) {
     const partner = await this.partnerModel.findOne({ userId });
+    if (partner?.status === DeliveryPartnerStatus.REJECTED) {
+      throw new ForbiddenException({
+        message:
+          partner.rejectionReason ||
+          'Your delivery rider application has been rejected and cannot accept deliveries.',
+        errorCode: 'PARTNER_APPLICATION_REJECTED',
+      });
+    }
     if (
       !partner ||
       (partner.status !== DeliveryPartnerStatus.APPROVED &&

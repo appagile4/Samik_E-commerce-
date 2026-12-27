@@ -12,11 +12,15 @@ import {
   IsString,
   Length,
   Matches,
+  MaxLength,
   Min,
+  MinLength,
+  ValidateIf,
 } from 'class-validator';
 import {
   ALL_DELIVERY_VEHICLE_CATEGORIES,
   DeliveryPartnerStatus,
+  DeliveryRejectionCategory,
   NEPAL_DEFAULTS,
 } from '@app/common';
 import { IsNepalPhone } from '@app/validation';
@@ -71,9 +75,19 @@ export class ReviewPartnerDto {
   @IsEnum(DeliveryPartnerStatus)
   status!: DeliveryPartnerStatus;
 
+  @ApiPropertyOptional({ enum: DeliveryRejectionCategory })
+  @ValidateIf((o: ReviewPartnerDto) => o.status === DeliveryPartnerStatus.REJECTED)
+  @IsEnum(DeliveryRejectionCategory, {
+    message: 'Please select a valid rejection category.',
+  })
+  rejectionCategory?: DeliveryRejectionCategory;
+
   @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
+  @ValidateIf((o: ReviewPartnerDto) => o.status === DeliveryPartnerStatus.REJECTED)
+  @IsString({ message: 'Rejection reason must be valid text.' })
+  @IsNotEmpty({ message: 'Rejection reason is required when rejecting a delivery rider.' })
+  @MinLength(5, { message: 'Rejection reason must be at least 5 characters long.' })
+  @MaxLength(1000, { message: 'Rejection reason cannot exceed 1000 characters.' })
   reason?: string;
 
   @ApiPropertyOptional()
@@ -110,6 +124,43 @@ export class ReviewPartnerDto {
   @IsOptional()
   @IsArray()
   documentDecisions?: Array<{ docType: string; verified: boolean; note?: string }>;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  idempotencyKey?: string;
+}
+
+export class RejectDeliveryPartnerDto {
+  @ApiProperty({ enum: DeliveryRejectionCategory })
+  @IsEnum(DeliveryRejectionCategory, {
+    message: 'Please select a valid rejection category.',
+  })
+  rejectionCategory!: DeliveryRejectionCategory;
+
+  @ApiProperty({ example: 'Submitted citizenship document photo is blurred and unreadable.' })
+  @IsString({ message: 'Rejection reason must be valid text.' })
+  @IsNotEmpty({ message: 'Rejection reason is required.' })
+  @MinLength(5, { message: 'Rejection reason must be at least 5 characters long.' })
+  @MaxLength(1000, { message: 'Rejection reason cannot exceed 1000 characters.' })
+  reason!: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(1000)
+  internalRemarks?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsArray()
+  documentDecisions?: Array<{ docType: string; verified: boolean; note?: string }>;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  idempotencyKey?: string;
 }
 
 export class UpdatePartnerLocationDto {

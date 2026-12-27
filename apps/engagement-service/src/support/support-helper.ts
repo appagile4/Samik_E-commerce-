@@ -142,3 +142,61 @@ export function csvCell(value: unknown): string {
   const str = String(value ?? '').replace(/"/g, '""');
   return `"${str}"`;
 }
+
+export function escapeSupportRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function buildKnowledgeBaseUpsertFields(
+  dto: {
+    slug?: string;
+    title: string;
+    summary: string;
+    content: string;
+    audience: string;
+    departmentCode?: string;
+    category?: string;
+    tags?: string[];
+    steps?: string[];
+    replyTemplate?: string;
+    escalationCriteria?: string;
+    slaHint?: string;
+    isPublished?: boolean;
+  },
+  actorId: string,
+  forcedDepartmentCode?: string,
+) {
+  const slug = (
+    dto.slug?.trim() ||
+    dto.title
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '') ||
+    `kb-${Date.now()}`
+  ).slice(0, 96);
+
+  const normalizedDept = forcedDepartmentCode
+    ? normalizeSupportDepartmentCode(forcedDepartmentCode)
+    : dto.departmentCode
+      ? normalizeSupportDepartmentCode(dto.departmentCode)
+      : undefined;
+
+  return {
+    slug,
+    setFields: {
+      title: dto.title.trim(),
+      summary: dto.summary.trim(),
+      content: dto.content.trim(),
+      audience: dto.audience,
+      ...(normalizedDept ? { departmentCode: normalizedDept } : {}),
+      category: (dto.category || 'GENERAL').trim().toUpperCase(),
+      tags: (dto.tags ?? []).map((t) => String(t).trim()).filter(Boolean).slice(0, 20),
+      steps: (dto.steps ?? []).map((s) => String(s).trim()).filter(Boolean).slice(0, 15),
+      replyTemplate: (dto.replyTemplate || '').trim(),
+      escalationCriteria: (dto.escalationCriteria || '').trim(),
+      slaHint: (dto.slaHint || '').trim(),
+      isPublished: dto.isPublished ?? true,
+      updatedBy: actorId,
+    },
+  };
+}

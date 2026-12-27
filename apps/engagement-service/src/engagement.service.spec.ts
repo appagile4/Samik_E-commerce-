@@ -245,7 +245,40 @@ describe('EngagementService (Support Internal Note Isolation & IDOR)', () => {
         UserRole.CUSTOMER,
       ),
     ).toBe(false);
-    const filter = buildNotificationRoleFilter(UserRole.CUSTOMER);
-    expect(Array.isArray(filter.$and)).toBe(true);
+    // 4. Product rejection sends notification with product name and exact reason ONLY to product owner seller
+    createdNotifs.length = 0;
+    emitToUser.mockClear();
+    await service.processNotificationEvent('evt-prod-rej-1', DomainEventName.PRODUCT_REJECTED, {
+      productId: 'prod-xyz',
+      productName: 'Himalayan Coffee 500g',
+      sku: 'COF-500',
+      vendorId,
+      status: 'REJECTED',
+      reason: 'Blurred packaging photo and missing expiry date.',
+    });
+
+    expect(createdNotifs).toHaveLength(1);
+    expect(createdNotifs[0]).toMatchObject({
+      userId: sellerUserId,
+      recipientRole: UserRole.VENDOR,
+      relatedEntityType: 'PRODUCT',
+      relatedEntityId: 'prod-xyz',
+      targetApp: 'SELLER_PANEL',
+      deepLink: '/seller/products/edit/prod-xyz',
+      title: 'Product Rejected: Himalayan Coffee 500g',
+    });
+    expect(String(createdNotifs[0].body)).toContain('Blurred packaging photo and missing expiry date.');
+    expect(String(createdNotifs[0].body)).toContain('Himalayan Coffee 500g');
+    expect(String(createdNotifs[0].description)).toContain(
+      'Blurred packaging photo and missing expiry date.',
+    );
+    expect(emitToUser).toHaveBeenCalledWith(
+      sellerUserId,
+      'notification',
+      expect.objectContaining({
+        userId: sellerUserId,
+        title: 'Product Rejected: Himalayan Coffee 500g',
+      }),
+    );
   });
 });

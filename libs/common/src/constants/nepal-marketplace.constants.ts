@@ -370,6 +370,35 @@ export enum DeliveryPartnerStatus {
   DEACTIVATED = 'DEACTIVATED',
 }
 
+export enum DeliveryRejectionCategory {
+  DOCUMENT_VERIFICATION_FAILED = 'DOCUMENT_VERIFICATION_FAILED',
+  IDENTITY_VERIFICATION_FAILED = 'IDENTITY_VERIFICATION_FAILED',
+  INVALID_INFORMATION = 'INVALID_INFORMATION',
+  VEHICLE_VERIFICATION_FAILED = 'VEHICLE_VERIFICATION_FAILED',
+  ELIGIBILITY_CRITERIA_NOT_MET = 'ELIGIBILITY_CRITERIA_NOT_MET',
+  FRAUDULENT_INFORMATION = 'FRAUDULENT_INFORMATION',
+  OTHER = 'OTHER',
+}
+
+export const DELIVERY_REJECTION_CATEGORY_LABELS: Record<DeliveryRejectionCategory, string> = {
+  [DeliveryRejectionCategory.DOCUMENT_VERIFICATION_FAILED]: 'Document Verification Failed',
+  [DeliveryRejectionCategory.IDENTITY_VERIFICATION_FAILED]: 'Identity Verification Failed',
+  [DeliveryRejectionCategory.INVALID_INFORMATION]: 'Invalid Information',
+  [DeliveryRejectionCategory.VEHICLE_VERIFICATION_FAILED]: 'Vehicle Verification Failed',
+  [DeliveryRejectionCategory.ELIGIBILITY_CRITERIA_NOT_MET]: 'Eligibility Criteria Not Met',
+  [DeliveryRejectionCategory.FRAUDULENT_INFORMATION]: 'Fraudulent Information',
+  [DeliveryRejectionCategory.OTHER]: 'Other',
+};
+
+export enum DeliveryDepositRefundStatus {
+  NOT_ELIGIBLE = 'NOT_ELIGIBLE',
+  REFUND_PENDING = 'REFUND_PENDING',
+  REFUND_PROCESSING = 'REFUND_PROCESSING',
+  REFUND_COMPLETED = 'REFUND_COMPLETED',
+  REFUND_FAILED = 'REFUND_FAILED',
+  MANUAL_REFUND_REQUIRED = 'MANUAL_REFUND_REQUIRED',
+}
+
 export enum DeliveryStatus {
   CREATED = 'CREATED',
   SEARCHING_PARTNER = 'SEARCHING_PARTNER',
@@ -780,6 +809,9 @@ export function buildPortalAccessDeniedMessage(
   }
 
   const roleLabel = getRoleDisplayName(role, supportDepartment);
+  if (isSupportPortalRole(role)) {
+    return `This account belongs to ${roleLabel}. Please use the ${roleLabel} Login.`;
+  }
   return `This account is registered as a ${roleLabel}. Please use the ${roleLabel} Login.`;
 }
 

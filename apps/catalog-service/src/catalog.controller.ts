@@ -1,7 +1,7 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { CurrentUser, Public } from '@app/authentication';
-import { Permissions, Roles } from '@app/authorization';
+import { AnyPermission, Permissions, Roles } from '@app/authorization';
 import { Permission, RequestUserContext, UserRole } from '@app/common';
 import { CatalogService } from './catalog.service';
 import {
@@ -218,10 +218,14 @@ export class CatalogController {
   }
 
   @ApiBearerAuth()
-  @Permissions(Permission.PRODUCTS_APPROVE)
+  @AnyPermission(Permission.PRODUCTS_APPROVE, Permission.PRODUCTS_MODERATE)
   @Patch('products/:productId/moderation')
   @ApiOperation({ summary: 'Superadmin/Moderator approve, reject, or suspend product listing' })
-  moderate(@Param('productId') productId: string, @Body() dto: ModerateProductDto) {
-    return this.catalogService.moderateProduct(productId, dto);
+  moderate(
+    @Param('productId') productId: string,
+    @Body() dto: ModerateProductDto,
+    @CurrentUser() user: RequestUserContext,
+  ) {
+    return this.catalogService.moderateProduct(productId, dto, user);
   }
 }

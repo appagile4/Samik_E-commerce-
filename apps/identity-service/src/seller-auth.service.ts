@@ -328,7 +328,7 @@ export class SellerAuthService {
         'email fullName phone role emailVerified phoneVerified vendorId sellerOnboardingStatus isSuspended isActive',
       )
       .lean();
-    if (!user) throw new NotFoundException('Seller identity not found');
+    if (!user) throw new NotFoundException('Seller account not found.');
     return {
       userId: String(user._id),
       email: user.email,
@@ -383,7 +383,7 @@ export class SellerAuthService {
     if (active && active.resendAvailableAt > now) {
       const waitSeconds = Math.ceil((active.resendAvailableAt.getTime() - now.getTime()) / 1000);
       throw new BadRequestException({
-        message: `Please wait ${waitSeconds}s before requesting another OTP`,
+        message: `Please wait ${waitSeconds} ${waitSeconds === 1 ? 'second' : 'seconds'} before requesting another verification code.`,
         errorCode: 'OTP_RESEND_COOLDOWN',
         retryAfterSeconds: waitSeconds,
       });
@@ -442,7 +442,7 @@ export class SellerAuthService {
 
     if (!record) {
       throw new BadRequestException({
-        message: 'No active OTP found; request a new verification code',
+        message: 'No active verification code was found. Please request a new code.',
         errorCode: 'OTP_NOT_FOUND',
       });
     }
@@ -450,7 +450,7 @@ export class SellerAuthService {
     if (record.expiresAt <= new Date()) {
       await this.otpModel.updateOne({ _id: record._id }, { $set: { consumed: true } });
       throw new BadRequestException({
-        message: 'OTP has expired',
+        message: 'Your verification code has expired. Please request a new code.',
         errorCode: 'OTP_EXPIRED',
       });
     }
@@ -458,7 +458,7 @@ export class SellerAuthService {
     if (record.attempts >= record.maxAttempts) {
       await this.otpModel.updateOne({ _id: record._id }, { $set: { consumed: true } });
       throw new BadRequestException({
-        message: 'Maximum OTP verification attempts (5) exceeded; request a new code',
+        message: 'Too many incorrect verification attempts. Please request a new code.',
         errorCode: 'OTP_MAX_ATTEMPTS',
       });
     }
@@ -472,6 +472,7 @@ export class SellerAuthService {
 
     if (!isValid) {
       const nextAttempts = record.attempts + 1;
+      const remainingAttempts = Math.max(0, record.maxAttempts - nextAttempts);
       await this.otpModel.updateOne(
         { _id: record._id },
         {
@@ -480,7 +481,7 @@ export class SellerAuthService {
         },
       );
       throw new UnauthorizedException({
-        message: `Invalid OTP code (${Math.max(0, record.maxAttempts - nextAttempts)} attempts left)`,
+        message: `Incorrect verification code (${remainingAttempts} ${remainingAttempts === 1 ? 'attempt' : 'attempts'} left).`,
         errorCode: 'INVALID_OTP',
       });
     }
@@ -655,7 +656,8 @@ export class SellerAuthService {
     }
 
     if (!response.ok && eventName === DomainEventName.OTP_REQUESTED) {
-      let detail = 'Failed to deliver OTP email via SMTP.';
+      let detail =
+        'Unable to send the verification email right now. Please try again in a few minutes.';
       try {
         const errJson = (await response.json()) as { message?: string | string[] };
         if (Array.isArray(errJson.message)) detail = errJson.message.join(', ');

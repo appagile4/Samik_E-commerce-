@@ -47,6 +47,19 @@ export class ReturnsReplacementsService {
   }
 
   async upsertReturnPolicy(admin: RequestUserContext, dto: UpsertReturnPolicyDto) {
+    if (
+      typeof dto.returnWindowDays !== 'number' ||
+      !Number.isFinite(dto.returnWindowDays) ||
+      !Number.isInteger(dto.returnWindowDays) ||
+      dto.returnWindowDays < 1 ||
+      dto.returnWindowDays > 365
+    ) {
+      throw new BadRequestException({
+        message: 'Return window must be a whole number between 1 and 365 days.',
+        errorCode: 'INVALID_RETURN_WINDOW_DAYS',
+      });
+    }
+
     await this.prisma.returnPolicyConfig.updateMany({
       where: {
         scopeType: dto.scopeType,
@@ -689,32 +702,32 @@ export class ReturnsReplacementsService {
   }
 
   async adminReturnsAndInspectionsQueue() {
-    const [returns, inspections, replacements, policies] = await Promise.all([
-      this.prisma.returnRequest.findMany({
-        include: {
-          orderItem: true,
-          inspection: true,
-          suborder: {
-            select: {
-              id: true,
-              suborderNumber: true,
-              vendorId: true,
-              order: { select: { id: true, orderNumber: true, paymentMethod: true } },
-            },
+    const returns = await this.prisma.returnRequest.findMany({
+      include: {
+        orderItem: true,
+        inspection: true,
+        suborder: {
+          select: {
+            id: true,
+            suborderNumber: true,
+            vendorId: true,
+            order: { select: { id: true, orderNumber: true, paymentMethod: true } },
           },
         },
-        orderBy: { createdAt: 'desc' },
-        take: 100,
-      }),
-      this.prisma.returnInspection.findMany({
-        orderBy: { inspectedAt: 'desc' },
-        take: 60,
-      }),
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 50,
+    });
+    const inspections = await this.prisma.returnInspection.findMany({
+      orderBy: { inspectedAt: 'desc' },
+      take: 40,
+    });
+    const [replacements, policies] = await Promise.all([
       this.prisma.replacementExchangeRequest.findMany({
         orderBy: { createdAt: 'desc' },
-        take: 60,
+        take: 40,
       }),
-      this.prisma.returnPolicyConfig.findMany({ orderBy: { createdAt: 'desc' }, take: 30 }),
+      this.prisma.returnPolicyConfig.findMany({ orderBy: { createdAt: 'desc' }, take: 20 }),
     ]);
     return { returns, inspections, replacements, policies };
   }

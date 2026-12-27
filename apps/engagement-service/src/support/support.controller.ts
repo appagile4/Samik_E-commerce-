@@ -326,8 +326,42 @@ export class SupportOpsController {
   @Roles(...SUPPORT_PORTAL_ROLES)
   @Get('portal/kb')
   @ApiOperation({ summary: 'List department and internal Knowledge Base guides' })
-  portalKb(@CurrentUser() user: RequestUserContext, @Query('search') search?: string) {
-    return this.ticketService.listPortalKnowledgeBase(user, search);
+  portalKb(
+    @CurrentUser() user: RequestUserContext,
+    @Query('search') search?: string,
+    @Query('category') category?: string,
+    @Query('audience') audience?: string,
+    @Query('sort') sort?: string,
+  ) {
+    return this.ticketService.listPortalKnowledgeBase(user, { search, category, audience, sort });
+  }
+
+  @ApiBearerAuth()
+  @Roles(...SUPPORT_PORTAL_ROLES)
+  @Put('portal/kb')
+  @ApiOperation({ summary: 'Create or update department Knowledge Base guide / SOP' })
+  portalUpsertKb(
+    @CurrentUser() user: RequestUserContext,
+    @Body() dto: UpsertKnowledgeBaseDto,
+    @Req() req: Request,
+  ) {
+    return this.ticketService.upsertPortalKnowledgeBase(dto, user, req.ip || '');
+  }
+
+  @ApiBearerAuth()
+  @Roles(...SUPPORT_PORTAL_ROLES)
+  @Post('portal/kb/:id/view')
+  @ApiOperation({ summary: 'Record Knowledge Base guide view' })
+  portalKbView(@CurrentUser() user: RequestUserContext, @Param('id') id: string) {
+    return this.ticketService.recordPortalKbView(user, id);
+  }
+
+  @ApiBearerAuth()
+  @Roles(...SUPPORT_PORTAL_ROLES)
+  @Post('portal/kb/:id/helpful')
+  @ApiOperation({ summary: 'Toggle helpful vote on a Knowledge Base guide' })
+  portalKbHelpful(@CurrentUser() user: RequestUserContext, @Param('id') id: string) {
+    return this.ticketService.togglePortalKbHelpful(user, id);
   }
 
   @ApiBearerAuth()

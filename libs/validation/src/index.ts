@@ -45,7 +45,7 @@ export function IsNepalPhone(validationOptions?: ValidationOptions) {
       target: object.constructor,
       propertyName,
       options: {
-        message: `${propertyName} must be a valid Nepal phone number (+977XXXXXXXXXX or 98/97XXXXXXXX)`,
+        message: 'Please enter a valid Nepal phone number (e.g. +97798XXXXXXXX or 98XXXXXXXX).',
         ...validationOptions,
       },
       validator: {
@@ -100,7 +100,8 @@ export function IsInternationalPhone(validationOptions?: ValidationOptions) {
       target: object.constructor,
       propertyName,
       options: {
-        message: `${propertyName} must be a valid phone number with country code (e.g. +97798XXXXXXXX or +9198XXXXXXXX)`,
+        message:
+          'Please enter a valid mobile number with country code (e.g. +97798XXXXXXXX or +9198XXXXXXXX).',
         ...validationOptions,
       },
       validator: {

@@ -21,8 +21,8 @@ export type DeliveryOtpPurpose =
 
 export class DeliveryRegisterDto {
   @ApiProperty({ example: 'Bikram Thapa' })
-  @IsString()
-  @MinLength(2)
+  @IsString({ message: 'Please enter your full name.' })
+  @MinLength(2, { message: 'Full name must be at least 2 characters long.' })
   fullName!: string;
 
   @ApiProperty({ example: '+9779801234567' })
@@ -30,18 +30,19 @@ export class DeliveryRegisterDto {
   mobile!: string;
 
   @ApiProperty({ example: 'bikram.delivery@example.com' })
-  @IsEmail()
+  @IsEmail({}, { message: 'Please enter a valid email address.' })
   email!: string;
 
   @ApiProperty({ example: 'DeliveryPass@2026' })
   @Matches(STRONG_PASSWORD_REGEX, {
-    message: 'Password must be 8-64 chars with uppercase, lowercase, number, and symbol',
+    message:
+      'Password must be 8–64 characters and include uppercase, lowercase, number, and symbol.',
   })
   password!: string;
 
   @ApiProperty({ example: 'DeliveryPass@2026' })
-  @IsString()
-  @IsNotEmpty()
+  @IsString({ message: 'Please confirm your password.' })
+  @IsNotEmpty({ message: 'Please confirm your password.' })
   confirmPassword!: string;
 
   @ApiPropertyOptional({ example: 'Android 15 / Pixel 8' })
@@ -52,12 +53,12 @@ export class DeliveryRegisterDto {
 
 export class DeliverySendOtpDto {
   @ApiProperty({ enum: ['MOBILE', 'EMAIL'], default: 'MOBILE' })
-  @IsEnum(['MOBILE', 'EMAIL'])
+  @IsEnum(['MOBILE', 'EMAIL'], { message: 'Please select Mobile or Email verification.' })
   channel: DeliveryOtpChannel = 'MOBILE';
 
   @ApiProperty({ example: '+9779801234567' })
-  @IsString()
-  @IsNotEmpty()
+  @IsString({ message: 'Please enter your mobile number or email address.' })
+  @IsNotEmpty({ message: 'Please enter your mobile number or email address.' })
   target!: string;
 
   @ApiPropertyOptional({
@@ -71,18 +72,18 @@ export class DeliverySendOtpDto {
 
 export class DeliveryVerifyOtpDto {
   @ApiProperty({ enum: ['MOBILE', 'EMAIL'], default: 'MOBILE' })
-  @IsEnum(['MOBILE', 'EMAIL'])
+  @IsEnum(['MOBILE', 'EMAIL'], { message: 'Please select Mobile or Email verification.' })
   channel: DeliveryOtpChannel = 'MOBILE';
 
   @ApiProperty({ example: '+9779801234567' })
-  @IsString()
-  @IsNotEmpty()
+  @IsString({ message: 'Please enter your mobile number or email address.' })
+  @IsNotEmpty({ message: 'Please enter your mobile number or email address.' })
   target!: string;
 
   @ApiProperty({ example: '482910' })
-  @IsString()
-  @Length(6, 6)
-  @Matches(/^\d{6}$/, { message: 'OTP must be a 6-digit numeric code' })
+  @IsString({ message: 'Please enter the 6-digit verification code.' })
+  @Length(6, 6, { message: 'Verification code must be 6 digits.' })
+  @Matches(/^\d{6}$/, { message: 'Verification code must contain 6 digits.' })
   otp!: string;
 
   @ApiPropertyOptional({
@@ -107,7 +108,7 @@ export class DeliveryLoginDto {
 
   @ApiPropertyOptional({ example: 'bikram.delivery@example.com' })
   @IsOptional()
-  @IsEmail()
+  @IsEmail({}, { message: 'Please enter a valid email address.' })
   email?: string;
 
   @ApiPropertyOptional({ example: '+9779801234567' })
@@ -116,8 +117,8 @@ export class DeliveryLoginDto {
   mobile?: string;
 
   @ApiProperty({ example: 'DeliveryPass@2026' })
-  @IsString()
-  @IsNotEmpty()
+  @IsString({ message: 'Please enter your password.' })
+  @IsNotEmpty({ message: 'Please enter your password.' })
   password!: string;
 
   @ApiPropertyOptional()
@@ -128,37 +129,38 @@ export class DeliveryLoginDto {
 
 export class DeliveryRefreshDto {
   @ApiProperty()
-  @IsString()
-  @IsNotEmpty()
+  @IsString({ message: 'Session verification is required. Please sign in again.' })
+  @IsNotEmpty({ message: 'Session verification is required. Please sign in again.' })
   refreshToken!: string;
 }
 
 export class DeliveryForgotPasswordDto {
   @ApiProperty({ example: '+9779801234567 or bikram.delivery@example.com' })
-  @IsString()
-  @IsNotEmpty()
+  @IsString({ message: 'Please enter your registered email address or mobile number.' })
+  @IsNotEmpty({ message: 'Please enter your registered email address or mobile number.' })
   identifier!: string;
 
   @ApiPropertyOptional({ enum: ['MOBILE', 'EMAIL'] })
   @IsOptional()
-  @IsEnum(['MOBILE', 'EMAIL'])
+  @IsEnum(['MOBILE', 'EMAIL'], { message: 'Please select Mobile or Email verification.' })
   channel?: DeliveryOtpChannel;
 }
 
 export class DeliveryResetPasswordDto {
   @ApiProperty()
-  @IsString()
-  @IsNotEmpty()
+  @IsString({ message: 'Your password reset session is missing or expired. Please request a new code.' })
+  @IsNotEmpty({ message: 'Your password reset session is missing or expired. Please request a new code.' })
   resetToken!: string;
 
   @ApiProperty({ example: 'NewStrongPass@2026' })
   @Matches(STRONG_PASSWORD_REGEX, {
-    message: 'Password must be 8-64 chars with uppercase, lowercase, number, and symbol',
+    message:
+      'Password must be 8–64 characters and include uppercase, lowercase, number, and symbol.',
   })
   password!: string;
 
   @ApiProperty({ example: 'NewStrongPass@2026' })
-  @IsString()
-  @IsNotEmpty()
+  @IsString({ message: 'Please confirm your new password.' })
+  @IsNotEmpty({ message: 'Please confirm your new password.' })
   confirmPassword!: string;
 }

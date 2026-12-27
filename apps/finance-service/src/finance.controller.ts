@@ -2,7 +2,7 @@ import { Body, Controller, Get, Headers, Ip, Param, Post, Put, Query } from '@ne
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { PayoutCycleType } from '@prisma/client';
 import { CurrentUser, InternalOnly, Public } from '@app/authentication';
-import { Permissions, Roles } from '@app/authorization';
+import { AnyPermission, Permissions, Roles } from '@app/authorization';
 import { PaymentMethod, Permission, RequestUserContext, UserRole } from '@app/common';
 import { CompensationAdsService } from './compensation-ads.service';
 import {
@@ -26,11 +26,16 @@ import {
 import {
   AdminRecordDepositDeductionDto,
   InitiateDepositPaymentDto,
+  InitiateDepositRefundDto,
+  ProcessRejectionDepositDto,
   RaiseDepositDisputeDto,
+  RecordManualDepositRefundDto,
   RequestDepositRefundDto,
+  RetryDepositRefundDto,
   ReviewDepositRefundDto,
   UpsertSecurityDepositConfigDto,
   VerifyDepositPaymentDto,
+  VerifyDepositRefundDto,
 } from './dto/security-deposit.dto';
 import { FinanceService } from './finance.service';
 import { LedgerSettlementService } from './ledger-settlement.service';
@@ -666,7 +671,7 @@ export class FinanceController {
   }
 
   @ApiBearerAuth()
-  @Permissions(Permission.SALARY_MANAGE)
+  @AnyPermission(Permission.SALARY_MANAGE, Permission.DELIVERY_MANAGE)
   @Get('admin/finance/security-deposits/configs')
   listSecurityDepositConfigs() {
     return this.securityDeposit.listConfigs();
@@ -683,7 +688,12 @@ export class FinanceController {
   }
 
   @ApiBearerAuth()
-  @Permissions(Permission.PAYOUTS_APPROVE)
+  @AnyPermission(
+    Permission.DELIVERY_MANAGE,
+    Permission.PAYMENTS_READ,
+    Permission.PAYOUTS_APPROVE,
+    Permission.REFUNDS_APPROVE,
+  )
   @Get('admin/finance/security-deposits/accounts')
   listSecurityDepositAccounts(
     @Query('status') status?: string,
@@ -694,7 +704,12 @@ export class FinanceController {
   }
 
   @ApiBearerAuth()
-  @Permissions(Permission.PAYOUTS_APPROVE)
+  @AnyPermission(
+    Permission.DELIVERY_MANAGE,
+    Permission.PAYMENTS_READ,
+    Permission.PAYOUTS_APPROVE,
+    Permission.REFUNDS_APPROVE,
+  )
   @Get('admin/finance/security-deposits/refund-requests')
   listSecurityDepositRefunds(
     @Query('status') status?: string,
@@ -709,7 +724,7 @@ export class FinanceController {
   }
 
   @ApiBearerAuth()
-  @Permissions(Permission.PAYOUTS_APPROVE)
+  @AnyPermission(Permission.PAYOUTS_APPROVE, Permission.REFUNDS_APPROVE)
   @Post('admin/finance/security-deposits/refund-requests/:requestId/review')
   reviewSecurityDepositRefund(
     @CurrentUser() admin: RequestUserContext,
@@ -717,6 +732,118 @@ export class FinanceController {
     @Body() dto: ReviewDepositRefundDto,
   ) {
     return this.securityDeposit.reviewRefundRequest(admin, requestId, dto);
+  }
+
+  @ApiBearerAuth()
+  @AnyPermission(
+    Permission.DELIVERY_MANAGE,
+    Permission.PAYMENTS_READ,
+    Permission.PAYOUTS_APPROVE,
+    Permission.REFUNDS_APPROVE,
+  )
+  @Get('admin/finance/security-deposits/eligibility/:partnerId')
+  getSecurityDepositRefundEligibility(@Param('partnerId') partnerId: string) {
+    return this.securityDeposit.getPartnerRefundEligibilitySummary(partnerId);
+  }
+
+  @ApiBearerAuth()
+  @AnyPermission(
+    Permission.DELIVERY_MANAGE,
+    Permission.PAYMENTS_READ,
+    Permission.PAYOUTS_APPROVE,
+    Permission.REFUNDS_APPROVE,
+  )
+  @Get('admin/finance/security-deposits/refunds')
+  listDepositRefundRequestsAdmin(
+    @Query('status') status?: string,
+    @Query('partnerId') partnerId?: string,
+    @Query('search') search?: string,
+    @Query('gateway') gateway?: string,
+    @Query('fromDate') fromDate?: string,
+    @Query('toDate') toDate?: string,
+    @Query('page') page?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.securityDeposit.listRefundRequestsAdmin({
+      status,
+      partnerId,
+      search,
+      gateway,
+      fromDate,
+      toDate,
+      page: Number(page || 1),
+      limit: Number(limit || 20),
+    });
+  }
+
+  @ApiBearerAuth()
+  @AnyPermission(
+    Permission.DELIVERY_MANAGE,
+    Permission.PAYMENTS_READ,
+    Permission.PAYOUTS_APPROVE,
+    Permission.REFUNDS_APPROVE,
+  )
+  @Get('admin/finance/security-deposits/refunds/:refundId')
+  getDepositRefundRequestDetail(@Param('refundId') refundId: string) {
+    return this.securityDeposit.getRefundRequestDetail(refundId);
+  }
+
+  @ApiBearerAuth()
+  @AnyPermission(Permission.PAYOUTS_APPROVE, Permission.REFUNDS_APPROVE)
+  @Post('admin/finance/security-deposits/refunds/:refundId/initiate')
+  initiateDepositRefund(
+    @CurrentUser() admin: RequestUserContext,
+    @Param('refundId') refundId: string,
+    @Body() dto: InitiateDepositRefundDto,
+  ) {
+    return this.securityDeposit.initiateDepositRefund(admin, refundId, dto);
+  }
+
+  @ApiBearerAuth()
+  @AnyPermission(Permission.PAYOUTS_APPROVE, Permission.REFUNDS_APPROVE)
+  @Post('admin/finance/security-deposits/refunds/:refundId/verify')
+  verifyDepositRefund(
+    @CurrentUser() admin: RequestUserContext,
+    @Param('refundId') refundId: string,
+    @Body() dto: VerifyDepositRefundDto,
+  ) {
+    return this.securityDeposit.verifyDepositRefund(admin, refundId, dto);
+  }
+
+  @ApiBearerAuth()
+  @AnyPermission(Permission.PAYOUTS_APPROVE, Permission.REFUNDS_APPROVE)
+  @Post('admin/finance/security-deposits/refunds/:refundId/retry')
+  retryFailedDepositRefund(
+    @CurrentUser() admin: RequestUserContext,
+    @Param('refundId') refundId: string,
+    @Body() dto: RetryDepositRefundDto,
+  ) {
+    return this.securityDeposit.retryFailedRefund(admin, refundId, dto);
+  }
+
+  @ApiBearerAuth()
+  @AnyPermission(Permission.PAYOUTS_APPROVE, Permission.REFUNDS_APPROVE)
+  @Post('admin/finance/security-deposits/refunds/:refundId/manual-complete')
+  recordManualDepositRefundCompletion(
+    @CurrentUser() admin: RequestUserContext,
+    @Param('refundId') refundId: string,
+    @Body() dto: RecordManualDepositRefundDto,
+  ) {
+    return this.securityDeposit.recordManualRefundCompletion(admin, refundId, dto);
+  }
+
+  @ApiBearerAuth()
+  @AnyPermission(
+    Permission.DELIVERY_MANAGE,
+    Permission.PAYOUTS_APPROVE,
+    Permission.REFUNDS_APPROVE,
+  )
+  @Post('admin/finance/security-deposits/refunds/:refundId/recheck-eligibility')
+  recheckDepositRefundEligibility(
+    @CurrentUser() admin: RequestUserContext,
+    @Param('refundId') refundId: string,
+  ) {
+    return this.securityDeposit.recheckRefundEligibility(admin, refundId);
   }
 
   @ApiBearerAuth()
@@ -737,6 +864,20 @@ export class FinanceController {
     @Body() body: { partnerId: string; vehicleType: string; notifyIfDue?: boolean },
   ) {
     return this.securityDeposit.syncPartnerDepositAccount(body);
+  }
+
+  @ApiBearerAuth()
+  @InternalOnly()
+  @Post('finance/internal/delivery-deposit/on-rider-rejected')
+  internalProcessRiderRejectedDeposit(@Body() dto: ProcessRejectionDepositDto) {
+    return this.securityDeposit.processRiderRejectionDeposit(dto);
+  }
+
+  @ApiBearerAuth()
+  @InternalOnly()
+  @Get('finance/internal/delivery-deposit/summary/:partnerId')
+  internalGetPartnerDepositSummary(@Param('partnerId') partnerId: string) {
+    return this.securityDeposit.getPartnerDepositSummary(partnerId);
   }
 
   @ApiBearerAuth()

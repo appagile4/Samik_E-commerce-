@@ -134,4 +134,31 @@ describe('ReturnsReplacementsService (Policies, Authoritative Quotes & Warehouse
     // Authoritative cap: 1000 - 10% restocking fee = 900.00
     expect(Number(ret.requestedAmount)).toBe(900);
   });
+
+  it('rejects invalid return window days (0, negative, or > 365) on policy upsert', async () => {
+    const prisma = {
+      returnPolicyConfig: {
+        updateMany: jest.fn(),
+        create: jest.fn(),
+      },
+    } as unknown as PrismaService;
+    const svc = new ReturnsReplacementsService(
+      prisma,
+      { get: jest.fn(), getOrThrow: jest.fn() } as unknown as ConfigService,
+      { publish: jest.fn() } as unknown as RabbitmqService,
+    );
+    const staffAdmin = {
+      userId: 'staff-1',
+      email: 'staff.admin1@shopixo.com.np',
+      role: UserRole.STAFF_ADMIN,
+      permissions: ['returns.manage'],
+    };
+
+    for (const invalidDays of [0, -1, 1000]) {
+      await expect(
+        svc.upsertReturnPolicy(staffAdmin, { scopeType: 'GLOBAL', returnWindowDays: invalidDays }),
+      ).rejects.toThrow();
+    }
+    expect(prisma.returnPolicyConfig.create).not.toHaveBeenCalled();
+  });
 });

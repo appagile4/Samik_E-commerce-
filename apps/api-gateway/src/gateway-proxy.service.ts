@@ -595,6 +595,13 @@ export const GATEWAY_ROUTE_TABLE: RouteTarget[] = [
     defaultUrl: 'http://localhost:3010',
     requiresAuth: true,
   },
+  {
+    prefix: '/api/v1/newsletter',
+    serviceName: 'engagement-service',
+    envUrlKey: 'ENGAGEMENT_SERVICE_URL',
+    defaultUrl: 'http://localhost:3010',
+    requiresAuth: false,
+  },
 ];
 
 @Injectable()
@@ -640,7 +647,7 @@ export class GatewayProxyService {
     const circuit = this.failureCounters.get(target.serviceName);
     if (circuit && circuit.openUntil > Date.now()) {
       throw new ServiceUnavailableException({
-        message: `Service ${target.serviceName} is temporarily unavailable (circuit open)`,
+        message: 'This service is temporarily unavailable. Please try again in a moment.',
         errorCode: 'UPSTREAM_CIRCUIT_OPEN',
       });
     }
@@ -702,7 +709,7 @@ export class GatewayProxyService {
 
       this.logger.error(`Proxy error to ${target.serviceName}: ${(err as Error).message}`);
       throw new ServiceUnavailableException({
-        message: `Upstream service ${target.serviceName} unreachable`,
+        message: 'Unable to reach this service right now. Please try again shortly.',
         errorCode: 'BAD_GATEWAY',
       });
     }
@@ -721,11 +728,22 @@ export class GatewayProxyService {
 
     const checks = await Promise.all(
       Array.from(uniqueServices.entries()).map(async ([service, baseUrl]) => {
+        const checkedAt = new Date().toISOString();
         try {
-          const res = await axios.get(`${baseUrl}/health`, { timeout: 2500 });
-          return { service, status: res.status === 200 ? 'UP' : 'DEGRADED' };
+          const res = await axios.get(`${baseUrl}/health`, {
+            timeout: 2500,
+            headers: {
+              'Cache-Control': 'no-cache, no-store',
+              Pragma: 'no-cache',
+            },
+          });
+          return {
+            service,
+            status: res.status === 200 ? 'UP' : 'DEGRADED',
+            checkedAt,
+          };
         } catch {
-          return { service, status: 'DOWN' };
+          return { service, status: 'DOWN', checkedAt };
         }
       }),
     );

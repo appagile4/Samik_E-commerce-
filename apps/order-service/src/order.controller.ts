@@ -1,7 +1,7 @@
 import { Body, Controller, Get, Headers, Param, Patch, Post, Put, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { CurrentUser, InternalOnly, Public } from '@app/authentication';
-import { Permissions, Roles } from '@app/authorization';
+import { AnyPermission, Permissions, Roles } from '@app/authorization';
 import { Permission, RequestUserContext, UserRole } from '@app/common';
 import { DomainEventName } from '@app/event-contracts';
 import {
@@ -169,7 +169,7 @@ export class OrderController {
     return this.returnsReplacements.listReturnPolicies();
   }
 
-  @Permissions(Permission.SETTINGS_UPDATE)
+  @AnyPermission(Permission.SETTINGS_UPDATE, Permission.RETURNS_MANAGE)
   @Put('admin/return-policies')
   @ApiOperation({ summary: 'Admin: Configure global/category/seller/product return policy' })
   upsertReturnPolicy(@CurrentUser() admin: RequestUserContext, @Body() dto: UpsertReturnPolicyDto) {
@@ -261,10 +261,12 @@ export class OrderController {
   @ApiOperation({ summary: 'Admin: List all orders with seller suborders & payment status' })
   adminListOrders(
     @Query('status') status?: string,
+    @Query('search') search?: string,
+    @Query('customerIds') customerIds?: string,
     @Query('page') page?: number,
     @Query('limit') limit?: number,
   ) {
-    return this.orderService.adminListOrders({ status, page, limit });
+    return this.orderService.adminListOrders({ status, search, customerIds, page, limit });
   }
 
   @Permissions(Permission.ORDERS_MANAGE)

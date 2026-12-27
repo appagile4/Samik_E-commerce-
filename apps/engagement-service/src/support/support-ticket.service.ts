@@ -9,13 +9,15 @@ import {
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { randomBytes } from 'crypto';
-import type { Model } from 'mongoose';
+import { type Model, Types } from 'mongoose';
+import { hasEffectivePermission } from '@app/authorization';
 import {
   isSupportPortalRole,
   normalizeSupportDepartmentCode,
   Permission,
   RequestUserContext,
   SupportDepartmentCode,
+  SupportStaffRole,
   TicketAccessScope,
   UserRole,
 } from '@app/common';
@@ -30,6 +32,7 @@ import {
   TicketConversationReplyDto,
   TicketInternalNoteDto,
   UpdateTicketWorkflowDto,
+  UpsertKnowledgeBaseDto,
 } from './support.dto';
 import {
   SupportAssignmentRecord,
@@ -55,6 +58,8 @@ import { SupportAuditNotifyService } from './support-audit-notify.service';
 import {
   assertSupportPermission,
   assertSupportStaffContext,
+  buildKnowledgeBaseUpsertFields,
+  escapeSupportRegex,
   getEffectiveTicketScope,
   sanitizeSupportAttachments,
 } from './support-helper';
@@ -191,41 +196,171 @@ export class SupportTicketService implements OnModuleInit, OnModuleDestroy {
       assertSupportPermission(user, Permission.SUPPORT_TICKETS_CREATE);
     }
 
+    const subject = String(dto.subject || '').trim();
+    const description = String(dto.description || '').trim();
+    if (subject.length < 4) {
+      throw new BadRequestException('Ticket subject must be at least 4 characters long.');
+    }
+    if (description.length < 5) {
+      throw new BadRequestException('Please provide an issue description of at least 5 characters.');
+    }
+
     const attachments = sanitizeSupportAttachments(dto.attachments);
-    const category = (dto.category || 'GENERAL').trim().toUpperCase();
+    const category = (dto.category || 'GENERAL').trim().toUpperCase() || 'GENERAL';
+    const subcategory = (dto.subcategory || 'GENERAL').trim().toUpperCase() || 'GENERAL';
     const priority = dto.priority || 'MEDIUM';
+    const orderNumber = dto.orderNumber?.trim() ? dto.orderNumber.trim().toUpperCase() : null;
+    if (orderNumber && !/^[A-Z0-9-]{4,40}$/.test(orderNumber)) {
+      throw new BadRequestException(
+        'Order number must be 4–40 characters using letters, numbers, or hyphens.',
+      );
+    }
     const sla = await this.computeSlaDates(resolved.departmentCode, category, priority);
 
+    let requesterId = user.userId;
+    let requesterType = resolved.requesterType;
+    let requesterRole: string = user.role;
+
+    const rawRelated = dto.relatedUserId?.trim();
+    if (isSupportPortalRole(user.role) && rawRelated) {
+      const isEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawRelated);
+      const isObjId = Types.ObjectId.isValid(rawRelated);
+      const usersCol =
+        typeof this.ticketModel.db?.collection === 'function'
+          ? this.ticketModel.db.collection('identity_users')
+          : null;
+
+      if (usersCol) {
+        const isPartnerCode =
+          resolved.departmentCode === SupportDepartmentCode.DELIVERY_SUPPORT &&
+          /^DLV-[A-Z0-9-]+$/i.test(rawRelated);
+        if (!isEmail && !isObjId && !isPartnerCode) {
+          const idLabel =
+            resolved.departmentCode === SupportDepartmentCode.SELLER_SUPPORT
+              ? 'Seller User ID, Vendor ID, or email address'
+              : resolved.departmentCode === SupportDepartmentCode.DELIVERY_SUPPORT
+                ? 'Rider User ID, Partner ID, Partner Code, or email address'
+                : 'Customer User ID or email address';
+          throw new BadRequestException(
+            `Related account must be a valid ${idLabel}, or left blank.`,
+          );
+        }
+        const escaped = rawRelated.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        let matchedUser = isPartnerCode
+          ? null
+          : await usersCol.findOne(
+              isObjId
+                ? { _id: new Types.ObjectId(rawRelated) }
+                : { email: new RegExp(`^${escaped}$`, 'i') },
+              { projection: { _id: 1, role: 1, fullName: 1, email: 1 } },
+            );
+
+        if (!matchedUser && resolved.departmentCode === SupportDepartmentCode.SELLER_SUPPORT && isObjId) {
+          const vendorDoc = await this.ticketModel.db
+            .collection('vendors')
+            .findOne({ _id: new Types.ObjectId(rawRelated) }, { projection: { ownerUserId: 1 } });
+          if (vendorDoc?.ownerUserId && Types.ObjectId.isValid(String(vendorDoc.ownerUserId))) {
+            matchedUser = await usersCol.findOne(
+              { _id: new Types.ObjectId(String(vendorDoc.ownerUserId)) },
+              { projection: { _id: 1, role: 1, fullName: 1, email: 1 } },
+            );
+          }
+        }
+
+        if (!matchedUser && resolved.departmentCode === SupportDepartmentCode.DELIVERY_SUPPORT) {
+          const riderDoc = await this.ticketModel.db
+            .collection('logistics_delivery_partners')
+            .findOne(
+              isObjId
+                ? { _id: new Types.ObjectId(rawRelated) }
+                : { partnerCode: new RegExp(`^${escaped}$`, 'i') },
+              { projection: { userId: 1 } },
+            );
+          if (riderDoc?.userId && Types.ObjectId.isValid(String(riderDoc.userId))) {
+            matchedUser = await usersCol.findOne(
+              { _id: new Types.ObjectId(String(riderDoc.userId)) },
+              { projection: { _id: 1, role: 1, fullName: 1, email: 1 } },
+            );
+          }
+        }
+
+        if (!matchedUser) {
+          throw new BadRequestException(
+            'No registered account was found for that ID or email. Verify via Lookup or leave it blank.',
+          );
+        }
+        const matchedRole = String(matchedUser.role || '');
+        const expectedRole =
+          resolved.departmentCode === SupportDepartmentCode.SELLER_SUPPORT
+            ? UserRole.VENDOR
+            : resolved.departmentCode === SupportDepartmentCode.DELIVERY_SUPPORT
+              ? UserRole.DELIVERY_PARTNER
+              : UserRole.CUSTOMER;
+        if (matchedRole !== expectedRole) {
+          throw new BadRequestException(
+            `That account has role "${matchedRole}" and cannot be linked inside ${resolved.departmentCode}.`,
+          );
+        }
+        requesterId = String(matchedUser._id);
+        requesterRole = matchedRole;
+        requesterType =
+          matchedRole === UserRole.VENDOR
+            ? 'VENDOR'
+            : matchedRole === UserRole.DELIVERY_PARTNER
+              ? 'DELIVERY_PARTNER'
+              : 'CUSTOMER';
+      } else {
+        requesterId = rawRelated;
+      }
+    }
+
     let assignedStaff: SupportStaffProfileDocument | null = null;
-    if (isSupportPortalRole(user.role) && dto.assignToAgentId) {
-      assignedStaff = await this.staffModel.findOne({
-        userId: dto.assignToAgentId,
-        departmentCode: resolved.departmentCode,
-        accountStatus: 'ACTIVE',
-        archivedAt: null,
-      });
-    } else if (!isSupportPortalRole(user.role) || !dto.assignToAgentId) {
+    const assignTarget = dto.assignToAgentId?.trim();
+    if (isSupportPortalRole(user.role) && assignTarget) {
+      const upperTarget = assignTarget.toUpperCase();
+      if (upperTarget === 'UNASSIGNED') {
+        assignedStaff = null;
+      } else if (upperTarget === 'AUTO') {
+        assignedStaff = await this.selectAutoAssignee(resolved.departmentCode);
+      } else {
+        const targetUserId = upperTarget === 'SELF' ? user.userId : assignTarget;
+        if (targetUserId !== user.userId) {
+          assertSupportPermission(
+            user,
+            Permission.SUPPORT_TICKETS_ASSIGN,
+            Permission.SUPPORT_TICKETS_TRANSFER,
+          );
+        }
+        assignedStaff = await this.staffModel.findOne({
+          userId: targetUserId,
+          departmentCode: resolved.departmentCode,
+          accountStatus: 'ACTIVE',
+          archivedAt: null,
+        });
+        if (!assignedStaff && targetUserId !== user.userId) {
+          throw new BadRequestException(
+            'Selected support agent was not found or is not active in this department.',
+          );
+        }
+      }
+    } else {
       assignedStaff = await this.selectAutoAssignee(resolved.departmentCode);
     }
 
     const ticketNumber = `TCK-${Date.now().toString(36).toUpperCase()}-${randomBytes(2).toString('hex').toUpperCase()}`;
-    const requesterId =
-      isSupportPortalRole(user.role) && dto.relatedUserId?.trim()
-        ? dto.relatedUserId.trim()
-        : user.userId;
 
     const ticket = await this.ticketModel.create({
       ticketNumber,
       requesterId,
-      requesterType: resolved.requesterType,
-      requesterRole: user.role,
+      requesterType,
+      requesterRole,
       departmentCode: resolved.departmentCode,
       orderId: dto.relatedOrderId?.trim() || null,
-      orderNumber: dto.orderNumber?.trim() || null,
+      orderNumber,
       category,
-      subcategory: (dto.subcategory || 'GENERAL').trim().toUpperCase(),
-      subject: dto.subject.trim(),
-      description: dto.description.trim(),
+      subcategory,
+      subject,
+      description,
       attachments: attachments.map((a) => a.url),
       priority,
       status: assignedStaff ? 'ASSIGNED' : 'NEW',
@@ -241,7 +376,7 @@ export class SupportTicketService implements OnModuleInit, OnModuleDestroy {
         {
           senderId: user.userId,
           senderRole: user.role,
-          body: dto.description.trim(),
+          body: description,
           attachments: attachments.map((a) => a.url),
           sentAt: new Date().toISOString(),
         },
@@ -255,7 +390,7 @@ export class SupportTicketService implements OnModuleInit, OnModuleDestroy {
       senderRole: user.role,
       senderName: user.email,
       senderDepartment: isSupportPortalRole(user.role) ? resolved.departmentCode : undefined,
-      body: dto.description.trim(),
+      body: description,
       messageType: isSupportPortalRole(user.role) ? 'AGENT_REPLY' : 'USER_REPLY',
       attachments,
     });
@@ -975,29 +1110,228 @@ export class SupportTicketService implements OnModuleInit, OnModuleDestroy {
     return doc.toObject();
   }
 
-  async listPublicKnowledgeBase(audience: string, search?: string, category?: string) {
+  async listPublicKnowledgeBase(
+    audience: string,
+    search?: string,
+    category?: string,
+  ): Promise<Array<Record<string, unknown>>> {
     const filter: Record<string, unknown> = {
       audience: audience.toUpperCase(),
       isPublished: true,
     };
     if (category && category !== 'ALL') filter.category = category.toUpperCase();
     if (search?.trim()) {
-      const rx = new RegExp(search.trim(), 'i');
+      const rx = new RegExp(escapeSupportRegex(search.trim()), 'i');
       filter.$or = [{ title: rx }, { summary: rx }, { content: rx }, { tags: rx }];
     }
-    return this.kbModel.find(filter).sort({ helpfulCount: -1, createdAt: -1 }).lean();
+    return this.kbModel
+      .find(filter)
+      .select('-helpfulVoterIds')
+      .sort({ helpfulCount: -1, createdAt: -1 })
+      .lean();
   }
 
-  async listPortalKnowledgeBase(user: RequestUserContext, search?: string) {
+  private canManagePortalKb(user: RequestUserContext): boolean {
+    return (
+      user.role === UserRole.SUPER_ADMIN ||
+      user.role === UserRole.SUPPORT_MANAGER ||
+      user.supportRole === SupportStaffRole.SUPPORT_MANAGER ||
+      user.supportRole === SupportStaffRole.SUPPORT_TEAM_LEADER ||
+      hasEffectivePermission(user, Permission.SUPPORT_ADMIN_MANAGE) ||
+      hasEffectivePermission(user, Permission.SUPPORT_ASSIGN) ||
+      hasEffectivePermission(user, Permission.SUPPORT_TICKETS_ASSIGN)
+    );
+  }
+
+  private async assertAuthorizedPortalKbArticle(user: RequestUserContext, idOrSlug: string) {
     const deptCode = assertSupportStaffContext(user);
-    const filter: Record<string, unknown> = {
-      $or: [{ departmentCode: deptCode }, { audience: 'INTERNAL' }],
-    };
-    if (search?.trim()) {
-      const rx = new RegExp(search.trim(), 'i');
-      filter.$and = [{ $or: [{ title: rx }, { summary: rx }, { content: rx }] }];
+    const key = String(idOrSlug || '').trim();
+    if (!key) {
+      throw new NotFoundException('Knowledge Base article not found');
     }
-    return this.kbModel.find(filter).sort({ createdAt: -1 }).lean();
+    const article = Types.ObjectId.isValid(key)
+      ? await this.kbModel.findById(key)
+      : await this.kbModel.findOne({ slug: key.toLowerCase() });
+    if (!article) {
+      throw new NotFoundException('Knowledge Base article not found');
+    }
+    const allowed =
+      user.role === UserRole.SUPER_ADMIN ||
+      article.departmentCode === deptCode ||
+      (article.audience === 'INTERNAL' && !article.departmentCode);
+    if (!allowed) {
+      throw new ForbiddenException(
+        'You are not authorized to access Knowledge Base guides from another support department.',
+      );
+    }
+    if (!article.isPublished && !this.canManagePortalKb(user)) {
+      throw new ForbiddenException('This Knowledge Base draft is restricted to department leads.');
+    }
+    return { article, deptCode };
+  }
+
+  async listPortalKnowledgeBase(
+    user: RequestUserContext,
+    query?: { search?: string; category?: string; audience?: string; sort?: string },
+  ): Promise<Array<Record<string, unknown>>> {
+    const deptCode = assertSupportStaffContext(user);
+    const andClauses: Array<Record<string, unknown>> = [
+      {
+        $or: [
+          { departmentCode: deptCode },
+          { audience: 'INTERNAL', departmentCode: { $in: [null, ''] } },
+          { audience: 'INTERNAL', departmentCode: { $exists: false } },
+        ],
+      },
+    ];
+    if (!this.canManagePortalKb(user)) {
+      andClauses.push({ isPublished: { $ne: false } });
+    }
+    if (query?.category && query.category !== 'ALL') {
+      andClauses.push({ category: query.category.trim().toUpperCase() });
+    }
+    if (query?.audience && query.audience !== 'ALL') {
+      andClauses.push({ audience: query.audience.trim().toUpperCase() });
+    }
+    if (query?.search?.trim()) {
+      const rx = new RegExp(escapeSupportRegex(query.search.trim()), 'i');
+      andClauses.push({
+        $or: [
+          { title: rx },
+          { summary: rx },
+          { content: rx },
+          { tags: rx },
+          { category: rx },
+          { replyTemplate: rx },
+          { steps: rx },
+        ],
+      });
+    }
+
+    const sortKey = (query?.sort || 'helpful').toLowerCase();
+    const sortSpec: Record<string, 1 | -1> =
+      sortKey === 'popular'
+        ? { viewCount: -1, helpfulCount: -1, updatedAt: -1 }
+        : sortKey === 'recent'
+          ? { updatedAt: -1, createdAt: -1 }
+          : { helpfulCount: -1, viewCount: -1, updatedAt: -1 };
+
+    const docs = await this.kbModel
+      .find(andClauses.length === 1 ? andClauses[0] : { $and: andClauses })
+      .sort(sortSpec)
+      .lean();
+
+    return docs.map((doc) => {
+      const voters = Array.isArray(doc.helpfulVoterIds) ? doc.helpfulVoterIds : [];
+      const { helpfulVoterIds: _voters, ...rest } = doc;
+      void _voters;
+      return {
+        ...rest,
+        hasVotedHelpful: voters.includes(user.userId),
+      };
+    });
+  }
+
+  async recordPortalKbView(user: RequestUserContext, idOrSlug: string) {
+    const { article } = await this.assertAuthorizedPortalKbArticle(user, idOrSlug);
+    const updated = await this.kbModel
+      .findByIdAndUpdate(article._id, { $inc: { viewCount: 1 } }, { new: true })
+      .select('slug viewCount helpfulCount')
+      .lean();
+    return {
+      _id: String(updated?._id ?? article._id),
+      slug: updated?.slug ?? article.slug,
+      viewCount: updated?.viewCount ?? (article.viewCount || 0) + 1,
+      helpfulCount: updated?.helpfulCount ?? article.helpfulCount ?? 0,
+    };
+  }
+
+  async togglePortalKbHelpful(user: RequestUserContext, idOrSlug: string) {
+    const { article, deptCode } = await this.assertAuthorizedPortalKbArticle(user, idOrSlug);
+    const existingVoters = Array.isArray(article.helpfulVoterIds) ? article.helpfulVoterIds : [];
+    const alreadyVoted = existingVoters.includes(user.userId);
+
+    let updated: SupportKnowledgeBaseDocument | null;
+    if (alreadyVoted) {
+      const nextCount = Math.max(0, (article.helpfulCount || 0) - 1);
+      updated = await this.kbModel.findByIdAndUpdate(
+        article._id,
+        {
+          $pull: { helpfulVoterIds: user.userId },
+          $set: { helpfulCount: nextCount },
+        },
+        { new: true },
+      );
+    } else {
+      updated = await this.kbModel.findByIdAndUpdate(
+        article._id,
+        {
+          $addToSet: { helpfulVoterIds: user.userId },
+          $inc: { helpfulCount: 1 },
+        },
+        { new: true },
+      );
+    }
+
+    await this.auditNotify.recordActivity({
+      actorId: user.userId,
+      actorRole: user.role,
+      actorDepartment: deptCode,
+      action: alreadyVoted ? 'SUPPORT_KB_UNVOTED_HELPFUL' : 'SUPPORT_KB_VOTED_HELPFUL',
+      targetType: 'KNOWLEDGE_BASE',
+      targetId: String(article._id),
+      afterData: { slug: article.slug, helpfulCount: updated?.helpfulCount ?? 0 },
+    });
+
+    return {
+      _id: String(updated?._id ?? article._id),
+      slug: updated?.slug ?? article.slug,
+      viewCount: updated?.viewCount ?? article.viewCount ?? 0,
+      helpfulCount: updated?.helpfulCount ?? 0,
+      hasVotedHelpful: !alreadyVoted,
+    };
+  }
+
+  async upsertPortalKnowledgeBase(
+    dto: UpsertKnowledgeBaseDto,
+    user: RequestUserContext,
+    ipAddress = '',
+  ): Promise<Record<string, unknown> | null> {
+    const deptCode = assertSupportStaffContext(user);
+    if (!this.canManagePortalKb(user)) {
+      throw new ForbiddenException(
+        'Only Support Team Leaders, Support Managers, or Super Admin can publish or edit Knowledge Base SOPs.',
+      );
+    }
+    const { slug, setFields } = buildKnowledgeBaseUpsertFields(
+      dto,
+      user.userId,
+      user.role === UserRole.SUPER_ADMIN ? dto.departmentCode || deptCode : deptCode,
+    );
+    const saved = await this.kbModel
+      .findOneAndUpdate(
+        { slug },
+        {
+          $set: setFields,
+          $setOnInsert: { createdBy: user.userId },
+        },
+        { upsert: true, new: true },
+      )
+      .select('-helpfulVoterIds')
+      .lean();
+
+    await this.auditNotify.recordActivity({
+      actorId: user.userId,
+      actorRole: user.role,
+      actorDepartment: deptCode,
+      action: 'SUPPORT_KB_UPSERTED',
+      targetType: 'KNOWLEDGE_BASE',
+      targetId: String(saved?._id || slug),
+      afterData: { slug, title: setFields.title, category: setFields.category },
+      ipAddress,
+    });
+
+    return saved;
   }
 
   private async scanSlaBreaches() {

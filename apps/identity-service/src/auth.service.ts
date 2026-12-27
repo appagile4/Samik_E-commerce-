@@ -109,7 +109,7 @@ export class AuthService {
     const user = await this.userModel.findOne({ email });
     if (!user || !user.passwordHash) {
       throw new UnauthorizedException({
-        message: 'Invalid email or password',
+        message: 'Incorrect email or password. Please check your credentials and try again.',
         errorCode: 'INVALID_CREDENTIALS',
       });
     }
@@ -117,15 +117,15 @@ export class AuthService {
     if (user.isSuspended || !user.isActive || user.accountStatus === 'DEACTIVATED' || user.accountStatus === 'ARCHIVED') {
       throw new ForbiddenException({
         message: user.activationPending
-          ? 'Your account is pending activation. Please use your activation link first.'
-          : user.suspensionReason || 'Account is suspended or inactive',
+          ? 'Your account is pending activation. Please open your activation link to set your password first.'
+          : user.suspensionReason || 'Your account has been suspended or disabled. Please contact support.',
         errorCode: 'ACCOUNT_SUSPENDED',
       });
     }
 
     if (user.lockedUntil && user.lockedUntil > new Date()) {
       throw new ForbiddenException({
-        message: 'Account temporarily locked due to repeated failed attempts',
+        message: 'Your account is temporarily locked due to repeated failed sign-in attempts. Please try again shortly.',
         errorCode: 'ACCOUNT_LOCKED',
       });
     }
@@ -139,7 +139,7 @@ export class AuthService {
       }
       await this.userModel.updateOne({ _id: user._id }, { $set: updates });
       throw new UnauthorizedException({
-        message: 'Invalid email or password',
+        message: 'Incorrect email or password. Please check your credentials and try again.',
         errorCode: 'INVALID_CREDENTIALS',
       });
     }
@@ -184,7 +184,7 @@ export class AuthService {
     if (active && active.resendAvailableAt > now) {
       const waitSeconds = Math.ceil((active.resendAvailableAt.getTime() - now.getTime()) / 1000);
       throw new BadRequestException({
-        message: `Please wait ${waitSeconds}s before requesting another OTP`,
+        message: `Please wait ${waitSeconds} ${waitSeconds === 1 ? 'second' : 'seconds'} before requesting another verification code.`,
         errorCode: 'OTP_RESEND_COOLDOWN',
       });
     }
@@ -284,7 +284,7 @@ export class AuthService {
     }
 
     if (!response.ok) {
-      let detail = 'Failed to deliver OTP email via SMTP.';
+      let detail = 'Unable to send the verification email right now. Please try again in a few minutes.';
       try {
         const errJson = (await response.json()) as { message?: string | string[] };
         if (Array.isArray(errJson.message)) detail = errJson.message.join(', ');
@@ -304,7 +304,7 @@ export class AuthService {
 
     if (!record) {
       throw new BadRequestException({
-        message: 'No active OTP found; request a new verification code',
+        message: 'No active verification code was found. Please request a new code.',
         errorCode: 'OTP_NOT_FOUND',
       });
     }
@@ -312,7 +312,7 @@ export class AuthService {
     if (record.expiresAt <= new Date()) {
       await this.otpModel.updateOne({ _id: record._id }, { $set: { consumed: true } });
       throw new BadRequestException({
-        message: 'OTP has expired',
+        message: 'Your verification code has expired. Please request a new code.',
         errorCode: 'OTP_EXPIRED',
       });
     }
@@ -320,7 +320,7 @@ export class AuthService {
     if (record.attempts >= record.maxAttempts) {
       await this.otpModel.updateOne({ _id: record._id }, { $set: { consumed: true } });
       throw new BadRequestException({
-        message: 'Maximum OTP verification attempts exceeded',
+        message: 'Too many incorrect verification attempts. Please request a new code.',
         errorCode: 'OTP_MAX_ATTEMPTS',
       });
     }
@@ -335,7 +335,7 @@ export class AuthService {
     if (!isValid) {
       await this.otpModel.updateOne({ _id: record._id }, { $inc: { attempts: 1 } });
       throw new UnauthorizedException({
-        message: 'Invalid OTP code',
+        message: 'The verification code you entered is incorrect. Please try again.',
         errorCode: 'INVALID_OTP',
       });
     }
@@ -346,7 +346,7 @@ export class AuthService {
       const user = await this.userModel.findOne({ email });
       if (!user) {
         throw new NotFoundException({
-          message: 'No account found for this email',
+          message: 'No account was found with that email address.',
           errorCode: 'USER_NOT_FOUND',
         });
       }
@@ -361,7 +361,7 @@ export class AuthService {
     if (existingUser) {
       if (existingUser.isSuspended || !existingUser.isActive) {
         throw new ForbiddenException({
-          message: 'Account is suspended',
+          message: 'Your account has been suspended or disabled. Please contact support.',
           errorCode: 'ACCOUNT_SUSPENDED',
         });
       }
@@ -401,7 +401,7 @@ export class AuthService {
   async completeEmailRegistration(dto: CompleteEmailRegistrationDto, ipAddress = '') {
     if (dto.password !== dto.confirmPassword) {
       throw new BadRequestException({
-        message: 'Password and confirmPassword do not match',
+        message: 'Password and confirmation password do not match.',
         errorCode: 'PASSWORD_MISMATCH',
       });
     }
@@ -413,14 +413,14 @@ export class AuthService {
       });
     } catch {
       throw new UnauthorizedException({
-        message: 'Invalid or expired registration token',
+        message: 'Your registration session has expired. Please verify your email again.',
         errorCode: 'INVALID_REGISTRATION_TOKEN',
       });
     }
 
     if (payload.purpose !== 'EMAIL_REGISTRATION' || !payload.emailVerified) {
       throw new UnauthorizedException({
-        message: 'Email verification required before completing registration',
+        message: 'Please verify your email address before completing registration.',
         errorCode: 'EMAIL_NOT_VERIFIED',
       });
     }
@@ -428,7 +428,7 @@ export class AuthService {
     const existing = await this.userModel.findOne({ email: payload.email.toLowerCase() });
     if (existing) {
       throw new ConflictException({
-        message: 'Account already exists with this email',
+        message: 'An account already exists with this email address.',
         errorCode: 'EMAIL_ALREADY_EXISTS',
       });
     }
@@ -520,7 +520,7 @@ export class AuthService {
     const azp = tokenInfoRes.data?.azp;
     if ((aud || azp) && !allowedClientIds.some((id) => id === aud || id === azp)) {
       throw new UnauthorizedException({
-        message: 'Google OAuth audience mismatch',
+        message: 'Unable to verify Google Sign-In for this application. Please try again.',
         errorCode: 'GOOGLE_AUDIENCE_MISMATCH',
       });
     }
@@ -542,7 +542,7 @@ export class AuthService {
     const allowedClientIds = this.getAllowedGoogleClientIds();
     if (allowedClientIds.length === 0) {
       throw new BadRequestException({
-        message: 'Google OAuth credentials are not configured',
+        message: 'Google Sign-In is currently unavailable. Please sign in using email.',
         errorCode: 'GOOGLE_OAUTH_NOT_CONFIGURED',
       });
     }
@@ -554,7 +554,7 @@ export class AuthService {
 
     if (!idToken && !accessToken) {
       throw new BadRequestException({
-        message: 'Provide a Google idToken or accessToken',
+        message: 'Google sign-in details could not be read. Please try again.',
         errorCode: 'MISSING_GOOGLE_TOKEN',
       });
     }
@@ -569,7 +569,7 @@ export class AuthService {
         googleProfile = res.data;
         if (!this.isAllowedGoogleAudience(googleProfile.aud, googleProfile.azp)) {
           throw new UnauthorizedException({
-            message: 'Google OAuth audience mismatch',
+            message: 'Unable to verify Google Sign-In for this application. Please try again.',
             errorCode: 'GOOGLE_AUDIENCE_MISMATCH',
           });
         }
@@ -584,7 +584,7 @@ export class AuthService {
         throw err;
       }
       throw new UnauthorizedException({
-        message: 'Failed to verify Google OAuth token',
+        message: 'Unable to verify your Google account right now. Please try again.',
         errorCode: 'INVALID_GOOGLE_TOKEN',
       });
     }
@@ -620,7 +620,7 @@ export class AuthService {
       dto.clientId?.trim() || this.configService.get<string>('GOOGLE_CLIENT_ID', '');
     if (!targetClientId || !allowedClientIds.includes(targetClientId)) {
       throw new UnauthorizedException({
-        message: 'Unrecognized Google OAuth clientId for mobile sign-in',
+        message: 'Unable to verify Google Sign-In for this app. Please try again or sign in with email.',
         errorCode: 'GOOGLE_AUDIENCE_MISMATCH',
       });
     }
@@ -635,7 +635,7 @@ export class AuthService {
       uriLower.startsWith('https://auth.expo.io/');
     if (!allowedUriPrefix) {
       throw new BadRequestException({
-        message: 'Unsupported Google OAuth mobile redirect URI',
+        message: 'Google Sign-In could not be completed. Please try again.',
         errorCode: 'INVALID_REDIRECT_URI',
       });
     }
@@ -666,7 +666,7 @@ export class AuthService {
       tokenData = tokenRes.data;
     } catch {
       throw new UnauthorizedException({
-        message: 'Failed to exchange Google mobile authorization code',
+        message: 'Unable to complete Google Sign-In right now. Please try again.',
         errorCode: 'GOOGLE_CODE_EXCHANGE_FAILED',
       });
     }
@@ -685,7 +685,7 @@ export class AuthService {
       .trim();
     if (!clientId || /^your-google/i.test(clientId)) {
       throw new BadRequestException({
-        message: 'Google OAuth client credentials are not configured',
+        message: 'Google Sign-In is temporarily unavailable. Please sign in using email.',
         errorCode: 'GOOGLE_OAUTH_NOT_CONFIGURED',
       });
     }
@@ -717,10 +717,14 @@ export class AuthService {
 
     try {
       if (query.error) {
-        throw new UnauthorizedException(`Google sign-in declined (${query.error})`);
+        throw new UnauthorizedException(
+          query.error === 'access_denied'
+            ? 'Google sign-in was cancelled.'
+            : 'Google sign-in was declined. Please try again.',
+        );
       }
       if (!query.code || !query.state) {
-        throw new BadRequestException('Missing Google OAuth authorization code or state');
+        throw new BadRequestException('Google sign-in could not be verified. Please try again.');
       }
 
       const session = await this.exchangeGoogleAuthorizationCode(
@@ -746,7 +750,7 @@ export class AuthService {
 
       return `${frontendBase}/auth?google_code=${encodeURIComponent(exchangeCode)}`;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Google Sign-In failed';
+      const msg = err instanceof Error ? err.message : 'Unable to complete Google Sign-In.';
       this.logger.warn(`Google OAuth callback error: ${msg}`);
       return `${frontendBase}/auth?google_error=${encodeURIComponent(msg)}`;
     }
@@ -782,14 +786,14 @@ export class AuthService {
       });
     } catch {
       throw new UnauthorizedException({
-        message: 'Invalid or expired Google OAuth state parameter',
+        message: 'Your Google sign-in session has expired. Please try again.',
         errorCode: 'INVALID_OAUTH_STATE',
       });
     }
 
     if (decodedState.purpose !== 'GOOGLE_OAUTH_STATE') {
       throw new UnauthorizedException({
-        message: 'Invalid OAuth state purpose',
+        message: 'Your Google sign-in session could not be verified. Please try again.',
         errorCode: 'INVALID_OAUTH_STATE',
       });
     }
@@ -816,7 +820,7 @@ export class AuthService {
         : defaultCallbackUrl;
     if (!clientId || /^your-google/i.test(clientId) || !clientSecret || /^your-google/i.test(clientSecret)) {
       throw new BadRequestException({
-        message: 'Google OAuth client secret is not configured',
+        message: 'Google Sign-In is temporarily unavailable. Please sign in using email.',
         errorCode: 'GOOGLE_OAUTH_NOT_CONFIGURED',
       });
     }
@@ -840,7 +844,7 @@ export class AuthService {
       tokenData = tokenRes.data;
     } catch {
       throw new UnauthorizedException({
-        message: 'Failed to exchange Google OAuth authorization code',
+        message: 'Unable to complete Google Sign-In right now. Please try again.',
         errorCode: 'GOOGLE_CODE_EXCHANGE_FAILED',
       });
     }
@@ -865,13 +869,13 @@ export class AuthService {
 
     if (!profilePayload?.email) {
       throw new UnauthorizedException({
-        message: 'Unable to read Google profile information',
+        message: 'Unable to read Google profile information.',
         errorCode: 'INVALID_GOOGLE_PROFILE',
       });
     }
     if (profilePayload.aud && profilePayload.aud !== clientId) {
       throw new UnauthorizedException({
-        message: 'Google OAuth audience mismatch',
+        message: 'Unable to verify Google Sign-In for this application. Please try again.',
         errorCode: 'GOOGLE_AUDIENCE_MISMATCH',
       });
     }
@@ -919,7 +923,7 @@ export class AuthService {
 
     if (!session) {
       throw new UnauthorizedException({
-        message: 'Google Sign-In exchange code expired or already used; please try again',
+        message: 'Your Google sign-in session expired or has already been used. Please try again.',
         errorCode: 'GOOGLE_EXCHANGE_EXPIRED',
       });
     }
@@ -940,7 +944,7 @@ export class AuthService {
   ) {
     if (!profile.emailVerified) {
       throw new ForbiddenException({
-        message: 'Google account email must be verified before authentication',
+        message: 'Please verify your Google account email before signing in.',
         errorCode: 'GOOGLE_EMAIL_NOT_VERIFIED',
       });
     }
@@ -975,7 +979,7 @@ export class AuthService {
         if (!existingByEmail.emailVerified) {
           throw new ConflictException({
             message:
-              'An unverified account exists with this email. Verify your email before linking Google.',
+              'An unverified account already exists with this email. Please verify your email before connecting Google Sign-In.',
             errorCode: 'EMAIL_UNVERIFIED_MERGE_BLOCKED',
           });
         }
@@ -1017,13 +1021,13 @@ export class AuthService {
 
     if (!user) {
       throw new UnauthorizedException({
-        message: 'Associated user account could not be resolved',
+        message: 'We could not find an account linked to this Google sign-in.',
         errorCode: 'USER_NOT_FOUND',
       });
     }
     if (user.isSuspended || !user.isActive) {
       throw new ForbiddenException({
-        message: 'Account is suspended',
+        message: 'Your account has been suspended or disabled. Please contact support.',
         errorCode: 'ACCOUNT_SUSPENDED',
       });
     }
@@ -1044,7 +1048,7 @@ export class AuthService {
       });
     } catch {
       throw new UnauthorizedException({
-        message: 'Invalid or expired refresh token',
+        message: 'Your session has expired. Please sign in again.',
         errorCode: 'INVALID_REFRESH_TOKEN',
       });
     }
@@ -1052,7 +1056,7 @@ export class AuthService {
     const session = await this.sessionModel.findById(decoded.sid);
     if (!session) {
       throw new UnauthorizedException({
-        message: 'Session no longer exists',
+        message: 'Your session has ended. Please sign in again.',
         errorCode: 'SESSION_NOT_FOUND',
       });
     }
@@ -1065,7 +1069,7 @@ export class AuthService {
       );
       this.logger.warn(`Refresh token reuse detected for user ${session.userId}`);
       throw new UnauthorizedException({
-        message: 'Refresh token reuse detected; all family sessions revoked',
+        message: 'Your session ended for security reasons. Please sign in again.',
         errorCode: 'REFRESH_TOKEN_REUSE_DETECTED',
       });
     }
@@ -1082,7 +1086,7 @@ export class AuthService {
         { $set: { revoked: true } },
       );
       throw new UnauthorizedException({
-        message: 'Invalid refresh token signature',
+        message: 'Your session could not be verified. Please sign in again.',
         errorCode: 'INVALID_REFRESH_TOKEN',
       });
     }
@@ -1092,7 +1096,7 @@ export class AuthService {
     const user = await this.userModel.findById(session.userId);
     if (!user || user.isSuspended || !user.isActive) {
       throw new ForbiddenException({
-        message: 'User account is unavailable',
+        message: 'Your account is currently unavailable. Please contact support.',
         errorCode: 'ACCOUNT_UNAVAILABLE',
       });
     }
@@ -1103,15 +1107,15 @@ export class AuthService {
   async setupOptionalPassword(userId: string, dto: SetupPasswordDto) {
     if (dto.password !== dto.confirmPassword) {
       throw new BadRequestException({
-        message: 'Passwords do not match',
+        message: 'Password and confirmation password do not match.',
         errorCode: 'PASSWORD_MISMATCH',
       });
     }
     const user = await this.userModel.findById(userId);
-    if (!user) throw new NotFoundException('User not found');
+    if (!user) throw new NotFoundException('Account not found.');
     if (user.passwordHash) {
       throw new ConflictException({
-        message: 'Password already configured; use change password instead',
+        message: 'A password is already set on this account. Please use Change Password instead.',
         errorCode: 'PASSWORD_ALREADY_SET',
       });
     }
@@ -1120,25 +1124,36 @@ export class AuthService {
     return { updated: true };
   }
 
-  async changePassword(userId: string, dto: ChangePasswordDto) {
+  async changePassword(
+    userId: string,
+    dto: ChangePasswordDto,
+    deviceInfo = 'web',
+    ipAddress = '',
+  ) {
     if (dto.password !== dto.confirmPassword) {
       throw new BadRequestException({
-        message: 'Passwords do not match',
+        message: 'New password and confirmation password do not match.',
         errorCode: 'PASSWORD_MISMATCH',
       });
     }
     const user = await this.userModel.findById(userId);
     if (!user || !user.passwordHash) {
       throw new BadRequestException({
-        message: 'No existing password configured',
+        message: 'No existing password is set on this account.',
         errorCode: 'PASSWORD_NOT_SET',
       });
     }
     const valid = await CryptoSecurityUtil.verifyPassword(dto.currentPassword, user.passwordHash);
     if (!valid) {
       throw new UnauthorizedException({
-        message: 'Current password is incorrect',
+        message: 'Your current password is incorrect. Please check and try again.',
         errorCode: 'INVALID_CURRENT_PASSWORD',
+      });
+    }
+    if (dto.password === dto.currentPassword) {
+      throw new BadRequestException({
+        message: 'Your new password must be different from your current password.',
+        errorCode: 'PASSWORD_SAME_AS_CURRENT',
       });
     }
     user.passwordHash = await CryptoSecurityUtil.hashPassword(dto.password);
@@ -1147,13 +1162,21 @@ export class AuthService {
     }
     await user.save();
     await this.revokeAllUserSessionsAndSyncCache(userId);
-    return { changed: true, sessionsRevoked: true };
+    const updatedUser = await this.userModel.findById(userId);
+    const rotatedSession = updatedUser
+      ? await this.issueSessionTokens(updatedUser, deviceInfo, ipAddress)
+      : undefined;
+    return {
+      changed: true,
+      sessionsRevoked: true,
+      ...(rotatedSession ? rotatedSession : {}),
+    };
   }
 
   async resetPassword(dto: ResetPasswordDto) {
     if (dto.password !== dto.confirmPassword) {
       throw new BadRequestException({
-        message: 'Passwords do not match',
+        message: 'Password and confirmation password do not match.',
         errorCode: 'PASSWORD_MISMATCH',
       });
     }
@@ -1164,12 +1187,14 @@ export class AuthService {
       });
     } catch {
       throw new UnauthorizedException({
-        message: 'Invalid or expired password reset token',
+        message: 'Your password reset session has expired. Please request a new verification code.',
         errorCode: 'INVALID_RESET_TOKEN',
       });
     }
     if (payload.purpose !== 'PASSWORD_RESET') {
-      throw new UnauthorizedException('Invalid reset token purpose');
+      throw new UnauthorizedException(
+        'Your password reset session could not be verified. Please request a new code.',
+      );
     }
     const existingUser = await this.userModel.findById(payload.sub).select('role').lean();
     const passwordHash = await CryptoSecurityUtil.hashPassword(dto.password);
@@ -1230,19 +1255,20 @@ export class AuthService {
     const user = await this.userModel.findById(ctx.userId).lean();
     if (!user) {
       throw new UnauthorizedException({
-        message: 'Authenticated account not found',
+        message: 'Your account could not be found. Please sign in again.',
         errorCode: 'USER_NOT_FOUND',
       });
     }
     if (user.isSuspended || !user.isActive) {
       throw new ForbiddenException({
-        message: user.suspensionReason || 'Account is suspended or inactive',
+        message:
+          user.suspensionReason || 'Your account has been suspended or disabled. Please contact support.',
         errorCode: 'ACCOUNT_SUSPENDED',
       });
     }
     if (user.role !== ctx.role) {
       throw new UnauthorizedException({
-        message: 'Your role or permissions changed. Please sign in again.',
+        message: 'Your account permissions have changed. Please sign in again.',
         errorCode: 'SESSION_ROLE_CHANGED',
       });
     }
@@ -1250,7 +1276,7 @@ export class AuthService {
       const minIatSec = Math.floor(new Date(user.tokenInvalidBefore).getTime() / 1000);
       if (ctx.iat < minIatSec) {
         throw new UnauthorizedException({
-          message: 'Your session was invalidated. Please sign in again.',
+          message: 'Your session ended for security reasons. Please sign in again.',
           errorCode: 'SESSION_INVALIDATED',
         });
       }
@@ -1259,7 +1285,7 @@ export class AuthService {
       const session = await this.sessionModel.findById(ctx.sessionId).lean();
       if (!session || session.revoked || new Date(session.expiresAt) <= new Date()) {
         throw new UnauthorizedException({
-          message: 'Session has been logged out or expired. Please sign in again.',
+          message: 'Your session has expired. Please sign in again.',
           errorCode: 'SESSION_REVOKED',
         });
       }
@@ -1310,18 +1336,29 @@ export class AuthService {
     iat?: number;
   }) {
     if (!body.userId) {
-      return { valid: false, statusCode: 401, errorCode: 'UNAUTHORIZED', reason: 'Missing user ID' };
+      return {
+        valid: false,
+        statusCode: 401,
+        errorCode: 'UNAUTHORIZED',
+        reason: 'Your session could not be verified. Please sign in again.',
+      };
     }
     const user = await this.userModel.findById(body.userId).lean();
     if (!user) {
-      return { valid: false, statusCode: 401, errorCode: 'USER_NOT_FOUND', reason: 'Account not found' };
+      return {
+        valid: false,
+        statusCode: 401,
+        errorCode: 'USER_NOT_FOUND',
+        reason: 'Your account could not be found. Please sign in again.',
+      };
     }
     if (user.isSuspended || !user.isActive) {
       return {
         valid: false,
         statusCode: 403,
         errorCode: 'ACCOUNT_SUSPENDED',
-        reason: user.suspensionReason || 'Account is suspended or disabled',
+        reason:
+          user.suspensionReason || 'Your account has been suspended or disabled. Please contact support.',
       };
     }
     if (user.role !== body.role) {
@@ -1329,7 +1366,7 @@ export class AuthService {
         valid: false,
         statusCode: 401,
         errorCode: 'SESSION_ROLE_CHANGED',
-        reason: 'Account role changed; please sign in again',
+        reason: 'Your account role changed. Please sign in again.',
       };
     }
     if (user.tokenInvalidBefore && typeof body.iat === 'number') {
@@ -1339,7 +1376,7 @@ export class AuthService {
           valid: false,
           statusCode: 401,
           errorCode: 'SESSION_INVALIDATED',
-          reason: 'Session invalidated after security update; please sign in again',
+          reason: 'Your session ended after a security update. Please sign in again.',
         };
       }
     }
@@ -1351,7 +1388,7 @@ export class AuthService {
           valid: false,
           statusCode: 401,
           errorCode: 'SESSION_REVOKED',
-          reason: 'Session has expired or been logged out',
+          reason: 'Your session has expired. Please sign in again.',
         };
       }
     }
@@ -1388,7 +1425,7 @@ export class AuthService {
   async createStaffAdmin(dto: CreateStaffAdminDto, actorId: string) {
     if (!isStaffAdminRole(dto.role)) {
       throw new ForbiddenException({
-        message: 'Staff Admin provisioning supports staff roles only (never SUPER_ADMIN).',
+        message: 'Staff Admin provisioning supports staff roles only and cannot create Super Admin accounts.',
         errorCode: 'INVALID_STAFF_ROLE',
       });
     }
@@ -1575,7 +1612,7 @@ export class AuthService {
   ) {
     const rawIdentifier = (dto.identifier || dto.email || '').trim();
     if (!rawIdentifier) {
-      throw new BadRequestException('Email, employee ID, or username is required');
+      throw new BadRequestException('Please enter your email address, Employee ID, or username.');
     }
     const lower = rawIdentifier.toLowerCase();
     const upper = rawIdentifier.toUpperCase();
@@ -1585,7 +1622,7 @@ export class AuthService {
 
     if (!user) {
       throw new UnauthorizedException({
-        message: 'Invalid credentials',
+        message: 'Incorrect credentials. Please check your details and try again.',
         errorCode: 'INVALID_CREDENTIALS',
       });
     }
@@ -1607,14 +1644,17 @@ export class AuthService {
       user.deletedAt
     ) {
       throw new ForbiddenException({
-        message: user.suspensionReason || 'Your account has been suspended or deactivated',
+        message:
+          user.suspensionReason ||
+          'Your account has been suspended or disabled. Please contact your administrator.',
         errorCode: 'ACCOUNT_SUSPENDED',
       });
     }
 
     if (user.lockedUntil && user.lockedUntil > new Date()) {
       throw new ForbiddenException({
-        message: 'Account temporarily locked due to repeated failed attempts',
+        message:
+          'Your account is temporarily locked due to repeated failed sign-in attempts. Please try again later.',
         errorCode: 'ACCOUNT_LOCKED',
       });
     }
@@ -1628,7 +1668,7 @@ export class AuthService {
       }
       await this.userModel.updateOne({ _id: user._id }, { $set: updates });
       throw new UnauthorizedException({
-        message: 'Invalid credentials',
+        message: 'Incorrect credentials. Please check your details and try again.',
         errorCode: 'INVALID_CREDENTIALS',
       });
     }
@@ -1681,7 +1721,7 @@ export class AuthService {
   ) {
     const normalized = normalizeSupportDepartmentCode(departmentCode);
     if (!normalized) {
-      throw new BadRequestException('Support department code is required');
+      throw new BadRequestException('Please select a valid support department.');
     }
     if (normalized === 'CUSTOMER_SUPPORT') {
       return this.loginPortalWithIdentifier(dto, ipAddress, AuthPortal.CUSTOMER_SUPPORT);
@@ -1695,7 +1735,7 @@ export class AuthService {
 
     const rawIdentifier = (dto.identifier || dto.email || '').trim();
     if (!rawIdentifier) {
-      throw new BadRequestException('Email or Employee ID is required');
+      throw new BadRequestException('Please enter your email address or Employee ID.');
     }
     const user = await this.userModel.findOne({
       $or: [{ email: rawIdentifier.toLowerCase() }, { employeeId: rawIdentifier.toUpperCase() }],
@@ -1703,28 +1743,31 @@ export class AuthService {
     if (!user || !user.passwordHash) {
       throw new UnauthorizedException({
         message: user?.activationPending
-          ? 'Your account is pending activation.'
-          : 'Invalid credentials',
+          ? 'Your account is pending activation. Please complete your activation invitation first.'
+          : 'Incorrect credentials. Please check your details and try again.',
         errorCode: 'INVALID_CREDENTIALS',
       });
     }
     if (user.isSuspended || !user.isActive || user.accountStatus !== 'ACTIVE') {
       throw new ForbiddenException({
-        message: user.suspensionReason || 'Account is suspended or inactive',
+        message:
+          user.suspensionReason ||
+          'Your account has been suspended or disabled. Please contact your administrator.',
         errorCode: 'ACCOUNT_SUSPENDED',
       });
     }
     const valid = await CryptoSecurityUtil.verifyPassword(dto.password, user.passwordHash);
     if (!valid) {
       throw new UnauthorizedException({
-        message: 'Invalid credentials',
+        message: 'Incorrect credentials. Please check your details and try again.',
         errorCode: 'INVALID_CREDENTIALS',
       });
     }
     const userDept = normalizeSupportDepartmentCode(user.supportDepartment);
     if (!isSupportPortalRole(user.role) || userDept !== normalized) {
       throw new ForbiddenException({
-        message: `You are not authorized for the ${normalized} Support Portal.`,
+        message:
+          'You are not authorized to access this Support Portal. Please use your assigned department login.',
         errorCode: 'ROLE_PORTAL_MISMATCH',
       });
     }
@@ -1807,14 +1850,15 @@ export class AuthService {
     const record = await this.activationTokenModel.findOne({ tokenHash }).lean();
     if (!record || record.consumedAt || new Date(record.expiresAt) <= new Date()) {
       throw new BadRequestException({
-        message: 'Activation link is invalid or has expired. Ask Super Admin for a new invite.',
+        message:
+          'This activation link is invalid or has expired. Please request a new invitation from your administrator.',
         errorCode: 'INVALID_ACTIVATION_TOKEN',
       });
     }
     const user = await this.userModel.findById(record.userId).lean();
     if (!user || user.isSuspended || user.accountStatus === 'DEACTIVATED' || user.accountStatus === 'ARCHIVED') {
       throw new ForbiddenException({
-        message: 'Account cannot be activated because it has been suspended or disabled.',
+        message: 'This account cannot be activated because it has been suspended or disabled.',
         errorCode: 'ACCOUNT_DISABLED',
       });
     }
@@ -1836,7 +1880,7 @@ export class AuthService {
   async completeAccountActivation(dto: CompleteActivationDto, ipAddress = '') {
     if (dto.password !== dto.confirmPassword) {
       throw new BadRequestException({
-        message: 'Password and confirm password do not match',
+        message: 'Password and confirmation password do not match.',
         errorCode: 'PASSWORD_MISMATCH',
       });
     }
@@ -1845,16 +1889,18 @@ export class AuthService {
     const record = await this.activationTokenModel.findOne({ tokenHash });
     if (!record || record.consumedAt || new Date(record.expiresAt) <= new Date()) {
       throw new BadRequestException({
-        message: 'Activation link is invalid or has expired.',
+        message: 'This activation link is invalid or has expired.',
         errorCode: 'INVALID_ACTIVATION_TOKEN',
       });
     }
     const user = await this.userModel.findById(record.userId);
     if (!user) {
-      throw new NotFoundException('Account not found');
+      throw new NotFoundException('Account not found.');
     }
     if (user.isSuspended || user.accountStatus === 'DEACTIVATED' || user.accountStatus === 'ARCHIVED') {
-      throw new ForbiddenException('Account is suspended or deactivated');
+      throw new ForbiddenException(
+        'This account has been suspended or disabled. Please contact your administrator.',
+      );
     }
 
     const passwordHash = await CryptoSecurityUtil.hashPassword(dto.password);
@@ -1918,7 +1964,7 @@ export class AuthService {
     if (existing) {
       throw new ConflictException({
         message:
-          'An account with this email already exists on the platform. Dedicated Support/Blogger credentials are required to preserve role separation.',
+          'An account with this email already exists. Support and Blogger accounts require a dedicated email address.',
         errorCode: 'EMAIL_ALREADY_REGISTERED',
       });
     }
@@ -1935,15 +1981,15 @@ export class AuthService {
 
     if (employeeId) {
       const dup = await this.userModel.exists({ employeeId });
-      if (dup) throw new ConflictException('Employee ID already exists');
+      if (dup) throw new ConflictException('An account with this Employee ID already exists.');
     }
     if (bloggerId) {
       const dup = await this.userModel.exists({ bloggerId });
-      if (dup) throw new ConflictException('Blogger ID already exists');
+      if (dup) throw new ConflictException('An account with this Blogger ID already exists.');
     }
     if (username) {
       const dup = await this.userModel.exists({ username });
-      if (dup) throw new ConflictException('Username already exists');
+      if (dup) throw new ConflictException('This username is already taken. Please choose another.');
     }
 
     const normalizedDept = dto.supportDepartment
@@ -1952,7 +1998,7 @@ export class AuthService {
 
     const initialPassword = dto.password?.trim() || '';
     if (initialPassword && initialPassword.length < 8) {
-      throw new BadRequestException('Initial password must be at least 8 characters');
+      throw new BadRequestException('Initial password must be at least 8 characters long.');
     }
 
     const hasDirectPassword = Boolean(initialPassword);
@@ -2028,7 +2074,7 @@ export class AuthService {
 
   async resendManagedUserInvitationInternal(userId: string, actorId: string) {
     const user = await this.userModel.findById(userId);
-    if (!user) throw new NotFoundException('Managed user not found');
+    if (!user) throw new NotFoundException('Account not found.');
     const accountType = user.role === UserRole.BLOGGER ? 'BLOGGER' : 'SUPPORT';
     if (!user.activationPending) {
       user.activationPending = true;
@@ -2046,9 +2092,9 @@ export class AuthService {
 
   async getManagedUserPasswordInternal(userId: string) {
     const user = await this.userModel.findById(userId).lean();
-    if (!user) throw new NotFoundException('Support staff user not found');
+    if (!user) throw new NotFoundException('Support staff account not found.');
     if (!isSupportPortalRole(user.role) && !user.supportDepartment && !user.supportRole) {
-      throw new ForbiddenException('Password inspection is restricted to support staff accounts');
+      throw new ForbiddenException('Password access is restricted to support staff accounts.');
     }
     return {
       userId: String(user._id),
@@ -2062,17 +2108,17 @@ export class AuthService {
 
   async setManagedUserPasswordInternal(userId: string, dto: InternalSetManagedPasswordDto) {
     const user = await this.userModel.findById(userId);
-    if (!user) throw new NotFoundException('Support staff user not found');
+    if (!user) throw new NotFoundException('Support staff account not found.');
     if (!isSupportPortalRole(user.role) && !user.supportDepartment && !user.supportRole) {
-      throw new ForbiddenException('Password update via this endpoint is restricted to support staff');
+      throw new ForbiddenException('Password updates here are restricted to support staff accounts.');
     }
     if (user.accountStatus === 'ARCHIVED' || user.deletedAt) {
-      throw new BadRequestException('Cannot update password for an archived support staff account');
+      throw new BadRequestException('Cannot update password for an archived support staff account.');
     }
 
     const trimmedPassword = dto.password.trim();
     if (trimmedPassword.length < 8) {
-      throw new BadRequestException('Password must be at least 8 characters');
+      throw new BadRequestException('Password must be at least 8 characters long.');
     }
 
     user.passwordHash = await CryptoSecurityUtil.hashPassword(trimmedPassword);

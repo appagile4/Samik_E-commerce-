@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   Logger,
@@ -10,11 +11,13 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
 import axios from 'axios';
-import type { Model } from 'mongoose';
+import { Types, type Model } from 'mongoose';
 import { CryptoSecurityUtil } from '@app/authentication';
 import {
+  DELIVERY_REJECTION_CATEGORY_LABELS,
   DeliveryDutyStatus,
   DeliveryPartnerStatus,
+  DeliveryRejectionCategory,
   DeliveryStatus,
   getVehicleCapabilities,
   Permission,
@@ -23,10 +26,12 @@ import {
 } from '@app/common';
 import { DomainEventName } from '@app/event-contracts';
 import { RabbitmqService } from '@app/rabbitmq';
+import { RedisService } from '@app/redis';
 import {
   CreateReplacementDeliveryDto,
   CreateReversePickupDto,
   MarkDeliveryPickupDto,
+  RejectDeliveryPartnerDto,
   ReportFailedDeliveryDto,
   ReviewPartnerDto,
   SavePartnerApplicationStepDto,
@@ -60,6 +65,8 @@ export class PartnerPortalService implements OnModuleInit {
     @Optional()
     @InjectModel(Warehouse.name)
     private readonly warehouseModel?: Model<WarehouseDocument>,
+    @Optional()
+    private readonly redis?: RedisService,
   ) {}
 
   async onModuleInit() {
@@ -250,7 +257,18 @@ export class PartnerPortalService implements OnModuleInit {
     return app;
   }
 
-  async getMyApplicationAndProfile(user: RequestUserContext) {
+  async getMyApplicationAndProfile(user: RequestUserContext): Promise<{
+    application: unknown;
+    partner: Record<string, unknown> | null;
+    stats: {
+      activeCount: number;
+      completedCount: number;
+      failedCount: number;
+      offeredCount: number;
+    };
+    rejectionDetails: Record<string, unknown> | null;
+    depositRefundSummary: Record<string, unknown> | null;
+  }> {
     const [application, partner] = await Promise.all([
       this.applicationModel.findOne({ userId: user.userId }).lean(),
       this.partnerModel.findOne({ userId: user.userId }).lean(),
@@ -304,18 +322,69 @@ export class PartnerPortalService implements OnModuleInit {
         }
       : { activeCount: 0, completedCount: 0, failedCount: 0, offeredCount: 0 };
 
-    return { application, partner, stats };
+    const effectivePartnerId = partnerId || user.userId;
+    const depositSummary = await this.fetchFinanceDepositEligibility(effectivePartnerId);
+    const effectiveStatus = String(
+      partner?.status || application?.status || '',
+    ).toUpperCase();
+    const rawCat =
+      (partner as { rejectionCategory?: string | null } | null)?.rejectionCategory ||
+      (application as { rejectionCategory?: string | null } | null)?.rejectionCategory ||
+      null;
+    const rejectionCategoryLabel = rawCat
+      ? DELIVERY_REJECTION_CATEGORY_LABELS[rawCat as DeliveryRejectionCategory] || rawCat
+      : null;
+
+    const rejectionDetails =
+      effectiveStatus === DeliveryPartnerStatus.REJECTED || depositSummary?.latestRejection
+        ? {
+            rejected: effectiveStatus === DeliveryPartnerStatus.REJECTED,
+            rejectionCategory:
+              rawCat ||
+              ((depositSummary?.latestRejection as { rejectionCategory?: string } | null)
+                ?.rejectionCategory ??
+                null),
+            rejectionCategoryLabel,
+            rejectionReason:
+              partner?.rejectionReason ||
+              application?.rejectionReason ||
+              ((depositSummary?.latestRejection as { rejectionReason?: string } | null)
+                ?.rejectionReason ??
+                null),
+            rejectedAt:
+              (partner as { rejectedAt?: Date | string | null } | null)?.rejectedAt ||
+              (application as { rejectedAt?: Date | string | null } | null)?.rejectedAt ||
+              ((depositSummary?.latestRejection as { rejectedAt?: string } | null)?.rejectedAt ??
+                null),
+          }
+        : null;
+
+    return {
+      application,
+      partner: partner
+        ? {
+            ...partner,
+            rejectionCategoryLabel,
+          }
+        : null,
+      stats,
+      rejectionDetails,
+      depositRefundSummary: depositSummary,
+    };
   }
 
-  async adminReviewPartnerOrApplication(
-    admin: RequestUserContext,
-    targetId: string,
-    dto: ReviewPartnerDto,
-  ) {
-    let partner = await this.partnerModel.findById(targetId);
-    let application = await this.applicationModel.findOne({
-      $or: [{ _id: targetId }, { userId: partner?.userId || targetId }],
-    });
+  private async resolvePartnerAndApplication(targetId: string) {
+    const isObjId = Types.ObjectId.isValid(targetId);
+    let partner = isObjId
+      ? await this.partnerModel.findById(targetId).catch(() => null)
+      : await this.partnerModel.findOne({ userId: targetId });
+    if (!partner) {
+      partner = await this.partnerModel.findOne({ userId: targetId });
+    }
+
+    const appOr: Record<string, unknown>[] = [{ userId: partner?.userId || targetId }, { applicationId: targetId }];
+    if (isObjId) appOr.unshift({ _id: new Types.ObjectId(targetId) });
+    const application = await this.applicationModel.findOne({ $or: appOr });
 
     if (!partner && application) {
       partner = await this.partnerModel.findOne({ userId: application.userId });
@@ -323,12 +392,240 @@ export class PartnerPortalService implements OnModuleInit {
     if (!partner && !application) {
       throw new NotFoundException('Delivery partner record or application not found');
     }
+    return { partner, application };
+  }
 
+  async rejectDeliveryPartner(
+    admin: RequestUserContext,
+    targetId: string,
+    dto: RejectDeliveryPartnerDto,
+  ): Promise<{
+    partner: unknown;
+    application: unknown;
+    rejectionCategoryLabel: string;
+    rejectionRecord: unknown;
+    refundRequest: unknown;
+  }> {
+    const reason = String(dto.reason || '').trim();
+    if (reason.length < 5) {
+      throw new BadRequestException('A detailed rejection reason (at least 5 characters) is mandatory.');
+    }
+    const validCategories = new Set<string>(Object.values(DeliveryRejectionCategory));
+    if (!dto.rejectionCategory || !validCategories.has(dto.rejectionCategory)) {
+      throw new BadRequestException('A valid rejection category is required.');
+    }
+
+    const { partner, application } = await this.resolvePartnerAndApplication(targetId);
+    const effectiveUserId = partner?.userId || application!.userId;
+    const effectivePartnerId = partner?.id || effectiveUserId;
+
+    if (
+      (partner && partner.status === DeliveryPartnerStatus.REJECTED) ||
+      (!partner && application?.status === DeliveryPartnerStatus.REJECTED)
+    ) {
+      throw new ConflictException({
+        message: 'Delivery rider application has already been rejected.',
+        errorCode: 'PARTNER_ALREADY_REJECTED',
+      });
+    }
+
+    if (partner) {
+      const activeJobsCount = await this.jobModel.countDocuments({
+        assignedPartnerId: partner.id,
+        status: {
+          $in: [
+            DeliveryStatus.ASSIGNED,
+            DeliveryStatus.ACCEPTED,
+            DeliveryStatus.ARRIVING_AT_PICKUP,
+            DeliveryStatus.REACHED_PICKUP,
+            DeliveryStatus.PICKED_UP,
+            DeliveryStatus.OUT_FOR_DELIVERY,
+            DeliveryStatus.REACHED_CUSTOMER,
+            DeliveryStatus.RETURN_PICKUP_ASSIGNED,
+            DeliveryStatus.RETURN_PICKED_UP,
+          ],
+        },
+      });
+      if (activeJobsCount > 0 || (partner.activeDeliveriesCount || 0) > 0) {
+        throw new ConflictException({
+          message:
+            'Rider currently has active delivery assignment(s). Reassign or complete active deliveries before rejecting.',
+          errorCode: 'RIDER_HAS_ACTIVE_DELIVERY',
+        });
+      }
+
+      if (partner.currentOfferedDeliveryId) {
+        const offeredJob = await this.jobModel
+          .findById(partner.currentOfferedDeliveryId)
+          .catch(() => null);
+        if (
+          offeredJob &&
+          offeredJob.offeredPartnerId === partner.id &&
+          (offeredJob.status === DeliveryStatus.ASSIGNMENT_OFFERED ||
+            offeredJob.status === DeliveryStatus.OFFERED)
+        ) {
+          if (!offeredJob.rejectedPartnerIds.includes(partner.id)) {
+            offeredJob.rejectedPartnerIds.push(partner.id);
+          }
+          offeredJob.offeredPartnerId = null;
+          offeredJob.offerExpiresAt = null;
+          offeredJob.status = DeliveryStatus.SEARCHING_PARTNER;
+          await offeredJob.save();
+          await this.logisticsService?.offerToNextPartner?.(offeredJob).catch(() => undefined);
+        }
+      }
+
+      if (this.redis?.client) {
+        await Promise.allSettled([
+          this.redis.client.zrem('dispatch:partners:geo', partner.id),
+          this.redis.client.del(`dispatch:partner:heartbeat:${partner.id}`),
+          this.redis.client.del(`dispatch:partner:offer:${partner.id}`),
+        ]);
+      }
+    }
+
+    const now = new Date();
+    if (partner) {
+      partner.status = DeliveryPartnerStatus.REJECTED;
+      partner.rejectionCategory = dto.rejectionCategory;
+      partner.rejectionReason = reason;
+      partner.rejectedBy = admin.userId;
+      partner.rejectedAt = now;
+      partner.isOnline = false;
+      partner.dutyStatus = DeliveryDutyStatus.SUSPENDED;
+      partner.currentOfferedDeliveryId = null;
+      if (dto.internalRemarks !== undefined) {
+        partner.internalAdminRemarks = dto.internalRemarks;
+      }
+      partner.kycAuditTrail = [
+        ...(partner.kycAuditTrail || []),
+        {
+          actorId: admin.userId,
+          actorRole: admin.role,
+          action: 'PARTNER_REJECTED',
+          status: DeliveryPartnerStatus.REJECTED,
+          rejectionCategory: dto.rejectionCategory,
+          notes: reason,
+          at: now.toISOString(),
+        },
+      ];
+      await partner.save({ validateModifiedOnly: true });
+    }
+
+    if (application) {
+      application.status = DeliveryPartnerStatus.REJECTED;
+      application.rejectionCategory = dto.rejectionCategory;
+      application.rejectionReason = reason;
+      application.rejectedBy = admin.userId;
+      application.rejectedAt = now;
+      application.reviewedBy = admin.userId;
+      if (dto.documentDecisions?.length) {
+        application.documents = application.documents.map((doc) => {
+          const decision = dto.documentDecisions?.find((d) => d.docType === doc.docType);
+          return decision ? { ...doc, verified: Boolean(decision.verified) } : doc;
+        });
+      }
+      await application.save({ validateModifiedOnly: true });
+    }
+
+    const riderName =
+      partner?.fullName ||
+      String((application?.personalInfo as { fullName?: string } | undefined)?.fullName || '') ||
+      undefined;
+    const riderPhone =
+      partner?.phone ||
+      String((application?.personalInfo as { phone?: string } | undefined)?.phone || '') ||
+      undefined;
+    const vehicleType = partner?.vehicleType || 'MOTORCYCLE';
+
+    const rejectionDepositOutcome = await this.notifyFinanceRiderRejected({
+      partnerId: effectivePartnerId,
+      userId: effectiveUserId,
+      applicationId: application?.applicationId || application?.id,
+      riderName,
+      riderPhone,
+      vehicleType,
+      rejectionCategory: dto.rejectionCategory,
+      rejectionReason: reason,
+      rejectedBy: admin.userId,
+      rejectedByRole: admin.role,
+      rejectedAt: now.toISOString(),
+      pendingDeliveriesCount: 0,
+      idempotencyKey: `rej:${effectivePartnerId}:${now.toISOString()}`,
+    });
+
+    const catLabel =
+      DELIVERY_REJECTION_CATEGORY_LABELS[dto.rejectionCategory] || dto.rejectionCategory;
+    await this.publishOrFallbackEngagementEvent(DomainEventName.DELIVERY_KYC_STATUS_CHANGED, {
+      userId: effectiveUserId,
+      partnerId: effectivePartnerId,
+      status: DeliveryPartnerStatus.REJECTED,
+      rejectionCategory: dto.rejectionCategory,
+      rejectionCategoryLabel: catLabel,
+      reason,
+      rejectedAt: now.toISOString(),
+      actionUrl: '/onboarding/application-status',
+    });
+
+    return {
+      partner,
+      application,
+      rejectionCategoryLabel: catLabel,
+      rejectionRecord: rejectionDepositOutcome?.rejectionRecord ?? null,
+      refundRequest: rejectionDepositOutcome?.refundRequest ?? null,
+    };
+  }
+
+  async getAdminPartnerRejectionDetails(partnerIdOrAppId: string): Promise<{
+    partner: unknown;
+    application: unknown;
+    rejectionCategoryLabel: string | null;
+    depositEligibility: Record<string, unknown> | null;
+  }> {
+    const { partner, application } = await this.resolvePartnerAndApplication(partnerIdOrAppId);
+    const effectivePartnerId = partner?.id || partner?.userId || application!.userId;
+    const depositEligibility = await this.fetchFinanceDepositEligibility(effectivePartnerId);
+    const rawCat =
+      (partner as { rejectionCategory?: string | null } | null)?.rejectionCategory ||
+      (application as { rejectionCategory?: string | null } | null)?.rejectionCategory ||
+      null;
+    const rejectionCategoryLabel = rawCat
+      ? DELIVERY_REJECTION_CATEGORY_LABELS[rawCat as DeliveryRejectionCategory] || rawCat
+      : null;
+
+    return {
+      partner,
+      application,
+      rejectionCategoryLabel,
+      depositEligibility,
+    };
+  }
+
+  async adminReviewPartnerOrApplication(
+    admin: RequestUserContext,
+    targetId: string,
+    dto: ReviewPartnerDto,
+  ) {
+    if (dto.status === DeliveryPartnerStatus.REJECTED) {
+      return this.rejectDeliveryPartner(admin, targetId, {
+        rejectionCategory: dto.rejectionCategory || DeliveryRejectionCategory.OTHER,
+        reason: dto.reason || 'Application rejected during admin review',
+        internalRemarks: dto.internalRemarks,
+        documentDecisions: dto.documentDecisions,
+      });
+    }
+
+    const { partner, application } = await this.resolvePartnerAndApplication(targetId);
     const effectiveUserId = partner?.userId || application!.userId;
 
     if (partner) {
       partner.status = dto.status;
       partner.rejectionReason = dto.reason ?? null;
+      if (dto.status === DeliveryPartnerStatus.APPROVED || dto.status === DeliveryPartnerStatus.ACTIVE) {
+        partner.rejectionCategory = null;
+        partner.rejectedBy = null;
+        partner.rejectedAt = null;
+      }
       if (dto.compensationModelType) partner.compensationModelType = dto.compensationModelType;
       if (dto.trainingCompleted !== undefined) partner.trainingCompleted = dto.trainingCompleted;
       if (dto.status === DeliveryPartnerStatus.ACTIVE) partner.trainingCompleted = true;
@@ -354,26 +651,32 @@ export class PartnerPortalService implements OnModuleInit {
         ...(partner.kycAuditTrail || []),
         {
           actorId: admin.userId,
+          actorRole: admin.role,
           action: 'ADMIN_REVIEW',
           status: dto.status,
           notes: dto.reason || dto.internalRemarks || undefined,
           at: new Date().toISOString(),
         },
       ];
-      await partner.save();
+      await partner.save({ validateModifiedOnly: true });
     }
 
     if (application) {
       application.status = dto.status;
       application.rejectionReason = dto.reason ?? null;
       application.reviewedBy = admin.userId;
+      if (dto.status === DeliveryPartnerStatus.APPROVED || dto.status === DeliveryPartnerStatus.ACTIVE) {
+        application.rejectionCategory = null;
+        application.rejectedBy = null;
+        application.rejectedAt = null;
+      }
       if (dto.documentDecisions?.length) {
         application.documents = application.documents.map((doc) => {
           const decision = dto.documentDecisions?.find((d) => d.docType === doc.docType);
           return decision ? { ...doc, verified: Boolean(decision.verified) } : doc;
         });
       }
-      await application.save();
+      await application.save({ validateModifiedOnly: true });
     }
 
     await this.syncPartnerIdentityAndDeposit(
@@ -383,35 +686,158 @@ export class PartnerPortalService implements OnModuleInit {
       dto.status === DeliveryPartnerStatus.APPROVED || dto.status === DeliveryPartnerStatus.ACTIVE,
     );
 
-    await this.rabbitmq
-      .publish(
-        DomainEventName.DELIVERY_KYC_STATUS_CHANGED,
-        {
-          userId: effectiveUserId,
-          partnerId: partner?.id || effectiveUserId,
-          status: dto.status,
-          reason: dto.reason || null,
-        },
-        { producer: 'logistics-service' },
-      )
-      .catch(() => undefined);
+    await this.publishOrFallbackEngagementEvent(DomainEventName.DELIVERY_KYC_STATUS_CHANGED, {
+      userId: effectiveUserId,
+      partnerId: partner?.id || effectiveUserId,
+      status: dto.status,
+      reason: dto.reason || null,
+    });
 
     if (
       dto.status === DeliveryPartnerStatus.APPROVED ||
       dto.status === DeliveryPartnerStatus.ACTIVE
     ) {
-      await this.rabbitmq.publish(
-        DomainEventName.DELIVERY_PARTNER_APPROVED,
-        {
-          userId: effectiveUserId,
-          partnerId: partner?.id || effectiveUserId,
-          status: dto.status,
-        },
-        { producer: 'logistics-service' },
-      );
+      await this.publishOrFallbackEngagementEvent(DomainEventName.DELIVERY_PARTNER_APPROVED, {
+        userId: effectiveUserId,
+        partnerId: partner?.id || effectiveUserId,
+        status: dto.status,
+      });
     }
 
     return { partner, application };
+  }
+
+  private buildInternalHeaders() {
+    const secret = this.configService.getOrThrow<string>('INTERNAL_SERVICE_SECRET');
+    const encoded = Buffer.from(
+      JSON.stringify({
+        userId: 'logistics-internal-sync',
+        email: 'logistics@shopixo.internal',
+        role: UserRole.SUPER_ADMIN,
+        permissions: Object.values(Permission),
+      }),
+      'utf8',
+    ).toString('base64');
+    return {
+      'x-internal-user-context': encoded,
+      'x-internal-signature': CryptoSecurityUtil.hmacHash(encoded, secret),
+      'x-internal-service-caller': 'logistics-service',
+    };
+  }
+
+  private async publishOrFallbackEngagementEvent(
+    eventName: DomainEventName,
+    payload: Record<string, unknown>,
+  ): Promise<void> {
+    const published = await this.rabbitmq
+      .publish(eventName, payload, { producer: 'logistics-service' })
+      .catch(() => false);
+    if (published) return;
+
+    try {
+      const engagementUrl = this.configService.get<string>(
+        'ENGAGEMENT_SERVICE_URL',
+        'http://localhost:3007',
+      );
+      await axios.post(
+        `${engagementUrl}/notifications/internal/dispatch`,
+        { eventName, payload },
+        { headers: this.buildInternalHeaders(), timeout: 4000 },
+      );
+    } catch (err) {
+      this.logger.warn(
+        `Engagement HTTP fallback for ${eventName} deferred: ${(err as Error).message}`,
+      );
+    }
+  }
+
+  private async fetchFinanceDepositEligibility(
+    partnerId: string,
+  ): Promise<Record<string, unknown> | null> {
+    if (!partnerId) return null;
+    try {
+      const financeUrl = this.configService.get<string>(
+        'FINANCE_SERVICE_URL',
+        'http://localhost:3008',
+      );
+      const res = await axios.get<{ data?: Record<string, unknown> } & Record<string, unknown>>(
+        `${financeUrl}/admin/finance/security-deposits/eligibility/${partnerId}`,
+        { headers: this.buildInternalHeaders(), timeout: 10000 },
+      );
+      return (res.data?.data ?? res.data ?? null) as Record<string, unknown> | null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async notifyFinanceRiderRejected(payload: {
+    partnerId: string;
+    userId: string;
+    applicationId?: string;
+    riderName?: string;
+    riderPhone?: string;
+    vehicleType?: string;
+    rejectionCategory: DeliveryRejectionCategory;
+    rejectionReason: string;
+    rejectedBy: string;
+    rejectedByRole?: string;
+    rejectedAt: string;
+    pendingDeliveriesCount: number;
+    idempotencyKey: string;
+  }): Promise<{ rejectionRecord?: unknown; refundRequest?: unknown } | null> {
+    try {
+      const identityUrl = this.configService.get<string>(
+        'IDENTITY_SERVICE_URL',
+        'http://localhost:3001',
+      );
+      const financeUrl = this.configService.get<string>(
+        'FINANCE_SERVICE_URL',
+        'http://localhost:3008',
+      );
+      const headers = this.buildInternalHeaders();
+
+      await axios
+        .post(
+          `${identityUrl}/auth/internal/delivery-partner-link`,
+          { userId: payload.userId, deliveryPartnerId: payload.partnerId },
+          { headers, timeout: 4000 },
+        )
+        .catch(() => undefined);
+
+      const res = await axios.post<{
+        data?: { rejectionRecord?: unknown; refundRequest?: unknown };
+        rejectionRecord?: unknown;
+        refundRequest?: unknown;
+      }>(`${financeUrl}/finance/internal/delivery-deposit/on-rider-rejected`, payload, {
+        headers,
+        timeout: 15000,
+      });
+
+      const body = (res.data?.data ?? res.data ?? {}) as {
+        rejectionRecord?: unknown;
+        refundRequest?: { status?: string } | null;
+      };
+      if (body.refundRequest?.status) {
+        await this.partnerModel
+          .updateOne(
+            { _id: payload.partnerId },
+            { $set: { securityDepositStatus: body.refundRequest.status } },
+          )
+          .catch(() => undefined);
+      }
+      return body;
+    } catch (err) {
+      if (axios.isAxiosError(err) && err.response && err.response.status >= 400 && err.response.status < 500) {
+        throw new BadRequestException(
+          (err.response.data as { message?: string } | undefined)?.message ||
+            'Security deposit rejection assessment failed',
+        );
+      }
+      this.logger.warn(
+        `Finance rejection deposit check deferred for ${payload.partnerId}: ${(err as Error).message}`,
+      );
+      return null;
+    }
   }
 
   private async syncPartnerIdentityAndDeposit(
@@ -429,21 +855,7 @@ export class PartnerPortalService implements OnModuleInit {
         'FINANCE_SERVICE_URL',
         'http://localhost:3008',
       );
-      const secret = this.configService.getOrThrow<string>('INTERNAL_SERVICE_SECRET');
-      const encoded = Buffer.from(
-        JSON.stringify({
-          userId: 'logistics-internal-sync',
-          email: 'logistics@shopixo.internal',
-          role: UserRole.SUPER_ADMIN,
-          permissions: Object.values(Permission),
-        }),
-        'utf8',
-      ).toString('base64');
-      const headers = {
-        'x-internal-user-context': encoded,
-        'x-internal-signature': CryptoSecurityUtil.hmacHash(encoded, secret),
-        'x-internal-service-caller': 'logistics-service',
-      };
+      const headers = this.buildInternalHeaders();
 
       await axios
         .post(

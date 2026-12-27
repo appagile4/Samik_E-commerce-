@@ -18,8 +18,8 @@ import { IsInternationalPhone } from '@app/validation';
 export class UpsertProfileDto {
   @ApiPropertyOptional({ example: 'Aarav Shrestha' })
   @IsOptional()
-  @IsString()
-  @MinLength(2)
+  @IsString({ message: 'Please enter a valid full name.' })
+  @MinLength(2, { message: 'Full name must be at least 2 characters long.' })
   fullName?: string;
 
   @ApiPropertyOptional({ example: '+9779801234567' })
@@ -29,17 +29,19 @@ export class UpsertProfileDto {
 
   @ApiPropertyOptional({ enum: ['MALE', 'FEMALE', 'OTHER', 'PREFER_NOT_TO_SAY'] })
   @IsOptional()
-  @IsEnum(['MALE', 'FEMALE', 'OTHER', 'PREFER_NOT_TO_SAY'])
+  @IsEnum(['MALE', 'FEMALE', 'OTHER', 'PREFER_NOT_TO_SAY'], {
+    message: 'Please select a valid gender option.',
+  })
   gender?: 'MALE' | 'FEMALE' | 'OTHER' | 'PREFER_NOT_TO_SAY';
 
   @ApiPropertyOptional()
   @IsOptional()
-  @IsString()
+  @IsString({ message: 'Please provide a valid profile photo link.' })
   avatarUrl?: string;
 
   @ApiPropertyOptional({ enum: ['en', 'ne'], default: 'en' })
   @IsOptional()
-  @IsEnum(['en', 'ne'])
+  @IsEnum(['en', 'ne'], { message: 'Please select a supported language.' })
   preferredLanguage?: 'en' | 'ne';
 }
 

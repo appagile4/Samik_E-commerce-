@@ -6,7 +6,21 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
   private readonly logger = new Logger(PrismaService.name);
 
   constructor() {
+    const rawUrl = process.env.DATABASE_URL;
+    let effectiveUrl = rawUrl;
+    if (rawUrl && /^postgres(ql)?:\/\//i.test(rawUrl)) {
+      const extras: string[] = [];
+      if (!/[?&]connect_timeout=/i.test(rawUrl)) extras.push('connect_timeout=15');
+      if (!/[?&]pool_timeout=/i.test(rawUrl)) extras.push('pool_timeout=20');
+      if (!/[?&]connection_limit=/i.test(rawUrl) && process.env.NODE_ENV !== 'production') {
+        extras.push('connection_limit=4');
+      }
+      if (extras.length > 0) {
+        effectiveUrl = `${rawUrl}${rawUrl.includes('?') ? '&' : '?'}${extras.join('&')}`;
+      }
+    }
     super({
+      ...(effectiveUrl ? { datasources: { db: { url: effectiveUrl } } } : {}),
       log: process.env.NODE_ENV === 'development' ? ['warn', 'error'] : ['error'],
     });
   }

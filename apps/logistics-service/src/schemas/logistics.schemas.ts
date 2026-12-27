@@ -71,7 +71,16 @@ export class DeliveryPartner {
   status!: DeliveryPartnerStatus;
 
   @Prop({ type: String, default: null })
+  rejectionCategory!: string | null;
+
+  @Prop({ type: String, default: null })
   rejectionReason!: string | null;
+
+  @Prop({ type: String, default: null })
+  rejectedBy!: string | null;
+
+  @Prop({ type: Date, default: null })
+  rejectedAt!: Date | null;
 
   @Prop({ default: false, index: true })
   isOnline!: boolean;
@@ -198,8 +207,10 @@ export class DeliveryPartner {
   @Prop({ type: [Object], default: [] })
   kycAuditTrail!: Array<{
     actorId: string;
+    actorRole?: string;
     action: string;
     status: string;
+    rejectionCategory?: string;
     notes?: string;
     at: string;
   }>;
@@ -262,7 +273,16 @@ export class DeliveryPartnerApplication {
   }>;
 
   @Prop({ type: String, default: null })
+  rejectionCategory!: string | null;
+
+  @Prop({ type: String, default: null })
   rejectionReason!: string | null;
+
+  @Prop({ type: String, default: null })
+  rejectedBy!: string | null;
+
+  @Prop({ type: Date, default: null })
+  rejectedAt!: Date | null;
 
   @Prop({ type: String, default: null })
   reviewedBy!: string | null;

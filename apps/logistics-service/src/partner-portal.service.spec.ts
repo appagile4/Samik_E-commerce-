@@ -1,6 +1,11 @@
-import { ForbiddenException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { DeliveryPartnerStatus, DeliveryStatus } from '@app/common';
+import {
+  DeliveryPartnerStatus,
+  DeliveryRejectionCategory,
+  DeliveryStatus,
+  UserRole,
+} from '@app/common';
 import { RabbitmqService } from '@app/rabbitmq';
 import { LogisticsService } from './logistics.service';
 import { PartnerPortalService } from './partner-portal.service';
@@ -90,5 +95,79 @@ describe('PartnerPortalService (7-Step Onboarding, Masking, Reverse Pickups)', (
         { barcodeScanned: 'BAR-1' },
       ),
     ).rejects.toThrow(ForbiddenException);
+  });
+
+  const adminUser = {
+    userId: 'admin-1',
+    email: 'admin@shopixo.com.np',
+    role: UserRole.SUPER_ADMIN,
+    permissions: [],
+  };
+
+  it('rejects rider rejection attempt when reason is empty or missing', async () => {
+    const svc = new PartnerPortalService(
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as LogisticsService,
+      { publish: jest.fn().mockResolvedValue(true) } as unknown as RabbitmqService,
+      { get: jest.fn(), getOrThrow: jest.fn(() => 'secret') } as unknown as ConfigService,
+    );
+
+    await expect(
+      svc.rejectDeliveryPartner(adminUser, 'dp-1', {
+        rejectionCategory: DeliveryRejectionCategory.DOCUMENT_VERIFICATION_FAILED,
+        reason: 'no',
+      }),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('blocks duplicate rejection and blocks rejection when rider has active deliveries', async () => {
+    const partnerModel = {
+      findOne: jest.fn().mockResolvedValue({
+        id: 'dp-1',
+        userId: 'u-dp-1',
+        status: DeliveryPartnerStatus.REJECTED,
+      }),
+    };
+    const svcDup = new PartnerPortalService(
+      partnerModel as never,
+      { findOne: jest.fn().mockResolvedValue(null) } as never,
+      { countDocuments: jest.fn().mockResolvedValue(0) } as never,
+      {} as LogisticsService,
+      { publish: jest.fn().mockResolvedValue(true) } as unknown as RabbitmqService,
+      { get: jest.fn(), getOrThrow: jest.fn(() => 'secret') } as unknown as ConfigService,
+    );
+
+    await expect(
+      svcDup.rejectDeliveryPartner(adminUser, 'u-dp-1', {
+        rejectionCategory: DeliveryRejectionCategory.IDENTITY_VERIFICATION_FAILED,
+        reason: 'Mismatch on national ID',
+      }),
+    ).rejects.toThrow(ConflictException);
+
+    const activePartnerModel = {
+      findOne: jest.fn().mockResolvedValue({
+        id: 'dp-2',
+        userId: 'u-dp-2',
+        status: DeliveryPartnerStatus.ACTIVE,
+        activeDeliveriesCount: 1,
+      }),
+    };
+    const svcActive = new PartnerPortalService(
+      activePartnerModel as never,
+      { findOne: jest.fn().mockResolvedValue(null) } as never,
+      { countDocuments: jest.fn().mockResolvedValue(1) } as never,
+      {} as LogisticsService,
+      { publish: jest.fn().mockResolvedValue(true) } as unknown as RabbitmqService,
+      { get: jest.fn(), getOrThrow: jest.fn(() => 'secret') } as unknown as ConfigService,
+    );
+
+    await expect(
+      svcActive.rejectDeliveryPartner(adminUser, 'u-dp-2', {
+        rejectionCategory: DeliveryRejectionCategory.ELIGIBILITY_CRITERIA_NOT_MET,
+        reason: 'Active delivery blocker test',
+      }),
+    ).rejects.toThrow(ConflictException);
   });
 });

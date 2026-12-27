@@ -66,6 +66,7 @@ export class RealtimeGateway implements OnGatewayConnection, OnGatewayDisconnect
 
       let verifiedRole = user.role;
       let verifiedDept: string | null = user.supportDepartment || null;
+      let resolvedDeliveryPartnerId: string | null = user.deliveryPartnerId || null;
       if (this.notificationModel?.db?.collection && Types.ObjectId.isValid(user.userId)) {
         const dbUser = await this.notificationModel.db
           .collection('identity_users')
@@ -78,6 +79,7 @@ export class RealtimeGateway implements OnGatewayConnection, OnGatewayDisconnect
                 isSuspended: 1,
                 accountStatus: 1,
                 supportDepartment: 1,
+                deliveryPartnerId: 1,
               },
             },
           )
@@ -100,12 +102,31 @@ export class RealtimeGateway implements OnGatewayConnection, OnGatewayDisconnect
           if (typeof dbUser.supportDepartment === 'string' && dbUser.supportDepartment.trim()) {
             verifiedDept = dbUser.supportDepartment.trim().toUpperCase();
           }
+          if (typeof dbUser.deliveryPartnerId === 'string' && dbUser.deliveryPartnerId.trim()) {
+            resolvedDeliveryPartnerId = dbUser.deliveryPartnerId.trim();
+          }
+        }
+        if (
+          verifiedRole === UserRole.DELIVERY_PARTNER &&
+          !resolvedDeliveryPartnerId
+        ) {
+          const partnerDoc = await this.notificationModel.db
+            .collection('logistics_delivery_partners')
+            .findOne(
+              { userId: user.userId },
+              { projection: { _id: 1 } },
+            )
+            .catch(() => null);
+          if (partnerDoc?._id) {
+            resolvedDeliveryPartnerId = String(partnerDoc._id);
+          }
         }
       }
 
       client.data = {
         userId: user.userId,
         role: verifiedRole,
+        deliveryPartnerId: resolvedDeliveryPartnerId,
         sessionId: user.sessionId || null,
       };
 
@@ -116,9 +137,9 @@ export class RealtimeGateway implements OnGatewayConnection, OnGatewayDisconnect
         await client.join(`vendor:${user.vendorId}`);
         await client.join(`seller:${user.vendorId}`);
       }
-      if (verifiedRole === UserRole.DELIVERY_PARTNER && user.deliveryPartnerId) {
-        await client.join(`partner:${user.deliveryPartnerId}`);
-        await client.join(`delivery-partner:${user.deliveryPartnerId}`);
+      if (verifiedRole === UserRole.DELIVERY_PARTNER && resolvedDeliveryPartnerId) {
+        await client.join(`partner:${resolvedDeliveryPartnerId}`);
+        await client.join(`delivery-partner:${resolvedDeliveryPartnerId}`);
       }
       if (
         [

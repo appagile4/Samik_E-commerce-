@@ -79,7 +79,7 @@ export class JwtAuthGuard implements CanActivate {
         return true;
       } catch {
         throw new UnauthorizedException({
-          message: 'Invalid or expired access token',
+          message: 'Your session has expired. Please sign in again.',
           errorCode: 'INVALID_ACCESS_TOKEN',
         });
       }
@@ -103,7 +103,7 @@ export class JwtAuthGuard implements CanActivate {
     }
 
     throw new UnauthorizedException({
-      message: 'Authentication token required',
+      message: 'Please sign in to continue.',
       errorCode: 'UNAUTHORIZED',
     });
   }
