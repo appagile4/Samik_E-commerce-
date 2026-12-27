@@ -218,6 +218,14 @@ export function StorefrontFooter() {
                 Help & Disputes
               </Link>
             </li>
+            <li>
+              <Link
+                href="/policies"
+                className="hover:text-[#FFEA05] transition-colors"
+              >
+                All Customer Policies
+              </Link>
+            </li>
           </ul>
         </div>
 
@@ -229,42 +237,42 @@ export function StorefrontFooter() {
           <ul className="space-y-2 text-xs text-white/75">
             <li>
               <Link
-                href="/support"
+                href="/terms"
                 className="hover:text-[#FFEA05] transition-colors"
               >
-                Return Policy
+                Terms &amp; Conditions
               </Link>
             </li>
             <li>
               <Link
-                href="/support"
+                href="/return-policy"
                 className="hover:text-[#FFEA05] transition-colors"
               >
-                Cancellation Policy
+                Return &amp; Refund Policy
               </Link>
             </li>
             <li>
               <Link
-                href="/account"
+                href="/cancellation-policy"
                 className="hover:text-[#FFEA05] transition-colors"
               >
-                Security & Sessions
+                Cancellation &amp; Shipping Policy
               </Link>
             </li>
             <li>
               <Link
-                href="/account"
+                href="/privacy"
                 className="hover:text-[#FFEA05] transition-colors"
               >
-                My Account
+                Privacy Policy
               </Link>
             </li>
             <li>
               <Link
-                href="/cart"
+                href="/account?tab=security"
                 className="hover:text-[#FFEA05] transition-colors"
               >
-                Cart & Checkout
+                Security &amp; Delete Account
               </Link>
             </li>
           </ul>
@@ -342,7 +350,23 @@ export function StorefrontFooter() {
       {/* Bottom Copyright + Payment Strip */}
       <div className="border-t border-white/15 bg-[#001B4D]">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-4 text-[11px] text-white/75 sm:px-6">
-          <p>© 2026 Samik Shopping Nepal. All Rights Reserved.</p>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+            <p>© 2026 Samik Shopping Nepal. All Rights Reserved.</p>
+            <div className="flex flex-wrap items-center gap-3 text-white/80">
+              <Link href="/terms" className="hover:text-[#FFEA05] transition-colors">
+                Terms
+              </Link>
+              <Link href="/privacy" className="hover:text-[#FFEA05] transition-colors">
+                Privacy
+              </Link>
+              <Link href="/return-policy" className="hover:text-[#FFEA05] transition-colors">
+                Returns
+              </Link>
+              <Link href="/cancellation-policy" className="hover:text-[#FFEA05] transition-colors">
+                Cancellation
+              </Link>
+            </div>
+          </div>
           <div className="flex flex-wrap items-center gap-1.5">
             {[
               "eSewa",

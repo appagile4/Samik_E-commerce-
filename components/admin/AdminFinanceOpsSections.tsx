@@ -1177,7 +1177,7 @@ export function AdminPoliciesGovernanceSection() {
           <CardBody className="space-y-3 text-xs">
             <div className="grid grid-cols-2 gap-2">
               <select value={polType} onChange={(e) => setPolType(e.target.value)} className="h-10 rounded border px-2">
-                {['CUSTOMER_TERMS', 'SELLER_AGREEMENT', 'DELIVERY_PARTNER_AGREEMENT', 'RETURNS_REFUNDS_POLICY', 'PAYMENT_POLICY', 'ADVERTISEMENT_TERMS', 'PRIVACY_POLICY'].map((t) => (
+                {['CUSTOMER_TERMS', 'SELLER_AGREEMENT', 'DELIVERY_PARTNER_AGREEMENT', 'RETURNS_REFUNDS_POLICY', 'REPLACEMENT_EXCHANGE_POLICY', 'CANCELLATION_POLICY', 'PAYMENT_POLICY', 'ADVERTISEMENT_TERMS', 'PRIVACY_POLICY', 'DISPUTE_RESOLUTION_POLICY'].map((t) => (
                   <option key={t} value={t}>{t}</option>
                 ))}
               </select>

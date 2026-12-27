@@ -14,7 +14,6 @@ import {
   Plus,
   ShieldCheck,
   Trash2,
-  UserCheck,
   X,
 } from 'lucide-react';
 import { ProductCard } from '@/components/marketplace/ProductCard';
@@ -935,14 +934,23 @@ export function AccountWishlistSection({ userId }: { userId: string }) {
   );
 }
 
+interface CustomerDeletionEligibility {
+  eligible: boolean;
+  activeSubordersCount: number;
+  openReturnsCount: number;
+  openReplacementsCount: number;
+  blockers: string[];
+  requiresPassword?: boolean;
+}
+
 export function AccountSecuritySection({
-  profile,
   onLogoutAll,
-  onProfileUpdated,
+  onAccountDeleted,
 }: {
   profile?: CustomerProfileData;
   onLogoutAll: () => Promise<void>;
   onProfileUpdated: () => Promise<void>;
+  onAccountDeleted: () => Promise<void>;
 }) {
   const [mode, setMode] = useState<'SETUP' | 'CHANGE'>('CHANGE');
   const [currentPassword, setCurrentPassword] = useState('');
@@ -950,6 +958,75 @@ export function AccountSecuritySection({
   const [confirmPassword, setConfirmPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const [deleteModalOpen, setDeleteModalOpen] = useState(false);
+  const [checkingEligibility, setCheckingEligibility] = useState(false);
+  const [eligibility, setEligibility] = useState<CustomerDeletionEligibility | null>(null);
+  const [deletePassword, setDeletePassword] = useState('');
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
+  const [deleteReason, setDeleteReason] = useState('');
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  const openDeleteModal = async () => {
+    setDeleteError(null);
+    setDeletePassword('');
+    setDeleteConfirmText('');
+    setDeleteReason('');
+    setEligibility(null);
+    setDeleteModalOpen(true);
+    setCheckingEligibility(true);
+    try {
+      const res = await apiRequest<CustomerDeletionEligibility>(
+        '/auth/account/deletion-eligibility',
+      );
+      setEligibility(res);
+    } catch (err) {
+      setDeleteError(
+        err instanceof ApiClientError
+          ? err.message
+          : 'Unable to check account deletion eligibility right now.',
+      );
+    } finally {
+      setCheckingEligibility(false);
+    }
+  };
+
+  const handleConfirmDeleteAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setDeleteError(null);
+
+    if (deleteConfirmText.trim().toUpperCase() !== 'DELETE') {
+      setDeleteError('Please type DELETE in capital letters to confirm.');
+      return;
+    }
+    if (eligibility?.requiresPassword && !deletePassword.trim()) {
+      setDeleteError('Please enter your current password to confirm account deletion.');
+      return;
+    }
+
+    setDeleteBusy(true);
+    try {
+      await apiRequest('/auth/account/delete', {
+        method: 'POST',
+        body: JSON.stringify({
+          confirmationText: deleteConfirmText.trim(),
+          ...(deletePassword.trim() ? { currentPassword: deletePassword } : {}),
+          ...(deleteReason.trim() ? { reason: deleteReason.trim() } : {}),
+        }),
+      });
+      setDeleteModalOpen(false);
+      await onAccountDeleted();
+    } catch (err) {
+      setDeleteError(
+        err instanceof ApiClientError
+          ? err.message
+          : 'Unable to delete your account right now. Please try again.',
+      );
+    } finally {
+      setDeleteBusy(false);
+    }
+  };
 
   const handlePasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1097,38 +1174,130 @@ export function AccountSecuritySection({
             >
               <LogOut className="h-3.5 w-3.5" /> Logout All Devices
             </Button>
-            {!profile?.deletionRequested ? (
-              <Button
-                size="sm"
-                variant="danger"
-                onClick={async () => {
-                  setFeedback(null);
-                  try {
-                    await apiRequest('/users/me/deletion-request', { method: 'POST' });
-                    await onProfileUpdated();
-                    setFeedback({
-                      type: 'ok',
-                      text: 'Your account deletion request has been submitted.',
-                    });
-                  } catch (err) {
-                    setFeedback({
-                      type: 'err',
-                      text:
-                        err instanceof ApiClientError
-                          ? err.message
-                          : 'Unable to submit your account deletion request right now. Please try again.',
-                    });
-                  }
-                }}
-              >
-                <UserCheck className="h-3.5 w-3.5" /> Request Account Deletion
-              </Button>
-            ) : (
-              <Badge tone="amber">Account Deletion Requested</Badge>
-            )}
+            <Button
+              size="sm"
+              variant="danger"
+              onClick={() => void openDeleteModal()}
+            >
+              <Trash2 className="h-3.5 w-3.5" /> Delete Account
+            </Button>
           </div>
         </CardBody>
       </Card>
+
+      <Modal
+        open={deleteModalOpen}
+        onClose={() => {
+          if (!deleteBusy) setDeleteModalOpen(false);
+        }}
+        title="Delete Your Samik Account"
+      >
+        <form onSubmit={handleConfirmDeleteAccount} className="space-y-4 text-xs">
+          <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-red-900 space-y-1.5">
+            <p className="font-bold">This action cannot be undone.</p>
+            <p className="leading-relaxed">
+              Deleting your account permanently removes your saved delivery addresses, wishlist,
+              cart, Google login link, and active sessions across all devices, and anonymizes your
+              personal profile details. Completed invoice records remain anonymized for statutory
+              compliance.
+            </p>
+          </div>
+
+          {checkingEligibility ? (
+            <div className="space-y-2">
+              <Skeleton className="h-10 w-full" />
+              <p className="text-[11px] text-[#64748B]">
+                Checking active orders, returns, and exchanges...
+              </p>
+            </div>
+          ) : eligibility && !eligibility.eligible ? (
+            <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-amber-950 space-y-1.5">
+              <p className="font-bold">Account cannot be deleted yet</p>
+              <ul className="list-disc pl-4 space-y-1">
+                {eligibility.blockers.map((blocker, idx) => (
+                  <li key={idx}>{blocker}</li>
+                ))}
+              </ul>
+              <p className="pt-1 text-[11px]">
+                Once your active orders are delivered/cancelled and return/exchange requests finish,
+                you can delete your account immediately.
+              </p>
+            </div>
+          ) : (
+            <>
+              <div>
+                <label className="mb-1 block font-semibold text-[#0F172A]">
+                  Reason for leaving (optional)
+                </label>
+                <input
+                  type="text"
+                  maxLength={300}
+                  value={deleteReason}
+                  onChange={(e) => setDeleteReason(e.target.value)}
+                  placeholder="Privacy preference, duplicate account, switching number..."
+                  className="h-10 w-full rounded-md border border-[#CBD5E1] px-3 text-xs text-[#0F172A] focus:border-[#0049C9] focus:outline-none"
+                />
+              </div>
+
+              {eligibility?.requiresPassword !== false && (
+                <Input
+                  label="Current Password"
+                  type="password"
+                  enablePasswordToggle
+                  value={deletePassword}
+                  onChange={(e) => setDeletePassword(e.target.value)}
+                  placeholder="Enter your current password"
+                  required
+                />
+              )}
+
+              <div>
+                <label className="mb-1 block font-semibold text-[#0F172A]">
+                  Type <span className="font-mono text-red-700">DELETE</span> to confirm
+                </label>
+                <input
+                  type="text"
+                  value={deleteConfirmText}
+                  onChange={(e) => setDeleteConfirmText(e.target.value)}
+                  placeholder="DELETE"
+                  required
+                  className="h-10 w-full rounded-md border border-[#CBD5E1] px-3 font-mono text-xs text-[#0F172A] focus:border-red-500 focus:outline-none"
+                />
+              </div>
+            </>
+          )}
+
+          {deleteError && (
+            <div
+              role="alert"
+              className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700"
+            >
+              {deleteError}
+            </div>
+          )}
+
+          <div className="flex flex-wrap justify-end gap-2 border-t border-[#E2E8F0] pt-3">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={deleteBusy}
+              onClick={() => setDeleteModalOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              size="sm"
+              variant="danger"
+              loading={deleteBusy}
+              disabled={checkingEligibility || (eligibility !== null && !eligibility.eligible)}
+            >
+              <Trash2 className="h-3.5 w-3.5" /> Permanently Delete Account
+            </Button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }

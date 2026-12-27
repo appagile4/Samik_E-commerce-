@@ -93,7 +93,11 @@ function CustomerAuthContent() {
   const [errorMsg, setErrorMsg] = useState<string | null>(
     searchParams.get('message') || null,
   );
-  const [infoMsg, setInfoMsg] = useState<string | null>(null);
+  const [infoMsg, setInfoMsg] = useState<string | null>(
+    searchParams.get('deleted') === '1'
+      ? 'Your Samik Shopping customer account has been permanently deleted.'
+      : null,
+  );
 
   useEffect(() => {
     if (resendSeconds <= 0) return;
@@ -252,7 +256,11 @@ function CustomerAuthContent() {
   const startBackendGoogleOAuth = useCallback(() => {
     setLoading(true);
     setErrorMsg(null);
-    window.location.assign(`${API_BASE_URL}/auth/google`);
+    const originRedirect =
+      typeof window !== 'undefined' && window.location.origin
+        ? `?redirect_uri=${encodeURIComponent(window.location.origin)}`
+        : '';
+    window.location.assign(`${API_BASE_URL}/auth/google${originRedirect}`);
   }, []);
 
   useEffect(() => {
@@ -639,6 +647,22 @@ function CustomerAuthContent() {
               </div>
             </div>
           )}
+
+          <p className="mt-4 border-t border-[#E2E8F0] pt-3 text-center text-[11px] leading-relaxed text-[#64748B]">
+            By continuing, you agree to Samik Shopping&apos;s{' '}
+            <Link href="/terms" className="font-semibold text-[#0049C9] hover:underline">
+              Terms &amp; Conditions
+            </Link>
+            ,{' '}
+            <Link href="/return-policy" className="font-semibold text-[#0049C9] hover:underline">
+              Return Policy
+            </Link>
+            , and{' '}
+            <Link href="/privacy" className="font-semibold text-[#0049C9] hover:underline">
+              Privacy Policy
+            </Link>
+            .
+          </p>
         </CardBody>
       </Card>
     </div>

@@ -35,7 +35,7 @@ function isAccountTab(val: string | null): val is AccountTabKey {
 }
 
 function AccountHubContent() {
-  const { user, logout } = useAppContext();
+  const { user, logout, clearSession } = useAppContext();
   const router = useRouter();
   const queryClient = useQueryClient();
   const searchParams = useSearchParams();
@@ -207,6 +207,11 @@ function AccountHubContent() {
               }}
               onProfileUpdated={async () => {
                 await queryClient.invalidateQueries({ queryKey: ['customer-profile'] });
+              }}
+              onAccountDeleted={async () => {
+                await unregisterBrowserPushSubscription(false).catch(() => undefined);
+                clearSession();
+                router.replace('/auth?deleted=1');
               }}
             />
           )}

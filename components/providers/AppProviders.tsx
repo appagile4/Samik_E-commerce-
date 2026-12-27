@@ -348,7 +348,11 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
       {
         method: 'POST',
         skipAuth: true,
-        body: JSON.stringify({ code, state }),
+        body: JSON.stringify({
+          code,
+          state,
+          redirectUri: window.location.origin,
+        }),
       },
     )
       .then((res) => {

@@ -33,6 +33,7 @@ export interface AuthUser {
   username?: string | null;
   assignedBlogCategories?: string[];
   accountStatus?: string | null;
+  hasPasswordConfigured?: boolean;
   avatarUrl?: string | null;
 }
 

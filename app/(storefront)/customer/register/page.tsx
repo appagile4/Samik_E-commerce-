@@ -247,6 +247,21 @@ export default function CustomerRegisterPage() {
               <ShieldCheck className="h-4 w-4" />
               Customer registrations always create Customer-only accounts.
             </p>
+            <p className="text-[11px] leading-relaxed text-[#64748B]">
+              By creating an account, you agree to our{' '}
+              <Link href="/terms" className="font-semibold text-[#0049C9] hover:underline">
+                Terms &amp; Conditions
+              </Link>
+              ,{' '}
+              <Link href="/return-policy" className="font-semibold text-[#0049C9] hover:underline">
+                Return Policy
+              </Link>
+              , and{' '}
+              <Link href="/privacy" className="font-semibold text-[#0049C9] hover:underline">
+                Privacy Policy
+              </Link>
+              .
+            </p>
             <div className="flex items-center justify-between">
               <span>Already have a Customer account?</span>
               <Link href="/customer/login" className="font-bold text-[#0049C9] hover:underline">
