@@ -125,9 +125,16 @@ const baseQueryWithEnvelopeAndReauth: BaseQueryFn<
     urlString.startsWith('/auth/google') ||
     urlString.startsWith('/auth/password/forgot') ||
     urlString.startsWith('/auth/password/reset') ||
-    urlString.startsWith('/auth/refresh');
+    urlString.startsWith('/auth/refresh') ||
+    urlString.startsWith('/auth/logout');
 
-  if (result.error && result.error.status === 401 && !isAuthEndpoint) {
+  const initialErrCode = (result.error?.data as { errorCode?: string } | undefined)?.errorCode;
+  if (
+    result.error &&
+    result.error.status === 401 &&
+    !isAuthEndpoint &&
+    initialErrCode !== 'INVALID_CURRENT_PASSWORD'
+  ) {
     const currentToken = (api.getState() as RefreshAwareState)?.auth?.accessToken;
     if (currentToken) {
       const refreshed = await performSingleFlightRefresh(api, extraOptions);
@@ -137,7 +144,8 @@ const baseQueryWithEnvelopeAndReauth: BaseQueryFn<
     }
   }
 
-  const errData = (result.error?.data as { errorCode?: string } | undefined)?.errorCode;
+  const errDataObj = result.error?.data as { errorCode?: string; message?: string } | undefined;
+  const errData = errDataObj?.errorCode;
   if (
     !isAuthEndpoint &&
     result.error &&
@@ -146,7 +154,13 @@ const baseQueryWithEnvelopeAndReauth: BaseQueryFn<
       errData === 'SESSION_INVALIDATED')
   ) {
     await secureTokenStorage.clearTokens();
-    api.dispatch({ type: 'auth/sessionExpired' });
+    api.dispatch({
+      type: 'auth/sessionExpired',
+      payload:
+        typeof errDataObj?.message === 'string' && errDataObj.message.trim()
+          ? errDataObj.message.trim()
+          : undefined,
+    });
   }
 
   if (result.data !== undefined) {

@@ -132,9 +132,27 @@ export default function AccountSecurityScreen() {
               size="sm"
               variant="danger"
               loading={loggingOutAll}
-              onPress={() => void logoutAll()}
+              onPress={async () => {
+                setErrMsg(null);
+                try {
+                  await logoutAll().unwrap();
+                } catch (err) {
+                  setErrMsg(
+                    extractApiErrorMessage(err, 'Unable to revoke active sessions right now.'),
+                  );
+                }
+              }}
             />
           </View>
+
+          {sessionsQuery.isError ? (
+            <Text style={{ color: colors.danger, fontSize: 12.5, fontWeight: '600' }}>
+              {extractApiErrorMessage(
+                sessionsQuery.error,
+                'Unable to load active sessions right now.',
+              )}
+            </Text>
+          ) : null}
 
           {(sessionsQuery.data || []).map((sess) => (
             <View

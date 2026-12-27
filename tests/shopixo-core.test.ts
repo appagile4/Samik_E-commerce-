@@ -63,6 +63,7 @@ import {
   formatStatusLabel,
   isValidNepalPhone,
   normalizeNepalPhone,
+  validateCustomerProfileFields,
   validateStrongPassword,
 } from '@/utils/formatters';
 
@@ -380,4 +381,55 @@ test('optimistic cart cache helpers update quantities and remove empty vendor gr
 
   applyOptimisticRemoveItem(draft, { variantId: 'var-2', storeId: 'store-2' });
   assert.equal(draft.vendorGroups.length, 0);
+});
+
+test('Auth error formatter preserves specific login errors while sanitizing technical errors', () => {
+  assert.equal(
+    extractApiErrorMessage({
+      status: 401,
+      data: { message: 'Incorrect email or password. Please check your credentials and try again.' },
+    }),
+    'Incorrect email or password. Please check your credentials and try again.',
+  );
+  assert.equal(
+    extractApiErrorMessage({
+      status: 403,
+      data: { message: 'Your account has been suspended or disabled. Please contact support.' },
+    }),
+    'Your account has been suspended or disabled. Please contact support.',
+  );
+  assert.equal(
+    extractApiErrorMessage({ status: 401, data: { message: 'Unauthorized' } }),
+    'Your session has expired. Please sign in again to continue.',
+  );
+  assert.equal(
+    extractApiErrorMessage({ status: 401, data: { message: 'Invalid login credentials' } }),
+    'Invalid login credentials',
+  );
+  assert.equal(
+    extractApiErrorMessage({
+      status: 502,
+      data: { message: 'Failed to deliver OTP email via SMTP: 535 BadCredentials' },
+    }),
+    'Unable to send the verification email right now. Please try again in a few minutes.',
+  );
+  assert.equal(
+    extractApiErrorMessage({
+      status: 429,
+      data: { message: 'ThrottlerException: Too Many Requests' },
+    }),
+    'Too many requests right now. Please wait a moment and try again.',
+  );
+
+  const profileErrors = validateCustomerProfileFields({
+    fullName: '1',
+    phone: '12345',
+  });
+  assert.ok(profileErrors.fullName);
+  assert.ok(profileErrors.phone);
+  assert.deepEqual(
+    validateCustomerProfileFields({ fullName: 'Aarav Shrestha', phone: '9801234567' }),
+    {},
+  );
+  assert.equal(normalizeNepalPhone('+919801234567'), '+919801234567');
 });

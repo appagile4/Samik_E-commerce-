@@ -15,7 +15,11 @@ import {
   uploadFileWithSignedParams,
 } from '@/features/returns/returnApi';
 import { useThemeTokens } from '@/theme/ThemeProvider';
-import { extractApiErrorMessage, normalizeNepalPhone } from '@/utils/formatters';
+import {
+  extractApiErrorMessage,
+  normalizeNepalPhone,
+  validateCustomerProfileFields,
+} from '@/utils/formatters';
 
 const GENDERS = ['MALE', 'FEMALE', 'OTHER', 'PREFER_NOT_TO_SAY'] as const;
 
@@ -33,6 +37,7 @@ export default function EditCustomerProfileScreen() {
   const [genderDraft, setGenderDraft] = useState<(typeof GENDERS)[number] | null>(null);
   const [avatarDraft, setAvatarDraft] = useState<string | null>(null);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
+  const [fieldErrors, setFieldErrors] = useState<{ fullName?: string; phone?: string }>({});
 
   const profile = profileQuery.data;
   const fullName = fullNameDraft ?? profile?.fullName ?? '';
@@ -78,8 +83,10 @@ export default function EditCustomerProfileScreen() {
   };
 
   const handleSave = async () => {
-    if (fullName.trim().length < 2) {
-      showToast('Name must be at least 2 characters.', 'error');
+    const errors = validateCustomerProfileFields({ fullName, phone });
+    setFieldErrors(errors);
+    if (errors.fullName || errors.phone) {
+      showToast(errors.fullName || errors.phone || 'Please check your profile details.', 'error');
       return;
     }
     try {
@@ -129,13 +136,41 @@ export default function EditCustomerProfileScreen() {
           </View>
 
           <View style={[styles.card, { backgroundColor: colors.surface, borderColor: colors.border, borderRadius: radii.lg }]}>
-            <ShopixoInput label="Full Name" value={fullName} onChangeText={setFullNameDraft} />
+            <ShopixoInput
+              label="Full Name"
+              value={fullName}
+              error={fieldErrors.fullName}
+              maxLength={80}
+              onBlur={() => {
+                const errs = validateCustomerProfileFields({ fullName, phone });
+                setFieldErrors((prev) => ({ ...prev, fullName: errs.fullName }));
+              }}
+              onChangeText={(val) => {
+                setFullNameDraft(val);
+                if (fieldErrors.fullName) {
+                  const errs = validateCustomerProfileFields({ fullName: val, phone });
+                  setFieldErrors((prev) => ({ ...prev, fullName: errs.fullName }));
+                }
+              }}
+            />
             <ShopixoInput
               label="Phone Number"
               value={phone}
-              onChangeText={setPhoneDraft}
+              error={fieldErrors.phone}
+              maxLength={20}
               placeholder="+97798XXXXXXXX"
               keyboardType="phone-pad"
+              onBlur={() => {
+                const errs = validateCustomerProfileFields({ fullName, phone });
+                setFieldErrors((prev) => ({ ...prev, phone: errs.phone }));
+              }}
+              onChangeText={(val) => {
+                setPhoneDraft(val);
+                if (fieldErrors.phone) {
+                  const errs = validateCustomerProfileFields({ fullName, phone: val });
+                  setFieldErrors((prev) => ({ ...prev, phone: errs.phone }));
+                }
+              }}
             />
             <Text style={{ color: colors.textSecondary, fontSize: 12, fontWeight: '700' }}>
               Gender

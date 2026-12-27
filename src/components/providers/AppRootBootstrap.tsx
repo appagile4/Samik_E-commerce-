@@ -43,6 +43,7 @@ export function AppRootBootstrap({ children }: { children: React.ReactNode }) {
   const currentUser = useAppSelector(selectCurrentUser);
   const sessionRestored = useAppSelector(selectSessionRestored);
   const sessionExpiredFlag = useAppSelector(selectSessionExpired);
+  const sessionExpiredReason = useAppSelector((s) => s.auth.sessionExpiredReason);
   const hasCompletedOnboarding = useAppSelector(selectHasCompletedOnboarding);
   const pushEnabled = useAppSelector((s) => s.customer.pushNotificationsEnabled);
   const { isOffline, refresh: refreshNetwork } = useNetworkStatus();
@@ -249,10 +250,12 @@ export function AppRootBootstrap({ children }: { children: React.ReactNode }) {
               { backgroundColor: colors.surface, borderRadius: radii.lg },
             ]}
           >
-            <Text style={[styles.modalTitle, { color: colors.text }]}>Session Expired</Text>
+            <Text style={[styles.modalTitle, { color: colors.text }]}>
+              {sessionExpiredReason ? 'Account Notice' : 'Session Expired'}
+            </Text>
             <Text style={[styles.modalMsg, { color: colors.textSecondary }]}>
-              Your Samik login session expired for security. Sign in again to access orders,
-              saved addresses, and checkout.
+              {sessionExpiredReason ||
+                'Your Samik login session expired for security. Sign in again to access orders, saved addresses, and checkout.'}
             </Text>
             <View style={styles.modalActions}>
               <ShopixoButton

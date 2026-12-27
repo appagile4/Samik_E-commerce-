@@ -366,8 +366,8 @@ export default function AccountTabScreen() {
               Request Account Deletion?
             </Text>
             <Text style={[styles.modalBody, { color: colors.textSecondary }]}>
-              Samik will record your deletion request (`deletionRequested: true`) while preserving
-              any legally required transaction or open dispute records.
+              Samik will record your account deletion request while preserving any legally required
+              transaction or open dispute records.
             </Text>
             <View style={styles.modalRow}>
               <ShopixoButton

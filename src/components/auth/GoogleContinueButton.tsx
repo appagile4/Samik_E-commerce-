@@ -10,7 +10,7 @@ import {
   useGoogleTokenLoginMutation,
 } from '@/features/auth/authApi';
 import { useThemeTokens } from '@/theme/ThemeProvider';
-import { extractApiErrorMessage } from '@/utils/formatters';
+import { extractApiErrorMessage, formatUserFriendlyErrorMessage } from '@/utils/formatters';
 
 WebBrowser.maybeCompleteAuthSession();
 
@@ -56,10 +56,12 @@ export function GoogleContinueButton({
     }
 
     if (response.type === 'error') {
-      const msg =
-        response.error?.message ||
-        response.params?.error_description ||
-        'Google sign-in was interrupted or rejected.';
+      const rawErr = response.error?.message || response.params?.error_description || '';
+      const msg = formatUserFriendlyErrorMessage(
+        rawErr,
+        undefined,
+        'Unable to complete Google sign-in right now. Please try again.',
+      );
       onError?.(msg);
       showToast(msg, 'error');
       return;
@@ -97,7 +99,7 @@ export function GoogleContinueButton({
             deviceInfo,
           }).unwrap();
         } else {
-          throw new Error('Google sign-in did not return an authorization code or token.');
+          throw new Error('Unable to complete Google sign-in right now. Please try again.');
         }
 
         showToast('Signed in with Google!', 'success');

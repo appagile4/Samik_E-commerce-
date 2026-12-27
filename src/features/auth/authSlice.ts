@@ -6,6 +6,7 @@ export interface AuthState {
   user: AuthUser | null;
   sessionRestored: boolean;
   sessionExpired: boolean;
+  sessionExpiredReason: string | null;
   hasCompletedOnboarding: boolean;
 }
 
@@ -14,6 +15,7 @@ const initialState: AuthState = {
   user: null,
   sessionRestored: false,
   sessionExpired: false,
+  sessionExpiredReason: null,
   hasCompletedOnboarding: false,
 };
 
@@ -25,6 +27,7 @@ const authSlice = createSlice({
       state.accessToken = action.payload.accessToken;
       state.user = action.payload.user;
       state.sessionExpired = false;
+      state.sessionExpiredReason = null;
       state.sessionRestored = true;
     },
     updateAuthUser(state, action: PayloadAction<Partial<AuthUser>>) {
@@ -40,17 +43,20 @@ const authSlice = createSlice({
     },
     dismissSessionExpired(state) {
       state.sessionExpired = false;
+      state.sessionExpiredReason = null;
     },
-    sessionExpired(state) {
+    sessionExpired(state, action: PayloadAction<string | undefined>) {
       state.accessToken = null;
       state.user = null;
       state.sessionExpired = true;
+      state.sessionExpiredReason = action.payload || null;
       state.sessionRestored = true;
     },
     clearAuthSession(state) {
       state.accessToken = null;
       state.user = null;
       state.sessionExpired = false;
+      state.sessionExpiredReason = null;
       state.sessionRestored = true;
     },
   },

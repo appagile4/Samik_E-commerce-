@@ -68,13 +68,17 @@ export default function ForgotPasswordScreen() {
         otp: otp.trim(),
         purpose: 'PASSWORD_RESET',
       }).unwrap();
-      if ('resetToken' in res) {
+      if ('resetToken' in res && res.resetToken) {
         setResetToken(res.resetToken);
         setStep('RESET');
         showToast('OTP verified. Set your new password.', 'success');
+      } else {
+        setErrorMsg('Verification could not be completed. Please request a new verification code.');
       }
     } catch (err) {
-      setErrorMsg(extractApiErrorMessage(err, 'OTP verification failed.'));
+      setErrorMsg(
+        extractApiErrorMessage(err, 'The verification code is incorrect or expired.'),
+      );
     }
   };
 

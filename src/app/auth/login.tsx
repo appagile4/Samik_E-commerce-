@@ -1,6 +1,6 @@
 import { Image } from 'expo-image';
 import { router, useLocalSearchParams } from 'expo-router';
-import { ArrowRight, KeyRound, Lock, Mail, Smartphone } from 'lucide-react-native';
+import { ArrowRight, KeyRound, Lock, Mail } from 'lucide-react-native';
 import React, { useEffect, useState } from 'react';
 import {
   KeyboardAvoidingView,
@@ -337,19 +337,6 @@ export default function CustomerLoginScreen() {
               icon={<ArrowRight size={16} color={colors.primary} />}
               onPress={() => router.push('/auth/register')}
             />
-
-            {!APP_CONFIG.googleWebClientId &&
-            !APP_CONFIG.googleAndroidClientId &&
-            !APP_CONFIG.googleIosClientId ? (
-              <View style={[styles.noteBox, { backgroundColor: colors.surfaceMuted, borderRadius: radii.sm }]}>
-                <Smartphone size={14} color={colors.textMuted} />
-                <Text style={[styles.noteText, { color: colors.textMuted }]}>
-                  Mobile Phone SMS OTP is not yet active on the backend; use Email + Password or
-                  Email OTP to sign in. Configure Google OAuth client IDs in .env to enable
-                  Continue with Google.
-                </Text>
-              </View>
-            ) : null}
           </View>
         </ScrollView>
       </KeyboardAvoidingView>
@@ -384,6 +371,4 @@ const styles = StyleSheet.create({
   dividerRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginVertical: 4 },
   dividerLine: { flex: 1, height: 1 },
   dividerText: { fontSize: 10.5, fontWeight: '800', letterSpacing: 0.6 },
-  noteBox: { flexDirection: 'row', gap: 8, padding: 10, alignItems: 'flex-start' },
-  noteText: { flex: 1, fontSize: 11, lineHeight: 16 },
 });
