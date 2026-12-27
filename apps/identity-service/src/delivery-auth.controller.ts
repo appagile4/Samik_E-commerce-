@@ -1,10 +1,11 @@
-import { Body, Controller, Get, Post, Req } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Post, Req } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { Request } from 'express';
 import { CurrentUser, Public } from '@app/authentication';
 import { Roles } from '@app/authorization';
 import { RequestUserContext, UserRole } from '@app/common';
 import {
+  DeliveryDeleteAccountDto,
   DeliveryForgotPasswordDto,
   DeliveryLoginDto,
   DeliveryRefreshDto,
@@ -85,5 +86,35 @@ export class DeliveryAuthController {
   @ApiOperation({ summary: 'Get authenticated Delivery Partner identity & verification state' })
   me(@CurrentUser() user: RequestUserContext) {
     return this.deliveryAuthService.getProfile(user);
+  }
+
+  @ApiBearerAuth()
+  @Roles(UserRole.DELIVERY_PARTNER)
+  @Get('account/deletion-eligibility')
+  @ApiOperation({ summary: 'Check Delivery Partner account deletion eligibility (duty, jobs, COD, deposit)' })
+  getPartnerDeletionEligibility(@CurrentUser() user: RequestUserContext) {
+    return this.deliveryAuthService.getPartnerDeletionEligibility(user);
+  }
+
+  @ApiBearerAuth()
+  @Roles(UserRole.DELIVERY_PARTNER)
+  @Post('account/delete')
+  @ApiOperation({ summary: 'Permanently delete Delivery Partner account after eligibility checks' })
+  deletePartnerAccount(
+    @CurrentUser() user: RequestUserContext,
+    @Body() dto: DeliveryDeleteAccountDto,
+  ) {
+    return this.deliveryAuthService.deletePartnerAccount(user, dto);
+  }
+
+  @ApiBearerAuth()
+  @Roles(UserRole.DELIVERY_PARTNER)
+  @Delete('account')
+  @ApiOperation({ summary: 'Permanently delete Delivery Partner account (DELETE alias)' })
+  deletePartnerAccountAlias(
+    @CurrentUser() user: RequestUserContext,
+    @Body() dto: DeliveryDeleteAccountDto,
+  ) {
+    return this.deliveryAuthService.deletePartnerAccount(user, dto);
   }
 }

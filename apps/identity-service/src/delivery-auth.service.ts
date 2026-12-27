@@ -1,4 +1,5 @@
 import {
+  BadGatewayException,
   BadRequestException,
   ConflictException,
   ForbiddenException,
@@ -11,6 +12,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { InjectModel } from '@nestjs/mongoose';
+import axios from 'axios';
 import { randomUUID } from 'crypto';
 import type { Model } from 'mongoose';
 import { CryptoSecurityUtil } from '@app/authentication';
@@ -27,6 +29,7 @@ import { RabbitmqService } from '@app/rabbitmq';
 import { RedisService } from '@app/redis';
 import { normalizePhoneNumber } from '@app/validation';
 import {
+  DeliveryDeleteAccountDto,
   DeliveryForgotPasswordDto,
   DeliveryLoginDto,
   DeliveryOtpChannel,
@@ -184,6 +187,12 @@ export class DeliveryAuthService {
         errorCode: 'ROLE_PORTAL_MISMATCH',
       });
     }
+    if (user.deletedAt || user.accountStatus === 'DELETED' || user.accountStatus === 'ARCHIVED') {
+      throw new ForbiddenException({
+        message: 'This delivery partner account has been deleted and can no longer be accessed.',
+        errorCode: 'ACCOUNT_DELETED',
+      });
+    }
 
     return this.dispatchOtpInternal(channel, normalizedTarget, purpose, user.email, ipAddress);
   }
@@ -216,6 +225,12 @@ export class DeliveryAuthService {
           user.supportDepartment,
         ),
         errorCode: 'ROLE_PORTAL_MISMATCH',
+      });
+    }
+    if (user.deletedAt || user.accountStatus === 'DELETED' || user.accountStatus === 'ARCHIVED') {
+      throw new ForbiddenException({
+        message: 'This delivery partner account has been deleted and can no longer be accessed.',
+        errorCode: 'ACCOUNT_DELETED',
       });
     }
 
@@ -272,6 +287,12 @@ export class DeliveryAuthService {
       : { phone: this.safeNormalizePhone(rawIdentifier) };
 
     const user = await this.userModel.findOne(query);
+    if (user && (user.deletedAt || user.accountStatus === 'DELETED' || user.accountStatus === 'ARCHIVED')) {
+      throw new ForbiddenException({
+        message: 'This delivery partner account has been permanently deleted.',
+        errorCode: 'ACCOUNT_DELETED',
+      });
+    }
     if (!user || !user.passwordHash) {
       throw new UnauthorizedException({
         message: 'Incorrect credentials. Please check your details and try again.',
@@ -386,6 +407,12 @@ export class DeliveryAuthService {
         errorCode: 'ROLE_PORTAL_MISMATCH',
       });
     }
+    if (user.deletedAt || user.accountStatus === 'DELETED' || user.accountStatus === 'ARCHIVED') {
+      throw new ForbiddenException({
+        message: 'This delivery partner account has been permanently deleted.',
+        errorCode: 'ACCOUNT_DELETED',
+      });
+    }
     if (user.isSuspended || !user.isActive || user.accountStatus === 'DEACTIVATED') {
       throw new ForbiddenException({
         message: 'Your delivery partner account has been suspended or disabled. Please contact support.',
@@ -442,6 +469,12 @@ export class DeliveryAuthService {
       throw new ForbiddenException({
         message: 'Only Delivery Partner accounts can reset passwords on this portal',
         errorCode: 'ROLE_PORTAL_MISMATCH',
+      });
+    }
+    if (user.deletedAt || user.accountStatus === 'DELETED' || user.accountStatus === 'ARCHIVED') {
+      throw new ForbiddenException({
+        message: 'This delivery partner account has been permanently deleted.',
+        errorCode: 'ACCOUNT_DELETED',
       });
     }
 
@@ -507,6 +540,9 @@ export class DeliveryAuthService {
     if (!user || user.role !== UserRole.DELIVERY_PARTNER) {
       throw new ForbiddenException('Your delivery partner account could not be found.');
     }
+    if (user.deletedAt || user.accountStatus === 'DELETED' || user.accountStatus === 'ARCHIVED') {
+      throw new ForbiddenException('This delivery partner account has been permanently deleted.');
+    }
     if (user.isSuspended || !user.isActive) {
       throw new ForbiddenException(
         'Your delivery partner account has been suspended or disabled. Please contact support.',
@@ -526,6 +562,231 @@ export class DeliveryAuthService {
       isActive: Boolean(user.isActive),
       isSuspended: Boolean(user.isSuspended),
       accountStatus: user.accountStatus || 'ACTIVE',
+      hasPasswordConfigured: Boolean(user.passwordHash),
+    };
+  }
+
+  async getPartnerDeletionEligibility(ctx: RequestUserContext) {
+    if (ctx.role !== UserRole.DELIVERY_PARTNER) {
+      throw new ForbiddenException('Delivery partner account checks are restricted to riders.');
+    }
+    const user = await this.userModel.findById(ctx.userId).lean();
+    if (!user || user.deletedAt || user.accountStatus === 'DELETED' || user.accountStatus === 'ARCHIVED') {
+      throw new NotFoundException('Delivery partner account not found.');
+    }
+    const eligibility = await this.checkPartnerDeletionEligibilityInternal(String(user._id));
+    return {
+      ...eligibility,
+      hasPasswordConfigured: Boolean(user.passwordHash),
+      requiresPassword: Boolean(user.passwordHash),
+    };
+  }
+
+  async deletePartnerAccount(ctx: RequestUserContext, dto: DeliveryDeleteAccountDto) {
+    if (ctx.role !== UserRole.DELIVERY_PARTNER) {
+      throw new ForbiddenException('Delivery partner self-service deletion is restricted to riders.');
+    }
+    if ((dto.confirmationText || '').trim().toUpperCase() !== 'DELETE') {
+      throw new BadRequestException({
+        message: 'Please type DELETE to confirm permanent account deletion.',
+        errorCode: 'DELETE_CONFIRMATION_REQUIRED',
+      });
+    }
+
+    const user = await this.userModel.findById(ctx.userId);
+    if (!user || user.deletedAt || user.accountStatus === 'DELETED' || user.accountStatus === 'ARCHIVED') {
+      throw new NotFoundException({
+        message: 'This delivery partner account has already been deleted.',
+        errorCode: 'ACCOUNT_ALREADY_DELETED',
+      });
+    }
+
+    if (user.passwordHash) {
+      if (!dto.currentPassword || !dto.currentPassword.trim()) {
+        throw new BadRequestException({
+          message: 'Please enter your current password to confirm account deletion.',
+          errorCode: 'PASSWORD_REQUIRED',
+        });
+      }
+      const passwordValid = await CryptoSecurityUtil.verifyPassword(
+        dto.currentPassword,
+        user.passwordHash,
+      );
+      if (!passwordValid) {
+        throw new UnauthorizedException({
+          message: 'Incorrect current password. Please try again.',
+          errorCode: 'INVALID_CURRENT_PASSWORD',
+        });
+      }
+    }
+
+    const eligibility = await this.checkPartnerDeletionEligibilityInternal(user.id);
+    if (!eligibility.eligible) {
+      throw new ConflictException({
+        message:
+          eligibility.blockers[0] ||
+          'Please resolve active deliveries, COD settlements, wallet earnings, or deposit balance before deleting your account.',
+        blockers: eligibility.blockers,
+        errorCode: 'ACCOUNT_DELETION_BLOCKED',
+      });
+    }
+
+    const originalEmail = user.email;
+    const originalPhone = user.phone;
+    const now = new Date();
+    const deletionReason = dto.reason?.trim() || 'RIDER_SELF_DELETED';
+
+    user.email = `deleted+${user.id}@deleted.samik.local`;
+    user.fullName = 'Deleted Delivery Partner';
+    user.phone = null;
+    user.avatarUrl = null;
+    user.passwordHash = null;
+    user.permissions = [];
+    user.isActive = false;
+    user.isSuspended = false;
+    user.emailVerified = false;
+    user.phoneVerified = false;
+    user.accountStatus = 'DELETED';
+    user.deletedAt = now;
+    user.deletionReason = deletionReason;
+    user.tokenInvalidBefore = now;
+    await user.save();
+
+    if (typeof (this.otpModel as unknown as { deleteMany?: unknown }).deleteMany === 'function') {
+      const targets = [originalEmail, originalPhone].filter((v): v is string => Boolean(v));
+      if (targets.length > 0) {
+        await this.otpModel.deleteMany({ target: { $in: targets } }).catch(() => undefined);
+      }
+    }
+
+    await this.revokeAllSessions(user.id);
+
+    const logoutPayload = { userId: user.id, allSessions: true };
+    const logoutPublished = await this.rabbitmq
+      .publish(DomainEventName.USER_LOGGED_OUT, logoutPayload, { producer: 'identity-service' })
+      .catch(() => false);
+    if (!logoutPublished) {
+      await this.dispatchLogoutViaEngagementHttp(logoutPayload).catch(() => undefined);
+    }
+
+    await this.rabbitmq
+      .publish(
+        DomainEventName.ACCOUNT_DELETED,
+        {
+          userId: user.id,
+          role: UserRole.DELIVERY_PARTNER,
+          deletedAt: now.toISOString(),
+          reason: deletionReason,
+        },
+        { producer: 'identity-service' },
+      )
+      .catch(() => undefined);
+
+    const headers = this.buildDeliveryInternalHeaders();
+    if (headers) {
+      const logisticsUrl = this.configService.get<string>(
+        'LOGISTICS_SERVICE_URL',
+        'http://localhost:3009',
+      );
+      await axios
+        .post(
+          `${logisticsUrl}/deliveries/internal/partner-user/${encodeURIComponent(user.id)}/deleted`,
+          {},
+          { headers, timeout: 5000 },
+        )
+        .catch((err) =>
+          this.logger.warn(`Partner logistics cleanup deferred: ${(err as Error).message}`),
+        );
+    }
+
+    return {
+      deleted: true,
+      userId: user.id,
+      deletedAt: now.toISOString(),
+      message: 'Your Samik Delivery Partner account has been permanently deleted.',
+    };
+  }
+
+  private async checkPartnerDeletionEligibilityInternal(userId: string): Promise<{
+    eligible: boolean;
+    blockers: string[];
+    isOnline: boolean;
+    activeJobsCount: number;
+    unsettledCodCount: number;
+    unsettledCodAmount: number;
+    pendingWithdrawalsCount: number;
+    walletUnpaidAmount: number;
+    heldDepositAmount: number;
+    inFlightRefundsCount: number;
+  }> {
+    const headers = this.buildDeliveryInternalHeaders();
+    if (!headers) {
+      throw new BadGatewayException({
+        message: 'Account deletion checks are temporarily unavailable. Please try again shortly.',
+        errorCode: 'INTERNAL_SECRET_MISSING',
+      });
+    }
+    const logisticsUrl = this.configService.get<string>(
+      'LOGISTICS_SERVICE_URL',
+      'http://localhost:3009',
+    );
+    const financeUrl = this.configService.get<string>(
+      'FINANCE_SERVICE_URL',
+      'http://localhost:3008',
+    );
+
+    try {
+      const [logisticsRes, financeRes] = await Promise.all([
+        axios.get(
+          `${logisticsUrl}/deliveries/internal/partner-user/${encodeURIComponent(userId)}/deletion-eligibility`,
+          { headers, timeout: 5000 },
+        ),
+        axios.get(
+          `${financeUrl}/finance/internal/delivery-partner/${encodeURIComponent(userId)}/deletion-eligibility`,
+          { headers, timeout: 5000 },
+        ),
+      ]);
+      const l = logisticsRes.data?.data ?? logisticsRes.data ?? {};
+      const f = financeRes.data?.data ?? financeRes.data ?? {};
+      const blockers = [
+        ...(Array.isArray(l.blockers) ? l.blockers : []),
+        ...(Array.isArray(f.blockers) ? f.blockers : []),
+      ];
+      return {
+        eligible: blockers.length === 0 && Boolean(l.eligible) && Boolean(f.eligible),
+        blockers,
+        isOnline: Boolean(l.isOnline),
+        activeJobsCount: Number(l.activeJobsCount ?? 0),
+        unsettledCodCount: Number(f.unsettledCodCount ?? 0),
+        unsettledCodAmount: Number(f.unsettledCodAmount ?? 0),
+        pendingWithdrawalsCount: Number(f.pendingWithdrawalsCount ?? 0),
+        walletUnpaidAmount: Number(f.walletUnpaidAmount ?? 0),
+        heldDepositAmount: Number(f.heldDepositAmount ?? 0),
+        inFlightRefundsCount: Number(f.inFlightRefundsCount ?? 0),
+      };
+    } catch (err) {
+      this.logger.error(`Delivery deletion eligibility check failed: ${(err as Error).message}`);
+      throw new BadGatewayException({
+        message: 'We could not verify your duty status, COD ledger, or security deposit right now. Please try again shortly.',
+        errorCode: 'ELIGIBILITY_CHECK_FAILED',
+      });
+    }
+  }
+
+  private buildDeliveryInternalHeaders(): Record<string, string> | null {
+    const internalSecret = this.configService.get<string>('INTERNAL_SERVICE_SECRET', '');
+    if (!internalSecret) return null;
+    const systemContext: RequestUserContext = {
+      userId: 'system-delivery-identity',
+      email: 'delivery-auth@shopixo.internal',
+      role: UserRole.SUPER_ADMIN,
+      permissions: Object.values(Permission),
+    };
+    const encoded = Buffer.from(JSON.stringify(systemContext), 'utf8').toString('base64');
+    return {
+      'x-internal-user-context': encoded,
+      'x-internal-signature': CryptoSecurityUtil.hmacHash(encoded, internalSecret),
+      'x-internal-service-caller': 'identity-service',
     };
   }
 
@@ -810,6 +1071,7 @@ export class DeliveryAuthService {
         phoneVerified: Boolean(user.phoneVerified),
         deliveryPartnerId: user.deliveryPartnerId ?? null,
         accountStatus: user.accountStatus || 'ACTIVE',
+        hasPasswordConfigured: Boolean(user.passwordHash),
       },
     };
   }

@@ -39,6 +39,9 @@ export class CustomerProfile {
 
   @Prop({ type: Date, default: null })
   deletionRequestedAt!: Date | null;
+
+  @Prop({ type: Date, default: null })
+  deletedAt!: Date | null;
 }
 export const CustomerProfileSchema = SchemaFactory.createForClass(CustomerProfile);
 

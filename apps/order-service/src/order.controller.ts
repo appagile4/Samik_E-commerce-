@@ -304,4 +304,12 @@ export class OrderController {
   getOrderOwnerInternal(@Param('orderId') orderId: string) {
     return this.orderService.getOrderOwnerInternal(orderId);
   }
+
+  @InternalOnly()
+  @Roles(UserRole.SUPER_ADMIN)
+  @Get('orders/internal/customer/:customerId/deletion-eligibility')
+  @ApiOperation({ summary: 'Internal: check whether customer has active orders or open returns' })
+  getCustomerDeletionEligibilityInternal(@Param('customerId') customerId: string) {
+    return this.orderService.getCustomerDeletionEligibilityInternal(customerId);
+  }
 }

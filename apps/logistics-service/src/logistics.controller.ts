@@ -732,4 +732,18 @@ export class LogisticsController {
   internalDepositSync(@Body() body: { partnerId: string; depositStatus: string }) {
     return this.operations.internalDepositSync(body);
   }
+
+  @InternalOnly()
+  @Roles(UserRole.SUPER_ADMIN)
+  @Get('deliveries/internal/partner-user/:userId/deletion-eligibility')
+  getPartnerDeletionEligibilityInternal(@Param('userId') userId: string) {
+    return this.operations.getPartnerDeletionEligibilityInternal(userId);
+  }
+
+  @InternalOnly()
+  @Roles(UserRole.SUPER_ADMIN)
+  @Post('deliveries/internal/partner-user/:userId/deleted')
+  markPartnerDeletedInternal(@Param('userId') userId: string) {
+    return this.operations.markPartnerDeletedInternal(userId);
+  }
 }

@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Post, Query, Req, Res } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Query, Req, Res } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
@@ -10,6 +10,7 @@ import {
   ChangePasswordDto,
   CompleteActivationDto,
   CompleteEmailRegistrationDto,
+  DeleteAccountDto,
   ExchangeGoogleAuthCodeDto,
   ExchangeGoogleCodeDto,
   ExchangeMobileGoogleCodeDto,
@@ -242,9 +243,16 @@ export class AuthController {
   @Public()
   @Get('google')
   @ApiOperation({ summary: 'Redirect browser to Google OAuth 2.0 consent screen' })
-  async startGoogleOAuth(@Res() res: Response) {
+  async startGoogleOAuth(
+    @Req() req: Request,
+    @Res() res: Response,
+    @Query('redirect_uri') redirectUri?: string,
+  ) {
     try {
-      const url = await this.authService.buildGoogleOAuthAuthorizeUrl();
+      const url = await this.authService.buildGoogleOAuthAuthorizeUrl(redirectUri, {
+        origin: typeof req.headers.origin === 'string' ? req.headers.origin : undefined,
+        referer: typeof req.headers.referer === 'string' ? req.headers.referer : undefined,
+      });
       return res.redirect(302, url);
     } catch (err) {
       const frontendBase = this.configService
@@ -409,5 +417,35 @@ export class AuthController {
   @ApiOperation({ summary: 'Logout from all devices' })
   logoutAll(@CurrentUser() user: RequestUserContext) {
     return this.authService.logoutAll(user.userId);
+  }
+
+  @ApiBearerAuth()
+  @Roles(UserRole.CUSTOMER)
+  @Get('account/deletion-eligibility')
+  @ApiOperation({ summary: 'Check whether authenticated customer can permanently delete their account' })
+  getCustomerDeletionEligibility(@CurrentUser() user: RequestUserContext) {
+    return this.authService.getCustomerDeletionEligibility(user);
+  }
+
+  @ApiBearerAuth()
+  @Roles(UserRole.CUSTOMER)
+  @Post('account/delete')
+  @ApiOperation({ summary: 'Permanently delete authenticated customer account with order/return checks' })
+  deleteCustomerAccount(
+    @CurrentUser() user: RequestUserContext,
+    @Body() dto: DeleteAccountDto,
+  ) {
+    return this.authService.deleteCustomerAccount(user, dto);
+  }
+
+  @ApiBearerAuth()
+  @Roles(UserRole.CUSTOMER)
+  @Delete('account')
+  @ApiOperation({ summary: 'Permanently delete authenticated customer account (DELETE alias)' })
+  deleteCustomerAccountAlias(
+    @CurrentUser() user: RequestUserContext,
+    @Body() dto: DeleteAccountDto,
+  ) {
+    return this.authService.deleteCustomerAccount(user, dto);
   }
 }

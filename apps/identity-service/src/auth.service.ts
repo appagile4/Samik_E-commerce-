@@ -39,6 +39,7 @@ import {
   CompleteActivationDto,
   CompleteEmailRegistrationDto,
   CreateStaffAdminDto,
+  DeleteAccountDto,
   InternalProvisionManagedUserDto,
   InternalSetManagedPasswordDto,
   InternalUpdateManagedUserSecurityDto,
@@ -107,6 +108,12 @@ export class AuthService {
     const portal = forcedPortal ?? dto.portal ?? AuthPortal.CUSTOMER;
     const email = dto.email.trim().toLowerCase();
     const user = await this.userModel.findOne({ email });
+    if (user && (user.deletedAt || user.accountStatus === 'DELETED')) {
+      throw new ForbiddenException({
+        message: 'This account has been permanently deleted and can no longer be accessed.',
+        errorCode: 'ACCOUNT_DELETED',
+      });
+    }
     if (!user || !user.passwordHash) {
       throw new UnauthorizedException({
         message: 'Incorrect email or password. Please check your credentials and try again.',
@@ -350,6 +357,12 @@ export class AuthService {
           errorCode: 'USER_NOT_FOUND',
         });
       }
+      if (user.deletedAt || user.accountStatus === 'DELETED' || user.accountStatus === 'ARCHIVED') {
+        throw new ForbiddenException({
+          message: 'This account has been deleted and cannot reset its password.',
+          errorCode: 'ACCOUNT_DELETED',
+        });
+      }
       const resetToken = await this.jwtService.signAsync(
         { sub: user.id, email, purpose: 'PASSWORD_RESET' },
         { secret: this.configService.getOrThrow<string>('JWT_ACCESS_SECRET'), expiresIn: '10m' },
@@ -359,6 +372,16 @@ export class AuthService {
 
     const existingUser = await this.userModel.findOne({ email });
     if (existingUser) {
+      if (
+        existingUser.deletedAt ||
+        existingUser.accountStatus === 'DELETED' ||
+        existingUser.accountStatus === 'ARCHIVED'
+      ) {
+        throw new ForbiddenException({
+          message: 'This account has been deleted and can no longer be accessed.',
+          errorCode: 'ACCOUNT_DELETED',
+        });
+      }
       if (existingUser.isSuspended || !existingUser.isActive) {
         throw new ForbiddenException({
           message: 'Your account has been suspended or disabled. Please contact support.',
@@ -678,11 +701,99 @@ export class AuthService {
     );
   }
 
-  async buildGoogleOAuthAuthorizeUrl(): Promise<string> {
+  private isLocalhostUrl(urlValue: string): boolean {
+    return /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(urlValue.trim());
+  }
+
+  private getAllowedGoogleWebCallbacks(): Set<string> {
+    const publicAppUrl = this.configService
+      .get<string>('PUBLIC_APP_URL', 'http://localhost:3100')
+      .trim()
+      .replace(/\/$/, '');
+    const configuredCallback = this.configService
+      .get<string>('GOOGLE_CALLBACK_URL', '')
+      .trim()
+      .replace(/\/$/, '');
+    const corsOrigins = this.configService
+      .get<string>('CORS_ALLOWED_ORIGINS', '')
+      .split(',')
+      .map((s) => s.trim().replace(/\/$/, ''))
+      .filter(Boolean);
+
+    const allowed = new Set<string>([
+      'https://www.samikshopping.com',
+      'https://samikshopping.com',
+      'http://localhost:3100',
+      'http://localhost:3000/api/v1/auth/google/callback',
+    ]);
+
+    for (const candidate of [publicAppUrl, configuredCallback, ...corsOrigins]) {
+      if (!candidate) continue;
+      allowed.add(candidate);
+      if (!candidate.includes('/api/v1/auth/google/callback')) {
+        allowed.add(`${candidate}/auth`);
+      }
+    }
+    return allowed;
+  }
+
+  private resolveGoogleWebCallbackUrl(
+    explicitRedirectUri?: string,
+    requestHeaders?: { origin?: string; referer?: string },
+  ): string {
+    const allowedCallbacks = this.getAllowedGoogleWebCallbacks();
+    const normalizeCandidate = (raw?: string): string | null => {
+      const cleaned = (raw || '').trim().replace(/\/$/, '');
+      if (!cleaned) return null;
+      return allowedCallbacks.has(cleaned) ? cleaned : null;
+    };
+
+    const explicitMatch = normalizeCandidate(explicitRedirectUri);
+    if (explicitMatch) {
+      return explicitMatch;
+    }
+
+    const originMatch = normalizeCandidate(requestHeaders?.origin);
+    if (originMatch) {
+      return originMatch;
+    }
+
+    if (requestHeaders?.referer) {
+      try {
+        const refererOrigin = new URL(requestHeaders.referer).origin;
+        const refererMatch = normalizeCandidate(refererOrigin);
+        if (refererMatch) {
+          return refererMatch;
+        }
+      } catch {
+        // ignore invalid referer
+      }
+    }
+
+    const publicAppUrl = this.configService
+      .get<string>('PUBLIC_APP_URL', '')
+      .trim()
+      .replace(/\/$/, '');
+    const configuredCallback = this.configService
+      .get<string>('GOOGLE_CALLBACK_URL', '')
+      .trim()
+      .replace(/\/$/, '');
+
+    if (configuredCallback && !this.isLocalhostUrl(configuredCallback)) {
+      return configuredCallback;
+    }
+    if (publicAppUrl && !this.isLocalhostUrl(publicAppUrl)) {
+      return publicAppUrl;
+    }
+    return configuredCallback || publicAppUrl || 'http://localhost:3000/api/v1/auth/google/callback';
+  }
+
+  async buildGoogleOAuthAuthorizeUrl(
+    explicitRedirectUri?: string,
+    requestHeaders?: { origin?: string; referer?: string },
+  ): Promise<string> {
     const clientId = this.configService.get<string>('GOOGLE_CLIENT_ID', '').trim();
-    const callbackUrl = this.configService
-      .get<string>('GOOGLE_CALLBACK_URL', 'http://localhost:3000/api/v1/auth/google/callback')
-      .trim();
+    const callbackUrl = this.resolveGoogleWebCallbackUrl(explicitRedirectUri, requestHeaders);
     if (!clientId || /^your-google/i.test(clientId)) {
       throw new BadRequestException({
         message: 'Google Sign-In is temporarily unavailable. Please sign in using email.',
@@ -691,7 +802,7 @@ export class AuthService {
     }
 
     const state = await this.jwtService.signAsync(
-      { nonce: randomUUID(), purpose: 'GOOGLE_OAUTH_STATE' },
+      { nonce: randomUUID(), purpose: 'GOOGLE_OAUTH_STATE', redirectUri: callbackUrl },
       { secret: this.configService.getOrThrow<string>('JWT_ACCESS_SECRET'), expiresIn: '10m' },
     );
 
@@ -779,11 +890,14 @@ export class AuthService {
     ipAddress: string,
     redirectUriOverride?: string,
   ) {
-    let decodedState: { purpose?: string };
+    let decodedState: { purpose?: string; redirectUri?: string };
     try {
-      decodedState = await this.jwtService.verifyAsync<{ purpose?: string }>(state, {
-        secret: this.configService.getOrThrow<string>('JWT_ACCESS_SECRET'),
-      });
+      decodedState = await this.jwtService.verifyAsync<{ purpose?: string; redirectUri?: string }>(
+        state,
+        {
+          secret: this.configService.getOrThrow<string>('JWT_ACCESS_SECRET'),
+        },
+      );
     } catch {
       throw new UnauthorizedException({
         message: 'Your Google sign-in session has expired. Please try again.',
@@ -800,24 +914,13 @@ export class AuthService {
 
     const clientId = this.configService.get<string>('GOOGLE_CLIENT_ID', '').trim();
     const clientSecret = this.configService.get<string>('GOOGLE_CLIENT_SECRET', '').trim();
-    const defaultCallbackUrl = this.configService
-      .get<string>('GOOGLE_CALLBACK_URL', 'http://localhost:3100')
-      .trim();
-    const frontendBase = this.configService
-      .get<string>('PUBLIC_APP_URL', 'http://localhost:3100')
-      .trim()
-      .replace(/\/$/, '');
-    const allowedCallbacks = new Set([
-      defaultCallbackUrl,
-      frontendBase,
-      `${frontendBase}/`,
-      `${frontendBase}/auth`,
-      'http://localhost:3000/api/v1/auth/google/callback',
-    ]);
+    const allowedCallbacks = this.getAllowedGoogleWebCallbacks();
+    const cleanedOverride = (redirectUriOverride || '').trim().replace(/\/$/, '');
+    const cleanedStateUri = (decodedState.redirectUri || '').trim().replace(/\/$/, '');
     const callbackUrl =
-      redirectUriOverride && allowedCallbacks.has(redirectUriOverride.trim())
-        ? redirectUriOverride.trim()
-        : defaultCallbackUrl;
+      (cleanedStateUri && allowedCallbacks.has(cleanedStateUri) ? cleanedStateUri : null) ||
+      (cleanedOverride && allowedCallbacks.has(cleanedOverride) ? cleanedOverride : null) ||
+      this.resolveGoogleWebCallbackUrl();
     if (!clientId || /^your-google/i.test(clientId) || !clientSecret || /^your-google/i.test(clientSecret)) {
       throw new BadRequestException({
         message: 'Google Sign-In is temporarily unavailable. Please sign in using email.',
@@ -1025,6 +1128,12 @@ export class AuthService {
         errorCode: 'USER_NOT_FOUND',
       });
     }
+    if (user.deletedAt || user.accountStatus === 'DELETED' || user.accountStatus === 'ARCHIVED') {
+      throw new ForbiddenException({
+        message: 'This account has been deleted and can no longer be accessed.',
+        errorCode: 'ACCOUNT_DELETED',
+      });
+    }
     if (user.isSuspended || !user.isActive) {
       throw new ForbiddenException({
         message: 'Your account has been suspended or disabled. Please contact support.',
@@ -1094,7 +1203,13 @@ export class AuthService {
     await this.sessionModel.updateOne({ _id: session._id }, { $set: { revoked: true } });
 
     const user = await this.userModel.findById(session.userId);
-    if (!user || user.isSuspended || !user.isActive) {
+    if (!user || user.deletedAt || user.accountStatus === 'DELETED' || user.accountStatus === 'ARCHIVED') {
+      throw new ForbiddenException({
+        message: 'This account has been deleted and can no longer be accessed.',
+        errorCode: 'ACCOUNT_DELETED',
+      });
+    }
+    if (user.isSuspended || !user.isActive) {
       throw new ForbiddenException({
         message: 'Your account is currently unavailable. Please contact support.',
         errorCode: 'ACCOUNT_UNAVAILABLE',
@@ -1259,6 +1374,12 @@ export class AuthService {
         errorCode: 'USER_NOT_FOUND',
       });
     }
+    if (user.deletedAt || user.accountStatus === 'DELETED' || user.accountStatus === 'ARCHIVED') {
+      throw new UnauthorizedException({
+        message: 'This account has been deleted. Please sign in with a different account.',
+        errorCode: 'ACCOUNT_DELETED',
+      });
+    }
     if (user.isSuspended || !user.isActive) {
       throw new ForbiddenException({
         message:
@@ -1325,6 +1446,7 @@ export class AuthService {
         : [],
       accountStatus: user.accountStatus || 'ACTIVE',
       activationPending: Boolean(user.activationPending),
+      hasPasswordConfigured: Boolean(user.passwordHash),
       sessionId: ctx.sessionId,
     };
   }
@@ -1350,6 +1472,14 @@ export class AuthService {
         statusCode: 401,
         errorCode: 'USER_NOT_FOUND',
         reason: 'Your account could not be found. Please sign in again.',
+      };
+    }
+    if (user.deletedAt || user.accountStatus === 'DELETED' || user.accountStatus === 'ARCHIVED') {
+      return {
+        valid: false,
+        statusCode: 401,
+        errorCode: 'ACCOUNT_DELETED',
+        reason: 'This account has been permanently deleted.',
       };
     }
     if (user.isSuspended || !user.isActive) {
@@ -2423,7 +2553,235 @@ export class AuthService {
           ? user.assignedBlogCategories
           : [],
         accountStatus: user.accountStatus || 'ACTIVE',
+        hasPasswordConfigured: Boolean(user.passwordHash),
       },
+    };
+  }
+
+  async getCustomerDeletionEligibility(ctx: RequestUserContext) {
+    if (ctx.role !== UserRole.CUSTOMER) {
+      throw new ForbiddenException({
+        message: 'Customer self-service account deletion is only available for Customer accounts.',
+        errorCode: 'ROLE_FORBIDDEN',
+      });
+    }
+    const user = await this.userModel.findById(ctx.userId).lean();
+    if (!user || user.deletedAt || user.accountStatus === 'DELETED' || user.accountStatus === 'ARCHIVED') {
+      throw new NotFoundException({
+        message: 'Customer account not found.',
+        errorCode: 'USER_NOT_FOUND',
+      });
+    }
+    const eligibility = await this.checkCustomerOrderDeletionEligibilityInternal(String(user._id));
+    return {
+      ...eligibility,
+      hasPasswordConfigured: Boolean(user.passwordHash),
+      requiresPassword: Boolean(user.passwordHash),
+    };
+  }
+
+  async deleteCustomerAccount(ctx: RequestUserContext, dto: DeleteAccountDto) {
+    if (ctx.role !== UserRole.CUSTOMER) {
+      throw new ForbiddenException({
+        message: 'Customer self-service account deletion is restricted to Customer accounts.',
+        errorCode: 'ROLE_FORBIDDEN',
+      });
+    }
+    if ((dto.confirmationText || '').trim().toUpperCase() !== 'DELETE') {
+      throw new BadRequestException({
+        message: 'Please type DELETE to confirm permanent account deletion.',
+        errorCode: 'DELETE_CONFIRMATION_REQUIRED',
+      });
+    }
+
+    const user = await this.userModel.findById(ctx.userId);
+    if (!user || user.deletedAt || user.accountStatus === 'DELETED' || user.accountStatus === 'ARCHIVED') {
+      throw new NotFoundException({
+        message: 'This account has already been deleted or could not be found.',
+        errorCode: 'ACCOUNT_ALREADY_DELETED',
+      });
+    }
+
+    if (user.passwordHash) {
+      if (!dto.currentPassword || !dto.currentPassword.trim()) {
+        throw new BadRequestException({
+          message: 'Please enter your current password to confirm account deletion.',
+          errorCode: 'PASSWORD_REQUIRED',
+        });
+      }
+      const passwordValid = await CryptoSecurityUtil.verifyPassword(
+        dto.currentPassword,
+        user.passwordHash,
+      );
+      if (!passwordValid) {
+        throw new UnauthorizedException({
+          message: 'Incorrect current password. Please try again.',
+          errorCode: 'INVALID_CURRENT_PASSWORD',
+        });
+      }
+    }
+
+    const eligibility = await this.checkCustomerOrderDeletionEligibilityInternal(user.id);
+    if (!eligibility.eligible) {
+      throw new ConflictException({
+        message:
+          eligibility.blockers[0] ||
+          'Your account has active orders or return requests that must finish before deletion.',
+        blockers: eligibility.blockers,
+        errorCode: 'ACCOUNT_DELETION_BLOCKED',
+      });
+    }
+
+    const originalEmail = user.email;
+    const now = new Date();
+    const deletionReason = dto.reason?.trim() || 'USER_SELF_DELETED';
+
+    user.email = `deleted+${user.id}@deleted.samik.local`;
+    user.fullName = 'Deleted Customer';
+    user.phone = null;
+    user.avatarUrl = null;
+    user.passwordHash = null;
+    user.permissions = [];
+    user.isActive = false;
+    user.isSuspended = false;
+    user.activationPending = false;
+    user.emailVerified = false;
+    user.phoneVerified = false;
+    user.accountStatus = 'DELETED';
+    user.deletedAt = now;
+    user.deletionReason = deletionReason;
+    user.tokenInvalidBefore = now;
+    await user.save();
+
+    if (typeof (this.oauthModel as unknown as { deleteMany?: unknown }).deleteMany === 'function') {
+      await this.oauthModel.deleteMany({ userId: user.id }).catch(() => undefined);
+    }
+    if (typeof (this.otpModel as unknown as { deleteMany?: unknown }).deleteMany === 'function') {
+      await this.otpModel.deleteMany({ email: originalEmail }).catch(() => undefined);
+    }
+
+    await this.revokeAllUserSessionsAndSyncCache(user.id);
+
+    const logoutPayload = { userId: user.id, allSessions: true };
+    const logoutPublished = await this.rabbitmq
+      .publish(DomainEventName.USER_LOGGED_OUT, logoutPayload, { producer: 'identity-service' })
+      .catch(() => false);
+    if (!logoutPublished) {
+      await this.dispatchViaEngagementHttp(DomainEventName.USER_LOGGED_OUT, logoutPayload).catch(
+        () => undefined,
+      );
+    }
+
+    await this.rabbitmq
+      .publish(
+        DomainEventName.ACCOUNT_DELETED,
+        {
+          userId: user.id,
+          role: UserRole.CUSTOMER,
+          deletedAt: now.toISOString(),
+          reason: deletionReason,
+        },
+        { producer: 'identity-service' },
+      )
+      .catch(() => undefined);
+
+    const headers = this.buildIdentityInternalHeaders();
+    if (headers) {
+      const userUrl = this.configService.get<string>('USER_SERVICE_URL', 'http://localhost:3002');
+      const commerceUrl = this.configService.get<string>(
+        'COMMERCE_SERVICE_URL',
+        'http://localhost:3005',
+      );
+      await Promise.all([
+        axios
+          .post(`${userUrl}/users/internal/${encodeURIComponent(user.id)}/deleted`, {}, { headers, timeout: 4000 })
+          .catch((err) =>
+            this.logger.warn(`Customer profile deletion cleanup deferred: ${(err as Error).message}`),
+          ),
+        axios
+          .post(
+            `${commerceUrl}/commerce/internal/users/${encodeURIComponent(user.id)}/cleanup`,
+            {},
+            { headers, timeout: 4000 },
+          )
+          .catch((err) =>
+            this.logger.warn(`Customer commerce cleanup deferred: ${(err as Error).message}`),
+          ),
+      ]);
+    }
+
+    return {
+      deleted: true,
+      userId: user.id,
+      deletedAt: now.toISOString(),
+      message: 'Your Samik Shopping account has been permanently deleted.',
+    };
+  }
+
+  private async checkCustomerOrderDeletionEligibilityInternal(userId: string): Promise<{
+    eligible: boolean;
+    activeSubordersCount: number;
+    openReturnsCount: number;
+    openReplacementsCount: number;
+    blockers: string[];
+  }> {
+    const orderUrl = this.configService.get<string>('ORDER_SERVICE_URL', 'http://localhost:3006');
+    const headers = this.buildIdentityInternalHeaders();
+    if (!headers) {
+      throw new BadGatewayException({
+        message: 'Account deletion verification is temporarily unavailable. Please try again shortly.',
+        errorCode: 'INTERNAL_SECRET_MISSING',
+      });
+    }
+    try {
+      const res = await axios.get<{
+        data?: {
+          eligible: boolean;
+          activeSubordersCount: number;
+          openReturnsCount: number;
+          openReplacementsCount: number;
+          blockers: string[];
+        };
+        eligible?: boolean;
+        activeSubordersCount?: number;
+        openReturnsCount?: number;
+        openReplacementsCount?: number;
+        blockers?: string[];
+      }>(`${orderUrl}/orders/internal/customer/${encodeURIComponent(userId)}/deletion-eligibility`, {
+        headers,
+        timeout: 5000,
+      });
+      const inner = res.data?.data ?? res.data;
+      return {
+        eligible: Boolean(inner?.eligible),
+        activeSubordersCount: Number(inner?.activeSubordersCount ?? 0),
+        openReturnsCount: Number(inner?.openReturnsCount ?? 0),
+        openReplacementsCount: Number(inner?.openReplacementsCount ?? 0),
+        blockers: Array.isArray(inner?.blockers) ? inner.blockers : [],
+      };
+    } catch (err) {
+      this.logger.error(`Order eligibility check failed for ${userId}: ${(err as Error).message}`);
+      throw new BadGatewayException({
+        message: 'We could not verify your active orders and returns right now. Please try again in a moment.',
+        errorCode: 'ELIGIBILITY_CHECK_FAILED',
+      });
+    }
+  }
+
+  private buildIdentityInternalHeaders(): Record<string, string> | null {
+    const internalSecret = this.configService.get<string>('INTERNAL_SERVICE_SECRET', '');
+    if (!internalSecret) return null;
+    const systemContext: RequestUserContext = {
+      userId: 'system-identity-service',
+      email: 'system@shopixo.internal',
+      role: UserRole.SUPER_ADMIN,
+      permissions: Object.values(Permission),
+    };
+    const encoded = Buffer.from(JSON.stringify(systemContext), 'utf8').toString('base64');
+    return {
+      'x-internal-user-context': encoded,
+      'x-internal-signature': CryptoSecurityUtil.hmacHash(encoded, internalSecret),
+      'x-internal-service-caller': 'identity-service',
     };
   }
 }

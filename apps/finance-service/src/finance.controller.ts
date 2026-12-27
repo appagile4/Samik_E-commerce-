@@ -881,6 +881,14 @@ export class FinanceController {
   }
 
   @ApiBearerAuth()
+  @InternalOnly()
+  @Roles(UserRole.SUPER_ADMIN)
+  @Get('finance/internal/delivery-partner/:partnerId/deletion-eligibility')
+  internalGetPartnerDeletionEligibility(@Param('partnerId') partnerId: string) {
+    return this.securityDeposit.getPartnerDeletionEligibilityInternal(partnerId);
+  }
+
+  @ApiBearerAuth()
   @Roles(UserRole.DELIVERY_PARTNER)
   @Post('wallets/delivery/cod/collect')
   @ApiOperation({ summary: 'Record COD cash/UPI collection and deposit proof' })

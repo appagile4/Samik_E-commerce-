@@ -48,6 +48,34 @@ export class UserService {
     return updated;
   }
 
+  /**
+   * Anonymizes customer profile PII and removes saved delivery addresses upon completed account deletion.
+   */
+  async markCustomerDeletedInternal(userId: string) {
+    const now = new Date();
+    const profileRes = await this.profileModel.findOneAndUpdate(
+      { userId },
+      {
+        $set: {
+          email: `deleted+${userId}@deleted.samik.local`,
+          fullName: 'Deleted Customer',
+          phone: null,
+          avatarUrl: null,
+          deletionRequested: true,
+          deletionRequestedAt: now,
+          deletedAt: now,
+        },
+      },
+      { new: true },
+    );
+    const addrRes = await this.addressModel.deleteMany({ userId });
+    return {
+      cleaned: true,
+      profileUpdated: Boolean(profileRes),
+      addressesDeleted: addrRes.deletedCount ?? 0,
+    };
+  }
+
   async listAddresses(userId: string) {
     return this.addressModel.find({ userId }).sort({ isDefault: -1, createdAt: -1 }).lean();
   }

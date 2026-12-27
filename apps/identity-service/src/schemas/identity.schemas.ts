@@ -115,6 +115,9 @@ export class User {
   deletedAt?: Date | null;
 
   @Prop({ type: String, default: null })
+  deletionReason?: string | null;
+
+  @Prop({ type: String, default: null })
   lastLoginIp?: string | null;
 }
 export const UserSchema = SchemaFactory.createForClass(User);

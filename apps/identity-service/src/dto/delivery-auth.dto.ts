@@ -7,6 +7,7 @@ import {
   IsString,
   Length,
   Matches,
+  MaxLength,
   MinLength,
 } from 'class-validator';
 import { IsInternationalPhone } from '@app/validation';
@@ -163,4 +164,22 @@ export class DeliveryResetPasswordDto {
   @IsString({ message: 'Please confirm your new password.' })
   @IsNotEmpty({ message: 'Please confirm your new password.' })
   confirmPassword!: string;
+}
+
+export class DeliveryDeleteAccountDto {
+  @ApiProperty({ example: 'DELETE' })
+  @IsString({ message: 'Please type DELETE to confirm permanent account deletion.' })
+  @IsNotEmpty({ message: 'Please type DELETE to confirm permanent account deletion.' })
+  confirmationText!: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  currentPassword?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(300)
+  reason?: string;
 }

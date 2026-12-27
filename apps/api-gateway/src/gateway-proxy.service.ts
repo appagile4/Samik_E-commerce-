@@ -669,6 +669,12 @@ export class GatewayProxyService {
     if (headers['authorization']) {
       outgoingHeaders['authorization'] = String(headers['authorization']);
     }
+    if (headers['origin']) {
+      outgoingHeaders['origin'] = String(headers['origin']);
+    }
+    if (headers['referer']) {
+      outgoingHeaders['referer'] = String(headers['referer']);
+    }
     if (user) {
       const encoded = Buffer.from(JSON.stringify(user), 'utf8').toString('base64');
       const secret = this.configService.getOrThrow<string>('INTERNAL_SERVICE_SECRET');

@@ -120,6 +120,7 @@ export enum DomainEventName {
   SYSTEM_ALERT = 'system.alert',
   NOTIFICATION_BROADCAST_DISPATCH = 'notification.broadcast.dispatch',
   USER_LOGGED_OUT = 'auth.user_logged_out',
+  ACCOUNT_DELETED = 'auth.account_deleted',
 
   DELIVERY_DUTY_CHANGED = 'delivery.duty_changed',
   DELIVERY_LOCATION_UPDATED = 'delivery.location_updated',

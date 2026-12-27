@@ -585,3 +585,21 @@ export class CreateStaffAdminDto {
   @IsEnum(Permission, { each: true })
   permissions?: Permission[];
 }
+
+export class DeleteAccountDto {
+  @ApiProperty({ example: 'DELETE' })
+  @IsString({ message: 'Please type DELETE to confirm permanent account deletion.' })
+  @IsNotEmpty({ message: 'Please type DELETE to confirm permanent account deletion.' })
+  confirmationText!: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  currentPassword?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(300)
+  reason?: string;
+}

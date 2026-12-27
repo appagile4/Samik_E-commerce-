@@ -161,20 +161,131 @@ async function seedPostgresDefaults(prisma: PrismaClient): Promise<boolean> {
     });
   }
 
-  const publishedCount = await prisma.policyDocumentVersion.count({
-    where: { status: 'PUBLISHED' },
+  const customerPolicySeeds = [
+    {
+      policyType: 'CUSTOMER_TERMS' as const,
+      version: '2.0.0',
+      title: 'Samik Shopping Nepal — Customer Terms & Conditions',
+      summary:
+        'Terms governing customer accounts, NPR pricing, verified payments (eSewa, Khalti, Fonepay, Razorpay, eligible COD), deliveries, and self-service account deletion across all 7 provinces.',
+      contentMarkdown: [
+        '## 1. Welcome to Samik Shopping Nepal',
+        'These Customer Terms & Conditions govern your use of the Samik Shopping website, Samik mobile application, and related marketplace services operated in Nepal. By creating a customer account or placing an order, you agree to provide accurate identity and delivery contact details.',
+        '',
+        '## 2. Role-Separated Accounts & Eligibility',
+        '- Customer accounts are strictly for personal shopping and order management. Seller stores, Samik Delivery partners, support desks, and admin portals maintain separate authentication and access controls.',
+        '- You are responsible for safeguarding your password, Email OTP codes, and signed-in sessions.',
+        '',
+        '## 3. Pricing, Multi-Seller Suborders & Taxes',
+        '- All catalog prices and checkout totals are calculated in **Nepalese Rupees (NPR)**, clearly itemizing product subtotal, discounts, packaging or delivery fees, and applicable taxes prior to payment.',
+        '- Orders spanning multiple sellers are split into individual seller fulfillment suborders so each seller packs and dispatches according to their prepared readiness window.',
+        '',
+        '## 4. Payments & Cash on Delivery (COD)',
+        '- Samik Shopping supports **eSewa**, **Khalti**, **Fonepay**, supported card/online gateways (**Razorpay**), and **Cash on Delivery (COD)** on eligible addresses (standard hyperlocal threshold up to 10 km and NPR 5,000, subject to current marketplace configuration).',
+        '- Digital payments are verified server-side with the payment gateway before an order enters fulfillment.',
+        '',
+        '## 5. Delivery Assignment, Handover & Inspection',
+        '- Orders are dispatched via verified **Samik Delivery** riders using smart packing-aligned assignment and live tracking.',
+        '- Please inspect package seals upon arrival and keep unboxing evidence if reporting transit damage or wrong-item issues.',
+        '',
+        '## 6. Reviews, Fair Use & Account Deletion',
+        '- Verified buyers may submit honest ratings and product review photos; reviews may be moderated if abusive or fraudulent.',
+        '- You may permanently delete your Customer Account anytime from **Account -> Security & Privacy** (`/account?tab=security` on web or **Account -> Delete Account** in the app) once all active orders, returns, and exchanges are closed.',
+      ].join('\n'),
+    },
+    {
+      policyType: 'RETURNS_REFUNDS_POLICY' as const,
+      version: '2.0.0',
+      title: 'Samik Shopping Nepal — Return, Replacement & Refund Policy',
+      summary:
+        'Standard 7-day return & size/variant exchange rules, reverse pickup, QC inspection, and gateway/wallet refund timelines.',
+      contentMarkdown: [
+        '## 1. Eligibility & Return Window',
+        '- Most delivered items are eligible for return, replacement, or size/variant exchange within **7 days** of delivery (or the item-specific window displayed on the product page).',
+        '- Perishable grocery items, hygiene-sealed cosmetics/innerwear, digital codes, and personalized items are non-returnable unless delivered damaged, expired, defective, or mismatched.',
+        '',
+        '## 2. Valid Return & Exchange Reasons',
+        '- Damaged on arrival, manufacturing defect, wrong SKU/size/color delivered, missing accessories/quantity, expired product, or materially not as described.',
+        '- Supporting photo or video proof is requested during submission to speed up verification.',
+        '',
+        '## 3. Resolution Choices (Refund, Replacement, Exchange)',
+        '- **Original-Method Refund:** Credited back to eSewa, Khalti, Fonepay, Razorpay, or Samik Wallet / verified bank details (for COD orders).',
+        '- **Direct Replacement:** Identical item replacement sent at zero extra shipping fee when seller stock is available.',
+        '- **Variant / Size Exchange:** Select another eligible size or variant on supported products, with automatic settlement of any price difference.',
+        '',
+        '## 4. Reverse Pickup & Quality Check (QC)',
+        '- Approved returns schedule a reverse pickup via **Samik Delivery**. Keep original tags, brand box, accessories, and free gifts intact.',
+        '- Refunds are released promptly after returned items pass Quality Check (QC). Wallet refunds credit immediately upon approval; gateway/bank refunds typically reflect in **2–7 business days** depending on the provider.',
+      ].join('\n'),
+    },
+    {
+      policyType: 'PRIVACY_POLICY' as const,
+      version: '2.0.0',
+      title: 'Samik Shopping Nepal — Privacy & Data Protection Policy',
+      summary:
+        'How we collect, secure, limit, and delete customer identity, Nepal address & GPS pin data, payment references, and push notification tokens.',
+      contentMarkdown: [
+        '## 1. Information We Collect',
+        '- **Identity Data:** Full name, verified email address, `+977` mobile number, optional profile photo, and Google/OTP sign-in metadata.',
+        '- **Delivery Address & GPS Pin:** Recipient name, phone number, province/district/municipality/ward/address, landmark, pincode, and GPS coordinates strictly used for delivery routing, distance pricing, and COD eligibility.',
+        '- **Order, Return & Review History:** Item details, transaction status references (card numbers/PINs are never stored by Samik), return inspection evidence, and customer product reviews.',
+        '- **Device Push Tokens:** Web/Expo push tokens bound strictly to your authenticated account and role so you never receive notifications intended for another user.',
+        '',
+        '## 2. How We Use & Safeguard Your Data',
+        '- We never sell customer personal data to third-party advertisers.',
+        '- Only the minimum required delivery recipient details are shared with fulfilling sellers and assigned Samik Delivery riders while your order or return pickup is active.',
+        '- Service-to-service traffic is HMAC-authenticated, passwords use cryptographic hashing, and sessions can be revoked across all devices at any time.',
+        '',
+        '## 3. Account Deletion & Anonymization Rights',
+        '- When you initiate **Delete Account**, we verify that no active orders or open returns/replacements remain, permanently anonymize your profile (`name`, `email`, `phone`, saved addresses, cart, wishlist, OAuth links), clear push tokens, and invalidate all active sessions immediately.',
+        '- Statutory order and tax/ledger records are retained strictly in anonymized compliance form.',
+      ].join('\n'),
+    },
+    {
+      policyType: 'CANCELLATION_POLICY' as const,
+      version: '2.0.0',
+      title: 'Samik Shopping Nepal — Order Cancellation & Shipping Policy',
+      summary:
+        'Pre-dispatch order cancellation, automatic inventory & prepaid refund release, hyperlocal dispatch milestones, and all-Nepal delivery tracking.',
+      contentMarkdown: [
+        '## 1. Pre-Dispatch Order Cancellation',
+        '- You may cancel an order or individual seller suborder anytime before the seller hands it over to the rider (**Before Dispatched** stage) directly from **My Orders**.',
+        '- COD orders cancel with zero fee. Prepaid orders (**eSewa, Khalti, Fonepay, Razorpay**) automatically trigger full refund initiation and release stock reservations immediately.',
+        '',
+        '## 2. After Dispatch / In Transit',
+        '- Once scanned and handed over to a **Samik Delivery** rider (**Dispatched / Out for Delivery**), instant cancellation is closed. For eligible delivered items, submit a return or exchange request from **Order Details** within the return window.',
+        '',
+        '## 3. Shipping Charges, ETAs & Failed Assignment Protection',
+        '- Delivery fees and estimated arrival windows reflect seller packing time plus distance-aware transit across supported zones.',
+        '- If an item becomes unavailable before packing or no rider can be assigned within the dispatch window, Samik automatically cancels the affected suborder and processes a full prepaid refund.',
+      ].join('\n'),
+    },
+  ];
+
+  const existingPublished = await prisma.policyDocumentVersion.findMany({
+    where: {
+      policyType: { in: customerPolicySeeds.map((p) => p.policyType) },
+      status: 'PUBLISHED',
+    },
+    select: { id: true, policyType: true, version: true },
   });
-  if (publishedCount === 0) {
-    const now = new Date();
-    await prisma.policyDocumentVersion.createMany({
-      data: [
-        {
-          policyType: 'CUSTOMER_TERMS',
-          version: '1.0.0',
-          title: 'Customer Terms & Conditions',
-          summary: 'Marketplace terms governing customer orders, payments, and Nepal deliveries.',
-          contentMarkdown:
-            'By placing orders on Samik Shopping / Shopixo Nepal, you agree to accurate delivery contact details, verified payment completion (eSewa, Khalti, Fonepay, Razorpay, or eligible COD up to NPR 5,000 within 10km), and standard 7-day inspection protections.',
+  const now = new Date();
+  for (const policySeed of customerPolicySeeds) {
+    const current = existingPublished.find((p) => p.policyType === policySeed.policyType);
+    if (!current || current.version === '1.0.0') {
+      if (current) {
+        await prisma.policyDocumentVersion.updateMany({
+          where: { policyType: policySeed.policyType, status: 'PUBLISHED' },
+          data: { status: 'RETIRED' },
+        });
+      }
+      await prisma.policyDocumentVersion.create({
+        data: {
+          policyType: policySeed.policyType,
+          version: policySeed.version,
+          title: policySeed.title,
+          summary: policySeed.summary,
+          contentMarkdown: policySeed.contentMarkdown,
           targetRoles: ['CUSTOMER'],
           effectiveDate: now,
           status: 'PUBLISHED',
@@ -183,38 +294,8 @@ async function seedPostgresDefaults(prisma: PrismaClient): Promise<boolean> {
           publishedAt: now,
           createdBy: 'SEED_SCRIPT',
         },
-        {
-          policyType: 'RETURNS_REFUNDS_POLICY',
-          version: '1.0.0',
-          title: 'Returns, Replacements & Refund Policy',
-          summary: '7-day return, variant exchange, and original-method or wallet refund rules.',
-          contentMarkdown:
-            'Delivered items may be requested for return, replacement, or size/variant exchange within 7 days of delivery unless marked non-returnable. Approved requests schedule reverse pickup and process refunds to original gateway or wallet upon QC verification.',
-          targetRoles: ['CUSTOMER'],
-          effectiveDate: now,
-          status: 'PUBLISHED',
-          requiresReconsent: false,
-          publishedBy: 'SEED_SCRIPT',
-          publishedAt: now,
-          createdBy: 'SEED_SCRIPT',
-        },
-        {
-          policyType: 'PRIVACY_POLICY',
-          version: '1.0.0',
-          title: 'Privacy & Data Protection Policy',
-          summary: 'How customer profile, address GPS coordinates, and order records are secured.',
-          contentMarkdown:
-            'Customer profile details, ward-level delivery addresses, and GPS pins are encrypted in transit and shared strictly with assigned sellers and verified delivery partners solely to fulfill orders and returns.',
-          targetRoles: ['CUSTOMER'],
-          effectiveDate: now,
-          status: 'PUBLISHED',
-          requiresReconsent: false,
-          publishedBy: 'SEED_SCRIPT',
-          publishedAt: now,
-          createdBy: 'SEED_SCRIPT',
-        },
-      ],
-    });
+      });
+    }
   }
 
   return true;

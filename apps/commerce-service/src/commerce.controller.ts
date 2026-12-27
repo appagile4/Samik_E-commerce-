@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
-import { CurrentUser, Public } from '@app/authentication';
+import { CurrentUser, InternalOnly, Public } from '@app/authentication';
 import { Permissions, Roles } from '@app/authorization';
 import { Permission, RequestUserContext, UserRole } from '@app/common';
 import { CommerceService } from './commerce.service';
@@ -107,6 +107,15 @@ export class CommerceController {
   @ApiOperation({ summary: 'Clear all wishlist items for customer' })
   clearWishlist(@CurrentUser() user: RequestUserContext) {
     return this.commerceService.clearWishlist(user.userId);
+  }
+
+  @ApiBearerAuth()
+  @InternalOnly()
+  @Roles(UserRole.SUPER_ADMIN)
+  @Post('commerce/internal/users/:userId/cleanup')
+  @ApiOperation({ summary: 'Internal: clear cart and wishlist on customer account deletion' })
+  cleanupUserCommerceInternal(@Param('userId') userId: string) {
+    return this.commerceService.cleanupCustomerCommerceDataInternal(userId);
   }
 
   @Public()

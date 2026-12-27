@@ -254,6 +254,21 @@ export class CommerceService {
     return { cleared: true };
   }
 
+  /**
+   * Clears cart and wishlist items when a customer account is deleted.
+   */
+  async cleanupCustomerCommerceDataInternal(customerId: string) {
+    const [cartRes, wishlistRes] = await Promise.all([
+      this.cartModel.deleteMany({ customerId }),
+      this.wishlistModel.deleteMany({ customerId }),
+    ]);
+    return {
+      cleaned: true,
+      cartsRemoved: cartRes.deletedCount ?? 0,
+      wishlistsRemoved: wishlistRes.deletedCount ?? 0,
+    };
+  }
+
   async listPublicCoupons() {
     const now = new Date();
     return this.couponModel

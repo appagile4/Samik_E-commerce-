@@ -1384,4 +1384,69 @@ export class OrderService {
       recentOrders: allSuborders.slice(0, 8),
     };
   }
+
+  async getCustomerDeletionEligibilityInternal(customerId: string) {
+    const activeSuborderStatuses: SuborderStatusType[] = [
+      SuborderStatusType.PENDING_PAYMENT,
+      SuborderStatusType.PLACED,
+      SuborderStatusType.ACCEPTED,
+      SuborderStatusType.PROCESSING,
+      SuborderStatusType.READY_FOR_PICKUP,
+      SuborderStatusType.DISPATCHED,
+      SuborderStatusType.RETURN_REQUESTED,
+    ];
+    const terminalReturnStatuses: ReturnStatusType[] = [
+      ReturnStatusType.REJECTED,
+      ReturnStatusType.REFUNDED,
+      ReturnStatusType.COMPLETED,
+      ReturnStatusType.CANCELLED,
+    ];
+
+    const [activeSubordersCount, openReturnsCount, openReplacementsCount] = await Promise.all([
+      this.prisma.vendorSuborder.count({
+        where: {
+          order: { customerId },
+          status: { in: activeSuborderStatuses },
+        },
+      }),
+      this.prisma.returnRequest.count({
+        where: {
+          customerId,
+          status: { notIn: terminalReturnStatuses },
+        },
+      }),
+      this.prisma.replacementExchangeRequest.count({
+        where: {
+          customerId,
+          status: { notIn: ['COMPLETED', 'REJECTED', 'CANCELLED'] },
+        },
+      }),
+    ]);
+
+    const blockers: string[] = [];
+    if (activeSubordersCount > 0) {
+      blockers.push(
+        `You still have ${activeSubordersCount} active order${activeSubordersCount > 1 ? 's' : ''} in progress. Please wait until delivery or cancellation is completed.`,
+      );
+    }
+    if (openReturnsCount > 0) {
+      blockers.push(
+        `You have ${openReturnsCount} open return or refund request${openReturnsCount > 1 ? 's' : ''} pending resolution.`,
+      );
+    }
+    if (openReplacementsCount > 0) {
+      blockers.push(
+        `You have ${openReplacementsCount} open replacement or exchange request${openReplacementsCount > 1 ? 's' : ''} in progress.`,
+      );
+    }
+
+    return {
+      customerId,
+      eligible: blockers.length === 0,
+      activeSubordersCount,
+      openReturnsCount,
+      openReplacementsCount,
+      blockers,
+    };
+  }
 }

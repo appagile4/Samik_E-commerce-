@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Put, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
-import { CurrentUser } from '@app/authentication';
+import { CurrentUser, InternalOnly } from '@app/authentication';
 import { Permissions, Roles } from '@app/authorization';
 import { PaginationQueryDto, Permission, RequestUserContext, UserRole } from '@app/common';
 import { CreateAddressDto, UpdateAddressDto, UpsertProfileDto } from './dto/user.dto';
@@ -31,6 +31,14 @@ export class UserController {
   @ApiOperation({ summary: 'Submit customer account deletion request' })
   requestDeletion(@CurrentUser() user: RequestUserContext) {
     return this.userService.requestAccountDeletion(user.userId);
+  }
+
+  @InternalOnly()
+  @Roles(UserRole.SUPER_ADMIN)
+  @Post('users/internal/:userId/deleted')
+  @ApiOperation({ summary: 'Internal: anonymize profile and clear saved addresses on account deletion' })
+  markCustomerDeletedInternal(@Param('userId') userId: string) {
+    return this.userService.markCustomerDeletedInternal(userId);
   }
 
   @Get('users/admin/customers')

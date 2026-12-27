@@ -2449,4 +2449,113 @@ export class SecurityDepositService {
       'x-internal-service-caller': 'finance-service',
     };
   }
+
+  async getPartnerDeletionEligibilityInternal(partnerIdOrUserId: string) {
+    const partnerInfo = await this.lookupPartnerInfo(partnerIdOrUserId);
+    const candidateIds = Array.from(
+      new Set([partnerIdOrUserId, partnerInfo?.partnerId].filter((v): v is string => Boolean(v))),
+    );
+
+    const [unsettledCodRows, pendingWithdrawalsCount, wallets, depositAccounts] =
+      await Promise.all([
+        this.prisma.codReconciliation.findMany({
+          where: {
+            partnerId: { in: candidateIds },
+            status: { in: ['PENDING', 'COLLECTED', 'DISPUTED'] },
+          },
+          select: { collectedAmount: true, status: true },
+        }),
+        this.prisma.deliveryWithdrawal.count({
+          where: {
+            partnerId: { in: candidateIds },
+            status: { in: ['REQUESTED', 'UNDER_REVIEW', 'APPROVED', 'PROCESSING'] },
+          },
+        }),
+        this.prisma.deliveryWallet.findMany({
+          where: { partnerId: { in: candidateIds } },
+          select: { availableBalance: true, pendingEarnings: true },
+        }),
+        this.prisma.deliverySecurityDepositAccount.findMany({
+          where: { partnerId: { in: candidateIds } },
+          select: {
+            id: true,
+            paidAmount: true,
+            deductedAmount: true,
+            refundedAmount: true,
+            status: true,
+          },
+        }),
+      ]);
+
+    const accountIds = depositAccounts.map((acc) => acc.id);
+    const inFlightRefundsCount =
+      accountIds.length > 0
+        ? await this.prisma.deliveryDepositRefundRequest.count({
+            where: {
+              accountId: { in: accountIds },
+              status: { in: ACTIVE_IN_FLIGHT_REFUND_STATUSES },
+            },
+          })
+        : 0;
+
+    const unsettledCodCount = unsettledCodRows.length;
+    const unsettledCodAmount = unsettledCodRows.reduce(
+      (sum, row) => sum.plus(new Decimal(row.collectedAmount.toString())),
+      new Decimal(0),
+    );
+    const walletUnpaidAmount = wallets.reduce(
+      (sum, wallet) =>
+        sum
+          .plus(new Decimal(wallet.availableBalance.toString()))
+          .plus(new Decimal(wallet.pendingEarnings.toString())),
+      new Decimal(0),
+    );
+    const heldDepositAmount = depositAccounts.reduce((sum, acc) => {
+      const held = Decimal.max(
+        new Decimal(0),
+        new Decimal(acc.paidAmount.toString())
+          .minus(new Decimal(acc.deductedAmount.toString()))
+          .minus(new Decimal(acc.refundedAmount.toString())),
+      );
+      return sum.plus(held);
+    }, new Decimal(0));
+
+    const blockers: string[] = [];
+    if (unsettledCodCount > 0) {
+      blockers.push(
+        `You have ${unsettledCodCount} unsettled Cash-on-Delivery (COD) record(s) totalling NPR ${unsettledCodAmount.toFixed(2)}. Please settle COD cash with Samik Finance first.`,
+      );
+    }
+    if (pendingWithdrawalsCount > 0) {
+      blockers.push(
+        `You have ${pendingWithdrawalsCount} pending payout/withdrawal request(s) currently in progress.`,
+      );
+    }
+    if (walletUnpaidAmount.gt(0)) {
+      blockers.push(
+        `Your delivery wallet has NPR ${walletUnpaidAmount.toFixed(2)} in available or pending earnings. Please withdraw or settle your balance first.`,
+      );
+    }
+    if (inFlightRefundsCount > 0) {
+      blockers.push(
+        'Your security deposit refund is currently processing. Please wait for the refund to finish before deleting your account.',
+      );
+    } else if (heldDepositAmount.gt(0)) {
+      blockers.push(
+        `You still have an active security deposit balance of NPR ${heldDepositAmount.toFixed(2)}. Please request and complete your security deposit refund before deleting your account.`,
+      );
+    }
+
+    return {
+      partnerId: partnerInfo?.partnerId ?? partnerIdOrUserId,
+      eligible: blockers.length === 0,
+      unsettledCodCount,
+      unsettledCodAmount: Number(unsettledCodAmount.toFixed(2)),
+      pendingWithdrawalsCount,
+      walletUnpaidAmount: Number(walletUnpaidAmount.toFixed(2)),
+      heldDepositAmount: Number(heldDepositAmount.toFixed(2)),
+      inFlightRefundsCount,
+      blockers,
+    };
+  }
 }

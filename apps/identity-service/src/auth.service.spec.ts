@@ -19,12 +19,13 @@ describe('AuthService (OTP, Google Linking, Refresh Rotation & Strict RBAC)', ()
       create: jest.fn(),
       updateOne: jest.fn(),
     };
-    const oauthModel = { findOne: jest.fn(), create: jest.fn() };
+    const oauthModel = { findOne: jest.fn(), create: jest.fn(), deleteMany: jest.fn().mockResolvedValue({ deletedCount: 0 }) };
     const otpModel = {
       findOne: jest.fn(),
       create: jest.fn(),
       updateMany: jest.fn(),
       updateOne: jest.fn(),
+      deleteMany: jest.fn().mockResolvedValue({ deletedCount: 0 }),
     };
     const sessionModel = {
       create: jest.fn().mockResolvedValue({ id: 'sess-1' }),
@@ -51,6 +52,10 @@ describe('AuthService (OTP, Google Linking, Refresh Rotation & Strict RBAC)', ()
       JWT_REFRESH_EXPIRY: '7d',
       OTP_HMAC_SECRET: 'test-otp-hmac-secret-123456',
       ENCRYPTION_KEY: 'test-encryption-key-min-32-characters',
+      INTERNAL_SERVICE_SECRET: 'test-internal-service-secret-min-32-chars',
+      ORDER_SERVICE_URL: 'http://localhost:3006',
+      USER_SERVICE_URL: 'http://localhost:3002',
+      COMMERCE_SERVICE_URL: 'http://localhost:3005',
     };
     const configService = {
       get: jest.fn((k: string, d?: string) => configMap[k] ?? d),
@@ -477,4 +482,189 @@ describe('AuthService (OTP, Google Linking, Refresh Rotation & Strict RBAC)', ()
     const revealedAfter = await service.getManagedUserPasswordInternal('sup-1');
     expect(revealedAfter.password).toBe('UpdatedPass#99');
   }, 30000);
+
+  it('blocks customer account deletion when active orders exist and leaves PII intact', async () => {
+    const { service, userModel } = createService();
+    const passwordHash = await CryptoSecurityUtil.hashPassword('CustPass@2026');
+    const saveMock = jest.fn();
+    userModel.findById.mockResolvedValue({
+      id: 'cust-del-1',
+      _id: 'cust-del-1',
+      email: 'cust-del@shopixo.np',
+      fullName: 'Sita Sharma',
+      role: UserRole.CUSTOMER,
+      passwordHash,
+      isActive: true,
+      isSuspended: false,
+      deletedAt: null,
+      accountStatus: 'ACTIVE',
+      save: saveMock,
+    });
+
+    const axios = require('axios');
+    const getSpy = jest.spyOn(axios, 'get').mockResolvedValueOnce({
+      data: {
+        data: {
+          eligible: false,
+          activeSubordersCount: 1,
+          openReturnsCount: 0,
+          openReplacementsCount: 0,
+          blockers: ['You still have 1 active order in progress.'],
+        },
+      },
+    });
+
+    await expect(
+      service.deleteCustomerAccount(
+        {
+          userId: 'cust-del-1',
+          email: 'cust-del@shopixo.np',
+          role: UserRole.CUSTOMER,
+          permissions: [],
+        },
+        { confirmationText: 'DELETE', currentPassword: 'CustPass@2026' },
+      ),
+    ).rejects.toThrow(ConflictException);
+
+    expect(saveMock).not.toHaveBeenCalled();
+    getSpy.mockRestore();
+  }, 30000);
+
+  it('rejects wrong password during customer deletion and permanently anonymizes eligible customer (including Google/OTP users)', async () => {
+    const { service, userModel, oauthModel, otpModel } = createService();
+    const passwordHash = await CryptoSecurityUtil.hashPassword('RightPass@2026');
+
+    const pwUser: Record<string, unknown> = {
+      id: 'cust-pw-1',
+      _id: 'cust-pw-1',
+      email: 'pw@shopixo.np',
+      fullName: 'Hari Thapa',
+      role: UserRole.CUSTOMER,
+      passwordHash,
+      isActive: true,
+      isSuspended: false,
+      deletedAt: null,
+      accountStatus: 'ACTIVE',
+      save: jest.fn(),
+    };
+    userModel.findById.mockResolvedValueOnce(pwUser);
+
+    await expect(
+      service.deleteCustomerAccount(
+        {
+          userId: 'cust-pw-1',
+          email: 'pw@shopixo.np',
+          role: UserRole.CUSTOMER,
+          permissions: [],
+        },
+        { confirmationText: 'DELETE', currentPassword: 'WrongPassword@1' },
+      ),
+    ).rejects.toThrow(UnauthorizedException);
+
+    // Passwordless Google/OTP customer deleting account with typed DELETE
+    const oauthUser: Record<string, unknown> = {
+      id: 'cust-google-1',
+      _id: 'cust-google-1',
+      email: 'oauth.cust@shopixo.np',
+      fullName: 'Maya Gurung',
+      phone: '+9779801234567',
+      role: UserRole.CUSTOMER,
+      passwordHash: null,
+      isActive: true,
+      isSuspended: false,
+      deletedAt: null,
+      accountStatus: 'ACTIVE',
+      save: jest.fn().mockResolvedValue(true),
+    };
+    userModel.findById
+      .mockResolvedValueOnce(oauthUser)
+      .mockReturnValueOnce({ lean: jest.fn().mockResolvedValue(oauthUser) })
+      .mockReturnValueOnce({ lean: jest.fn().mockResolvedValue(oauthUser) });
+
+    const axios = require('axios');
+    const getSpy = jest.spyOn(axios, 'get').mockResolvedValueOnce({
+      data: {
+        data: {
+          eligible: true,
+          activeSubordersCount: 0,
+          openReturnsCount: 0,
+          openReplacementsCount: 0,
+          blockers: [],
+        },
+      },
+    });
+    const postSpy = jest.spyOn(axios, 'post').mockResolvedValue({ data: { ok: true } });
+
+    const result = await service.deleteCustomerAccount(
+      {
+        userId: 'cust-google-1',
+        email: 'oauth.cust@shopixo.np',
+        role: UserRole.CUSTOMER,
+        permissions: [],
+      },
+      { confirmationText: 'DELETE', reason: 'Switching phone number' },
+    );
+
+    expect(result.deleted).toBe(true);
+    expect(oauthUser.email).toBe('deleted+cust-google-1@deleted.samik.local');
+    expect(oauthUser.fullName).toBe('Deleted Customer');
+    expect(oauthUser.phone).toBeNull();
+    expect(oauthUser.isActive).toBe(false);
+    expect(oauthUser.accountStatus).toBe('DELETED');
+    expect(oauthUser.deletedAt).toBeTruthy();
+    expect(oauthModel.deleteMany).toHaveBeenCalledWith({ userId: 'cust-google-1' });
+    expect(otpModel.deleteMany).toHaveBeenCalledWith({ email: 'oauth.cust@shopixo.np' });
+
+    const verifyRes = await service.verifyActiveSessionInternal({
+      userId: 'cust-google-1',
+      role: UserRole.CUSTOMER,
+    });
+    expect(verifyRes.valid).toBe(false);
+    expect(verifyRes.errorCode).toBe('ACCOUNT_DELETED');
+
+    userModel.findOne.mockResolvedValueOnce(oauthUser);
+    await expect(
+      service.loginWithPassword(
+        { email: 'deleted+cust-google-1@deleted.samik.local', password: 'AnyPassword@1', portal: AuthPortal.CUSTOMER },
+        '127.0.0.1',
+      ),
+    ).rejects.toThrow(ForbiddenException);
+
+    getSpy.mockRestore();
+    postSpy.mockRestore();
+  }, 30000);
+
+  it('resolves Google OAuth redirect_uri safely by origin/PUBLIC_APP_URL and ignores untrusted domains', async () => {
+    const { service, configMap, jwtService } = createService();
+    configMap.GOOGLE_CLIENT_ID = '925985558060-4t0q9blo79pi6u0ob1r1n888dsp00v84.apps.googleusercontent.com';
+    configMap.GOOGLE_CALLBACK_URL = 'http://localhost:3100';
+    configMap.PUBLIC_APP_URL = 'https://www.samikshopping.com';
+
+    // When GOOGLE_CALLBACK_URL is still localhost in production env, prefer public PUBLIC_APP_URL
+    const prodDefaultUrl = new URL(await service.buildGoogleOAuthAuthorizeUrl());
+    expect(prodDefaultUrl.searchParams.get('redirect_uri')).toBe('https://www.samikshopping.com');
+    const prodState = await jwtService.verifyAsync<{ redirectUri?: string }>(
+      prodDefaultUrl.searchParams.get('state') || '',
+      { secret: configMap.JWT_ACCESS_SECRET },
+    );
+    expect(prodState.redirectUri).toBe('https://www.samikshopping.com');
+
+    // Respect explicit allowlisted localhost redirect when local website initiates login
+    const localUrl = new URL(await service.buildGoogleOAuthAuthorizeUrl('http://localhost:3100'));
+    expect(localUrl.searchParams.get('redirect_uri')).toBe('http://localhost:3100');
+
+    // Respect Referer header for apex domain
+    const apexUrl = new URL(
+      await service.buildGoogleOAuthAuthorizeUrl(undefined, {
+        referer: 'https://samikshopping.com/auth',
+      }),
+    );
+    expect(apexUrl.searchParams.get('redirect_uri')).toBe('https://samikshopping.com');
+
+    // Reject untrusted external redirect_uri override
+    const untrustedFallback = new URL(
+      await service.buildGoogleOAuthAuthorizeUrl('https://evil.example.com'),
+    );
+    expect(untrustedFallback.searchParams.get('redirect_uri')).toBe('https://www.samikshopping.com');
+  });
 });

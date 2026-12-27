@@ -989,6 +989,113 @@ export class LogisticsOperationsService implements OnModuleInit, OnModuleDestroy
     return { synced: true };
   }
 
+  async getPartnerDeletionEligibilityInternal(userId: string) {
+    const [partner, application] = await Promise.all([
+      this.partnerModel.findOne({ userId }).lean(),
+      this.applicationModel.findOne({ userId }).lean(),
+    ]);
+    const partnerId = partner?._id ? String(partner._id) : null;
+    const targetIds = [userId, ...(partnerId ? [partnerId] : [])];
+
+    const activeStatuses = [
+      DeliveryStatus.ASSIGNMENT_OFFERED,
+      DeliveryStatus.ASSIGNED,
+      DeliveryStatus.ACCEPTED,
+      DeliveryStatus.ARRIVING_AT_PICKUP,
+      DeliveryStatus.REACHED_PICKUP,
+      DeliveryStatus.PICKED_UP,
+      DeliveryStatus.OUT_FOR_DELIVERY,
+      DeliveryStatus.REACHED_CUSTOMER,
+      DeliveryStatus.RETURN_PICKUP_ASSIGNED,
+      DeliveryStatus.RETURN_PICKED_UP,
+      DeliveryStatus.RETURN_IN_TRANSIT,
+    ];
+
+    const activeJobsCount = await this.jobModel.countDocuments({
+      $or: [
+        { assignedPartnerId: { $in: targetIds }, status: { $in: activeStatuses } },
+        { offeredPartnerId: { $in: targetIds }, status: DeliveryStatus.ASSIGNMENT_OFFERED },
+      ],
+    });
+
+    const isOnline = Boolean(
+      partner?.isOnline ||
+        (partner?.dutyStatus && partner.dutyStatus !== DeliveryDutyStatus.OFFLINE),
+    );
+    const hasActiveOffer = Boolean(partner?.currentOfferedDeliveryId);
+
+    const blockers: string[] = [];
+    if (isOnline) {
+      blockers.push('Please go OFFLINE from duty before deleting your delivery partner account.');
+    }
+    if (activeJobsCount > 0 || hasActiveOffer) {
+      blockers.push(
+        `You currently have ${Math.max(activeJobsCount, hasActiveOffer ? 1 : 0)} active or offered delivery job(s). Complete them before deleting your account.`,
+      );
+    }
+
+    return {
+      userId,
+      partnerId,
+      hasPartnerProfile: Boolean(partner),
+      hasApplication: Boolean(application),
+      isOnline,
+      activeJobsCount,
+      eligible: blockers.length === 0,
+      blockers,
+    };
+  }
+
+  async markPartnerDeletedInternal(userId: string) {
+    const partner = await this.partnerModel.findOne({ userId });
+    if (partner) {
+      await this.redis.client.zrem(this.GEO_KEY, partner.id).catch(() => undefined);
+      await this.redis.client
+        .del(`dispatch:partner:heartbeat:${partner.id}`)
+        .catch(() => undefined);
+      await this.closeActiveAttendanceLog(partner.id, 'ACCOUNT_DELETED');
+
+      partner.fullName = 'Deleted Delivery Partner';
+      partner.phone = 'DELETED';
+      partner.citizenshipNumber = 'DELETED';
+      partner.drivingLicenseNumber = null;
+      partner.vehicleRegistrationNumber = null;
+      partner.vehiclePhotoUrl = null;
+      partner.emergencyContact = { name: 'Deleted', phone: '0000000000', relation: 'Deleted' };
+      partner.documents = [];
+      partner.govIdType = null;
+      partner.maskedGovId = null;
+      partner.maskedBankSummary = null;
+      partner.encryptedBankRef = null;
+      partner.isOnline = false;
+      partner.dutyStatus = DeliveryDutyStatus.OFFLINE;
+      partner.currentOfferedDeliveryId = null;
+      partner.status = DeliveryPartnerStatus.DEACTIVATED;
+      await partner.save();
+    }
+
+    await this.applicationModel.updateOne(
+      { userId },
+      {
+        $set: {
+          status: DeliveryPartnerStatus.DEACTIVATED,
+          personalInfo: {},
+          locationInfo: {},
+          vehicleInfo: {},
+          identityInfoEncrypted: {},
+          bankInfoEncrypted: {},
+          documents: [],
+        },
+      },
+    );
+
+    return {
+      deleted: true,
+      userId,
+      partnerId: partner ? partner.id : null,
+    };
+  }
+
   // =========================================================================
   // PRIVATE HELPERS
   // =========================================================================
