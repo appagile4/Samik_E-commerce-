@@ -49,7 +49,11 @@ function sanitizeGoogleClientId(rawValue: string | undefined): string {
 
 // const rawApiUrl = process.env.EXPO_PUBLIC_API_URL || 'http://localhost:3000/api/v1';
 const rawApiUrl = process.env.EXPO_PUBLIC_API_URL || 'https://api.samikshopping.com/api/v1';
-const rawSocketUrl = process.env.EXPO_PUBLIC_SOCKET_URL || 'http://localhost:3010';
+// const rawSocketUrl = process.env.EXPO_PUBLIC_SOCKET_URL || 'http://localhost:3010';
+const rawSocketUrl =
+  process.env.EXPO_PUBLIC_SOCKET_URL ||
+  rawApiUrl.replace(/\/api\/v\d+\/?$/i, '') ||
+  'https://api.samikshopping.com';
 
 export const APP_CONFIG = {
   apiUrl: normalizeDevHost(rawApiUrl).replace(/\/+$/, ''),

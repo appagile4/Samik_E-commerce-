@@ -1,6 +1,8 @@
-import { KeyRound, Laptop, ShieldCheck } from 'lucide-react-native';
+import { router } from 'expo-router';
+import { KeyRound, Laptop, ShieldCheck, Trash2 } from 'lucide-react-native';
 import React, { useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { DeleteAccountModal } from '@/components/account/DeleteAccountModal';
 import { ShopixoButton } from '@/components/buttons/ShopixoButton';
 import { ScreenHeader } from '@/components/common/ScreenHeader';
 import { ShopixoInput } from '@/components/common/ShopixoInput';
@@ -26,6 +28,7 @@ export default function AccountSecurityScreen() {
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [errMsg, setErrMsg] = useState<string | null>(null);
+  const [deleteModalOpen, setDeleteModalOpen] = useState(false);
 
   const handleChangePassword = async () => {
     setErrMsg(null);
@@ -172,7 +175,37 @@ export default function AccountSecurityScreen() {
             </View>
           ))}
         </View>
+
+        <View
+          style={[
+            styles.card,
+            shadows.card,
+            { backgroundColor: colors.surface, borderColor: colors.danger, borderRadius: radii.lg },
+          ]}
+        >
+          <View style={styles.inline}>
+            <Trash2 size={18} color={colors.danger} />
+            <Text style={{ color: colors.danger, fontSize: 15.5, fontWeight: '800' }}>
+              Delete Account Permanently
+            </Text>
+          </View>
+          <Text style={{ color: colors.textSecondary, fontSize: 12.5, lineHeight: 18 }}>
+            Remove your personal profile, saved Nepal addresses, wishlist, and sessions across all
+            devices once active orders and returns are settled.
+          </Text>
+          <ShopixoButton
+            title="Delete Account"
+            variant="danger"
+            onPress={() => setDeleteModalOpen(true)}
+          />
+        </View>
       </ScrollView>
+
+      <DeleteAccountModal
+        visible={deleteModalOpen}
+        onClose={() => setDeleteModalOpen(false)}
+        onDeleted={() => router.replace('/auth/login')}
+      />
     </View>
   );
 }

@@ -13,6 +13,7 @@ export interface AuthUser {
   email: string;
   fullName?: string;
   phone?: string;
+  avatarUrl?: string | null;
   role: UserRole;
   permissions?: string[];
   emailVerified?: boolean;
@@ -20,6 +21,7 @@ export interface AuthUser {
   vendorId?: string | null;
   deliveryPartnerId?: string | null;
   sellerOnboardingStatus?: string | null;
+  hasPasswordConfigured?: boolean;
 }
 
 export interface AuthMeResponse {
@@ -29,7 +31,32 @@ export interface AuthMeResponse {
   permissions?: string[];
   vendorId?: string | null;
   deliveryPartnerId?: string | null;
+  hasPasswordConfigured?: boolean;
   sessionId?: string;
+}
+
+export interface CustomerDeletionEligibility {
+  customerId?: string;
+  eligible: boolean;
+  activeSubordersCount: number;
+  openReturnsCount: number;
+  openReplacementsCount: number;
+  blockers: string[];
+  hasPasswordConfigured?: boolean;
+  requiresPassword?: boolean;
+}
+
+export interface DeleteAccountPayload {
+  confirmationText: string;
+  currentPassword?: string;
+  reason?: string;
+}
+
+export interface DeleteAccountResponse {
+  deleted: boolean;
+  userId: string;
+  deletedAt: string;
+  message: string;
 }
 
 export interface AuthTokensResponse {

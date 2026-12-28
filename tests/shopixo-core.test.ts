@@ -61,6 +61,7 @@ import {
   extractApiErrorMessage,
   formatNPR,
   formatStatusLabel,
+  formatUserFriendlyErrorMessage,
   isValidNepalPhone,
   normalizeNepalPhone,
   validateCustomerProfileFields,
@@ -432,4 +433,95 @@ test('Auth error formatter preserves specific login errors while sanitizing tech
     {},
   );
   assert.equal(normalizeNepalPhone('+919801234567'), '+919801234567');
+});
+
+test('Delete account cleanup resets customer Redux state and extracts conflict blockers cleanly', () => {
+  const store = createTestStore();
+  store.dispatch(
+    setCredentials({
+      accessToken: 'cust-token-del',
+      user: {
+        id: 'cust-del-1',
+        email: 'cust.del@samik.np',
+        fullName: 'Aarav Shrestha',
+        role: 'CUSTOMER',
+        hasPasswordConfigured: true,
+      },
+    }),
+  );
+  assert.equal(selectIsAuthenticated(store.getState() as never), true);
+
+  store.dispatch(clearAuthSession());
+  assert.equal(selectIsAuthenticated(store.getState() as never), false);
+  assert.equal(store.getState().auth.user, null);
+
+  assert.equal(
+    extractApiErrorMessage({
+      status: 409,
+      data: {
+        message: 'You still have 1 active order in progress.',
+        errorCode: 'ACCOUNT_DELETION_BLOCKED',
+      },
+    }),
+    'You still have 1 active order in progress.',
+  );
+  assert.equal(
+    extractApiErrorMessage({
+      status: 401,
+      data: {
+        message: 'Incorrect current password. Please try again.',
+        errorCode: 'INVALID_CURRENT_PASSWORD',
+      },
+    }),
+    'Incorrect current password. Please try again.',
+  );
+});
+
+test('Auth OAuth error formatting, 502 parsing fallback, and strict CUSTOMER role guard', () => {
+  assert.equal(
+    formatUserFriendlyErrorMessage('Custom URI scheme is not enabled for your Android client'),
+    'Unable to complete Google sign-in right now. Please try again or use email sign-in.',
+  );
+  assert.equal(
+    formatUserFriendlyErrorMessage('invalid_request'),
+    'Unable to complete Google sign-in right now. Please try again or use email sign-in.',
+  );
+  assert.equal(
+    formatUserFriendlyErrorMessage('access_denied'),
+    'Google sign-in was cancelled.',
+  );
+  assert.equal(
+    extractApiErrorMessage({
+      status: 'PARSING_ERROR',
+      originalStatus: 502,
+      data: '<!DOCTYPE html><title>502</title>',
+      error: 'SyntaxError: Unexpected token <',
+    }),
+    'Our service is temporarily unavailable. Please try again in a moment.',
+  );
+  assert.doesNotThrow(() =>
+    assertCustomerRoleAuthTokens({
+      accessToken: 'access-cust',
+      refreshToken: 'refresh-cust',
+      user: { id: 'u1', email: 'customer@example.com', role: 'CUSTOMER' },
+    }),
+  );
+  assert.throws(
+    () =>
+      assertCustomerRoleAuthTokens({
+        accessToken: 'access-rider',
+        refreshToken: 'refresh-rider',
+        user: { id: 'u2', email: 'rider@example.com', role: 'DELIVERY_PARTNER' },
+      }),
+    /exclusively for Customers/i,
+  );
+  assert.throws(
+    () =>
+      assertCustomerRoleAuthTokens({
+        accessToken: 'access-seller',
+        refreshToken: 'refresh-seller',
+        user: { id: 'u3', email: 'seller@example.com', role: 'VENDOR' },
+      }),
+    /Seller Portal/i,
+  );
 });

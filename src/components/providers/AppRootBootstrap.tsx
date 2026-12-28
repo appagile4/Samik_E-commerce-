@@ -70,24 +70,57 @@ export function AppRootBootstrap({ children }: { children: React.ReactNode }) {
           return;
         }
 
-        const verifyMe = async (token: string): Promise<AuthMeResponse | null> => {
-          const res = await fetch(`${APP_CONFIG.apiUrl}/auth/me`, {
-            headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
-          });
-          if (!res.ok) return null;
-          const json = (await res.json()) as { data?: AuthMeResponse };
-          return json?.data || null;
+        const fetchWithTimeout = async (
+          input: string,
+          init: RequestInit,
+          timeoutMs = 8000,
+        ): Promise<Response> => {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), timeoutMs);
+          try {
+            return await fetch(input, { ...init, signal: controller.signal });
+          } finally {
+            clearTimeout(timer);
+          }
         };
 
-        let activeAccess = savedAccess;
-        let me = activeAccess ? await verifyMe(activeAccess) : null;
+        const verifyMe = async (
+          token: string,
+        ): Promise<{ status: number; data: AuthMeResponse | null }> => {
+          try {
+            const res = await fetchWithTimeout(`${APP_CONFIG.apiUrl}/auth/me`, {
+              headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+            });
+            if (!res.ok) return { status: res.status, data: null };
+            const json = (await res.json()) as { data?: AuthMeResponse };
+            return { status: res.status, data: json?.data || null };
+          } catch {
+            return { status: 0, data: null };
+          }
+        };
+
+        const activeAccess = savedAccess;
+        const meResult = activeAccess ? await verifyMe(activeAccess) : { status: 0, data: null };
+        const me = meResult.data;
+
+        if (!me && activeAccess && (meResult.status === 0 || meResult.status >= 500)) {
+          // Network offline or transient server outage on startup: avoid false logout.
+          dispatch(setSessionRestored(true));
+          return;
+        }
 
         if (!me && savedRefresh) {
-          const refreshRes = await fetch(`${APP_CONFIG.apiUrl}/auth/refresh`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-            body: JSON.stringify({ refreshToken: savedRefresh }),
-          });
+          let refreshRes: Response;
+          try {
+            refreshRes = await fetchWithTimeout(`${APP_CONFIG.apiUrl}/auth/refresh`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+              body: JSON.stringify({ refreshToken: savedRefresh }),
+            });
+          } catch {
+            dispatch(setSessionRestored(true));
+            return;
+          }
           if (refreshRes.ok) {
             const parsed = (await refreshRes.json()) as { data?: AuthTokensResponse };
             if (
@@ -108,6 +141,19 @@ export function AppRootBootstrap({ children }: { children: React.ReactNode }) {
               return;
             }
           }
+          if (
+            refreshRes.status === 401 ||
+            refreshRes.status === 403 ||
+            refreshRes.ok
+          ) {
+            await secureTokenStorage.clearTokens();
+            dispatch(clearAuthSession());
+          }
+          dispatch(setSessionRestored(true));
+          return;
+        }
+
+        if (me && me.role !== 'CUSTOMER') {
           await secureTokenStorage.clearTokens();
           dispatch(clearAuthSession());
           dispatch(setSessionRestored(true));
@@ -148,8 +194,10 @@ export function AppRootBootstrap({ children }: { children: React.ReactNode }) {
                 permissions: me.permissions,
                 fullName: profile?.fullName,
                 phone: profile?.phone,
+                avatarUrl: profile?.avatarUrl,
                 vendorId: me.vendorId,
                 deliveryPartnerId: me.deliveryPartnerId,
+                hasPasswordConfigured: me.hasPasswordConfigured,
               },
             }),
           );

@@ -149,7 +149,7 @@ export function formatUserFriendlyErrorMessage(
     return 'Google sign-in was cancelled.';
   }
   if (
-    /redirect_uri_mismatch|invalid_client|unauthorized_client|Google OAuth|audience mismatch|authorization code or state|authorization code or token/i.test(
+    /redirect_uri_mismatch|invalid_client|unauthorized_client|Google OAuth|audience mismatch|authorization code or state|authorization code or token|custom uri scheme|invalid_request|org_internal|access_blocked/i.test(
       msg,
     )
   ) {
@@ -245,12 +245,21 @@ export function extractApiErrorMessage(err: unknown, fallback = 'Something went 
     return formatUserFriendlyErrorMessage(err.message, undefined, fallback);
   }
 
-  const obj = err as { status?: unknown; data?: BackendErrorData; error?: string; message?: string };
+  const obj = err as {
+    status?: unknown;
+    originalStatus?: number;
+    data?: BackendErrorData;
+    error?: string;
+    message?: string;
+  };
   const numericStatus = typeof obj.status === 'number' ? obj.status : undefined;
   if (obj.status === 'FETCH_ERROR' || obj.status === 'TIMEOUT_ERROR') {
     return 'Network error or server timeout. Please check your internet connection and try again.';
   }
   if (obj.status === 'PARSING_ERROR') {
+    if (typeof obj.originalStatus === 'number' && obj.originalStatus >= 502) {
+      return 'Our service is temporarily unavailable. Please try again in a moment.';
+    }
     return 'We received an unexpected response from the server. Please try again in a moment.';
   }
   if (obj.data && typeof obj.data === 'object') {

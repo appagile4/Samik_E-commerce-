@@ -3,6 +3,9 @@ import type {
   AuthMeResponse,
   AuthSessionItem,
   AuthTokensResponse,
+  CustomerDeletionEligibility,
+  DeleteAccountPayload,
+  DeleteAccountResponse,
   EmailOtpRequestResponse,
   EmailOtpVerifyResponse,
 } from '@/types/api';
@@ -266,6 +269,30 @@ export const authApi = baseApi.injectEndpoints({
         }
       },
     }),
+
+    getDeletionEligibility: builder.query<CustomerDeletionEligibility, void>({
+      query: () => '/auth/account/deletion-eligibility',
+      keepUnusedDataFor: 0,
+    }),
+
+    deleteAccount: builder.mutation<DeleteAccountResponse, DeleteAccountPayload>({
+      query: (body) => ({
+        url: '/auth/account/delete',
+        method: 'POST',
+        body,
+      }),
+      async onQueryStarted(_, { dispatch, queryFulfilled }) {
+        try {
+          await queryFulfilled;
+          disconnectRealtimeNotifications();
+          await secureTokenStorage.clearTokens();
+          dispatch(clearAuthSession());
+          dispatch(baseApi.util.resetApiState());
+        } catch {
+          // Leave active session intact when deletion is blocked or password is invalid.
+        }
+      },
+    }),
   }),
   overrideExisting: false,
 });
@@ -285,4 +312,6 @@ export const {
   useGetAuthSessionsQuery,
   useLogoutMutation,
   useLogoutAllMutation,
+  useLazyGetDeletionEligibilityQuery,
+  useDeleteAccountMutation,
 } = authApi;

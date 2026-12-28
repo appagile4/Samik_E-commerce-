@@ -18,19 +18,16 @@ import {
   User,
 } from 'lucide-react-native';
 import React, { useState } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useAppSelector } from '@/store/hooks';
 import { ShopixoButton } from '@/components/buttons/ShopixoButton';
+import { DeleteAccountModal } from '@/components/account/DeleteAccountModal';
 import { ScreenHeader } from '@/components/common/ScreenHeader';
 import { useToast } from '@/components/common/ToastHost';
 import { useLogoutAllMutation, useLogoutMutation } from '@/features/auth/authApi';
 import { selectCurrentUser, selectIsAuthenticated } from '@/features/auth/authSelectors';
-import {
-  useGetMyProfileQuery,
-  useRequestDeletionMutation,
-} from '@/features/customer/customerApi';
+import { useGetMyProfileQuery } from '@/features/customer/customerApi';
 import { useThemeTokens } from '@/theme/ThemeProvider';
-import { extractApiErrorMessage } from '@/utils/formatters';
 
 interface MenuRowProps {
   icon: React.ReactNode;
@@ -83,7 +80,6 @@ export default function AccountTabScreen() {
   const profileQuery = useGetMyProfileQuery(undefined, { skip: !isAuthenticated });
   const [logout, { isLoading: loggingOut }] = useLogoutMutation();
   const [logoutAll, { isLoading: loggingOutAll }] = useLogoutAllMutation();
-  const [requestDeletion, { isLoading: deleting }] = useRequestDeletionMutation();
 
   const profile = profileQuery.data;
   const displayName = profile?.fullName || authUser?.fullName || 'Samik Customer';
@@ -108,16 +104,6 @@ export default function AccountTabScreen() {
       }
     } catch {
       showToast('Signed out locally.', 'info');
-    }
-  };
-
-  const handleConfirmDelete = async () => {
-    try {
-      await requestDeletion().unwrap();
-      setDeleteConfirmOpen(false);
-      showToast('Account deletion request recorded with support.', 'info');
-    } catch (err) {
-      showToast(extractApiErrorMessage(err, 'Could not submit deletion request.'), 'error');
     }
   };
 
@@ -339,8 +325,8 @@ export default function AccountTabScreen() {
               />
               <MenuRow
                 icon={<Trash2 size={17} color={colors.danger} />}
-                title="Request Account Deletion"
-                subtitle="Submits soft deletion flag to Customer Compliance"
+                title="Delete Account"
+                subtitle="Permanently remove account & anonymize personal data"
                 onPress={() => setDeleteConfirmOpen(true)}
                 danger
               />
@@ -349,44 +335,11 @@ export default function AccountTabScreen() {
         ) : null}
       </ScrollView>
 
-      <Modal
+      <DeleteAccountModal
         visible={deleteConfirmOpen}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setDeleteConfirmOpen(false)}
-      >
-        <View style={styles.modalOverlay}>
-          <View
-            style={[
-              styles.modalBox,
-              { backgroundColor: colors.surface, borderRadius: radii.lg },
-            ]}
-          >
-            <Text style={[styles.modalTitle, { color: colors.text }]}>
-              Request Account Deletion?
-            </Text>
-            <Text style={[styles.modalBody, { color: colors.textSecondary }]}>
-              Samik will record your account deletion request while preserving any legally required
-              transaction or open dispute records.
-            </Text>
-            <View style={styles.modalRow}>
-              <ShopixoButton
-                title="Cancel"
-                variant="outline"
-                style={{ flex: 1 }}
-                onPress={() => setDeleteConfirmOpen(false)}
-              />
-              <ShopixoButton
-                title="Confirm Request"
-                variant="danger"
-                loading={deleting}
-                style={{ flex: 1 }}
-                onPress={() => void handleConfirmDelete()}
-              />
-            </View>
-          </View>
-        </View>
-      </Modal>
+        onClose={() => setDeleteConfirmOpen(false)}
+        onDeleted={() => router.replace('/auth/login')}
+      />
     </View>
   );
 }

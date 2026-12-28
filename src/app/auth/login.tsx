@@ -17,7 +17,6 @@ import { ShopixoButton } from '@/components/buttons/ShopixoButton';
 import { ScreenHeader } from '@/components/common/ScreenHeader';
 import { ShopixoInput } from '@/components/common/ShopixoInput';
 import { useToast } from '@/components/common/ToastHost';
-import { APP_CONFIG } from '@/constants/env';
 import {
   useLoginWithPasswordMutation,
   useRequestEmailOtpMutation,
@@ -37,6 +36,7 @@ export default function CustomerLoginScreen() {
   const [password, setPassword] = useState('');
   const [otp, setOtp] = useState('');
   const [otpRequested, setOtpRequested] = useState(false);
+  const [otpSentEmail, setOtpSentEmail] = useState<string | null>(null);
   const [resendCooldown, setResendCooldown] = useState(0);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -49,6 +49,16 @@ export default function CustomerLoginScreen() {
     const timer = setInterval(() => setResendCooldown((prev) => Math.max(0, prev - 1)), 1000);
     return () => clearInterval(timer);
   }, [resendCooldown]);
+
+  const handleEmailChange = (text: string) => {
+    setEmail(text);
+    setFormError(null);
+    if (otpRequested && text.trim().toLowerCase() !== otpSentEmail) {
+      setOtpRequested(false);
+      setOtp('');
+      setResendCooldown(0);
+    }
+  };
 
   const navigateAfterAuth = () => {
     if (params.redirect && params.redirect.startsWith('/')) {
@@ -91,6 +101,7 @@ export default function CustomerLoginScreen() {
     }
     try {
       await requestOtp({ email: cleanedEmail, purpose: 'EMAIL_AUTH' }).unwrap();
+      setOtpSentEmail(cleanedEmail);
       setOtpRequested(true);
       setResendCooldown(60);
       showToast('6-digit OTP sent to your email.', 'success');
@@ -228,7 +239,7 @@ export default function CustomerLoginScreen() {
             <ShopixoInput
               label="Email Address"
               value={email}
-              onChangeText={setEmail}
+              onChangeText={handleEmailChange}
               placeholder="you@example.com"
               keyboardType="email-address"
               autoCapitalize="none"
@@ -274,7 +285,11 @@ export default function CustomerLoginScreen() {
                     keyboardType="number-pad"
                     maxLength={6}
                     leftIcon={<KeyRound size={17} color={colors.textMuted} />}
-                    helperText="Check your inbox or spam folder for the verification code."
+                    helperText={
+                      otpSentEmail
+                        ? `Code sent to ${otpSentEmail}. Check your inbox or spam folder.`
+                        : 'Check your inbox or spam folder for the verification code.'
+                    }
                   />
                 ) : null}
 
@@ -335,8 +350,24 @@ export default function CustomerLoginScreen() {
               size="md"
               fullWidth
               icon={<ArrowRight size={16} color={colors.primary} />}
-              onPress={() => router.push('/auth/register')}
+              onPress={() =>
+                router.push(
+                  params.redirect
+                    ? { pathname: '/auth/register', params: { redirect: params.redirect } }
+                    : '/auth/register',
+                )
+              }
             />
+
+            <Pressable onPress={() => router.push('/policies')} style={{ paddingTop: 4 }}>
+              <Text style={{ color: colors.textMuted, fontSize: 11.5, textAlign: 'center', lineHeight: 17 }}>
+                By continuing, you agree to Samik&apos;s{' '}
+                <Text style={{ color: colors.primary, fontWeight: '700' }}>
+                  Terms, Return Policy &amp; Privacy Policy
+                </Text>
+                .
+              </Text>
+            </Pressable>
           </View>
         </ScrollView>
       </KeyboardAvoidingView>

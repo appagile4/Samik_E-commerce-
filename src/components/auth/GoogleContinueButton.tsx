@@ -45,6 +45,8 @@ export function GoogleContinueButton({
     androidClientId: APP_CONFIG.googleAndroidClientId || undefined,
     iosClientId: APP_CONFIG.googleIosClientId || undefined,
     scopes: ['openid', 'profile', 'email'],
+    shouldAutoExchangeCode: false,
+    selectAccount: true,
   });
 
   useEffect(() => {
@@ -56,7 +58,11 @@ export function GoogleContinueButton({
     }
 
     if (response.type === 'error') {
-      const rawErr = response.error?.message || response.params?.error_description || '';
+      const rawErr =
+        response.error?.message ||
+        response.params?.error_description ||
+        response.params?.error ||
+        '';
       const msg = formatUserFriendlyErrorMessage(
         rawErr,
         undefined,

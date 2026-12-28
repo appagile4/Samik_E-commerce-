@@ -22,10 +22,24 @@
       }
     },
     "preview": {
-      "distribution": "internal"
+      "distribution": "internal",
+      "env": {
+        "EXPO_PUBLIC_API_URL": "https://api.samikshopping.com/api/v1",
+        "EXPO_PUBLIC_SOCKET_URL": "https://api.samikshopping.com",
+        "EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID": "925985558060-4t0q9blo79pi6u0ob1r1n888dsp00v84.apps.googleusercontent.com",
+        "EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID": "925985558060-6d9d85773ph2bm5b79ac1vaqj00i93d0.apps.googleusercontent.com",
+        "EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID": "925985558060-793sm3iqsuqhi7j8od9j0dk2garalq1v.apps.googleusercontent.com"
+      }
     },
     "production": {
-      "autoIncrement": true
+      "autoIncrement": true,
+      "env": {
+        "EXPO_PUBLIC_API_URL": "https://api.samikshopping.com/api/v1",
+        "EXPO_PUBLIC_SOCKET_URL": "https://api.samikshopping.com",
+        "EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID": "925985558060-4t0q9blo79pi6u0ob1r1n888dsp00v84.apps.googleusercontent.com",
+        "EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID": "925985558060-6d9d85773ph2bm5b79ac1vaqj00i93d0.apps.googleusercontent.com",
+        "EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID": "925985558060-793sm3iqsuqhi7j8od9j0dk2garalq1v.apps.googleusercontent.com"
+      }
     }
   },
   "submit": {

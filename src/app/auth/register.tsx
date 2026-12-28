@@ -33,7 +33,18 @@ export default function CustomerRegisterScreen() {
   const { colors, radii, shadows } = useThemeTokens();
   const { showToast } = useToast();
   const insets = useSafeAreaInsets();
-  const params = useLocalSearchParams<{ email?: string; registrationToken?: string }>();
+  const params = useLocalSearchParams<{
+    email?: string;
+    registrationToken?: string;
+    redirect?: string;
+  }>();
+  const navigateAfterAuth = () => {
+    if (params.redirect && params.redirect.startsWith('/')) {
+      router.replace(params.redirect as never);
+    } else {
+      router.replace('/(tabs)');
+    }
+  };
 
   const [step, setStep] = useState<'EMAIL' | 'OTP' | 'DETAILS'>(
     params.registrationToken ? 'DETAILS' : 'EMAIL',
@@ -91,7 +102,7 @@ export default function CustomerRegisterScreen() {
 
       if ('status' in res && res.status === 'AUTHENTICATED') {
         showToast('Account already exists. Signed you in!', 'success');
-        router.replace('/(tabs)');
+        navigateAfterAuth();
         return;
       }
       if ('status' in res && res.status === 'REGISTRATION_REQUIRED') {
@@ -134,7 +145,7 @@ export default function CustomerRegisterScreen() {
         confirmPassword,
       }).unwrap();
       showToast('Account created! Welcome to Samik.', 'success');
-      router.replace('/(tabs)');
+      navigateAfterAuth();
     } catch (err) {
       setErrorMsg(extractApiErrorMessage(err, 'Registration failed.'));
     }
@@ -323,14 +334,33 @@ export default function CustomerRegisterScreen() {
             </View>
 
             <GoogleContinueButton
-              onSuccess={() => router.replace('/(tabs)')}
+              onSuccess={navigateAfterAuth}
               onError={(msg) => setErrorMsg(msg)}
             />
 
-            <Pressable onPress={() => router.replace('/auth/login')} style={styles.switchLink}>
+            <Pressable
+              onPress={() =>
+                router.replace(
+                  params.redirect
+                    ? { pathname: '/auth/login', params: { redirect: params.redirect } }
+                    : '/auth/login',
+                )
+              }
+              style={styles.switchLink}
+            >
               <Text style={[styles.switchText, { color: colors.textSecondary }]}>
                 Already have an account?{' '}
                 <Text style={{ color: colors.primary, fontWeight: '800' }}>Sign In</Text>
+              </Text>
+            </Pressable>
+
+            <Pressable onPress={() => router.push('/policies')} style={{ paddingTop: 2 }}>
+              <Text style={{ color: colors.textMuted, fontSize: 11.5, textAlign: 'center', lineHeight: 17 }}>
+                By registering, you agree to Samik&apos;s{' '}
+                <Text style={{ color: colors.primary, fontWeight: '700' }}>
+                  Terms, Return Policy &amp; Privacy Policy
+                </Text>
+                .
               </Text>
             </Pressable>
           </View>

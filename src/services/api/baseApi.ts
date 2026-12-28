@@ -150,6 +150,7 @@ const baseQueryWithEnvelopeAndReauth: BaseQueryFn<
     !isAuthEndpoint &&
     result.error &&
     (errData === 'ACCOUNT_SUSPENDED' ||
+      errData === 'ACCOUNT_DELETED' ||
       errData === 'SESSION_ROLE_CHANGED' ||
       errData === 'SESSION_INVALIDATED')
   ) {
