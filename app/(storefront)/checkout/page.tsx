@@ -15,6 +15,7 @@ import { Input } from '@/components/ui/Input';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { apiRequest, ApiClientError } from '@/lib/api-client';
 import type { CheckoutQuoteResponse, CustomerAddress } from '@/lib/types';
+import { openPaymentGateway } from '@/lib/payment-gateway';
 import { formatNpr, resolveDeliveryHubFromPinCode } from '@/lib/utils';
 import {
   formatAddressTypeLabel,
@@ -151,6 +152,7 @@ function CheckoutPageContent() {
             provider: paymentMethod,
           }).unwrap();
           const pId = payInit.paymentId || payInit.id;
+          if (openPaymentGateway({ ...payInit, paymentId: pId })) return;
           if (pId) {
             router.push(`/checkout/payment/${encodeURIComponent(pId)}`);
             return;

@@ -202,7 +202,19 @@ let inFlightRefreshPromise: Promise<{
   user?: unknown;
 } | null> | null = null;
 
-export async function refreshAuthSession<TUser = unknown>(): Promise<{
+/** Only one tab may refresh at a time: a refresh token works once, and reusing it ends the session. */
+async function withRefreshLock<T>(task: () => Promise<T>): Promise<T> {
+  if (typeof navigator !== 'undefined' && navigator.locks) {
+    return navigator.locks.request('shopixo_auth_refresh', task) as Promise<T>;
+  }
+  return task();
+}
+
+/**
+ * @param rejectedAccessToken the token the server just refused. When another tab has replaced it in
+ * the meantime, the new one is returned without refreshing again.
+ */
+export async function refreshAuthSession<TUser = unknown>(rejectedAccessToken?: string): Promise<{
   accessToken: string;
   refreshToken: string;
   user?: TUser;
@@ -215,11 +227,14 @@ export async function refreshAuthSession<TUser = unknown>(): Promise<{
     } | null>;
   }
 
-  const current = getStoredTokens();
-  if (!current?.refreshToken) return null;
+  if (!getStoredTokens()?.refreshToken) return null;
 
-  inFlightRefreshPromise = (async () => {
+  inFlightRefreshPromise = withRefreshLock(async () => {
     try {
+      const current = getStoredTokens();
+      if (!current?.refreshToken) return null;
+      if (rejectedAccessToken && current.accessToken !== rejectedAccessToken) return current;
+
       const res = await fetch(`${API_BASE_URL}/auth/refresh`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -227,6 +242,9 @@ export async function refreshAuthSession<TUser = unknown>(): Promise<{
       });
       if (!res.ok) {
         if (res.status === 401 || res.status === 403) {
+          // Browsers without locks: another tab may have refreshed while we were waiting
+          const latest = getStoredTokens();
+          if (latest && latest.refreshToken !== current.refreshToken) return latest;
           setStoredTokens(null);
           if (typeof window !== 'undefined') {
             window.localStorage.removeItem('shopixo_auth_user');
@@ -254,7 +272,7 @@ export async function refreshAuthSession<TUser = unknown>(): Promise<{
     } finally {
       inFlightRefreshPromise = null;
     }
-  })();
+  });
 
   return inFlightRefreshPromise as Promise<{
     accessToken: string;
@@ -263,8 +281,8 @@ export async function refreshAuthSession<TUser = unknown>(): Promise<{
   } | null>;
 }
 
-async function refreshSessionTokens(): Promise<StoredTokens | null> {
-  const refreshed = await refreshAuthSession();
+async function refreshSessionTokens(rejectedAccessToken?: string): Promise<StoredTokens | null> {
+  const refreshed = await refreshAuthSession(rejectedAccessToken);
   return refreshed ? { accessToken: refreshed.accessToken, refreshToken: refreshed.refreshToken } : null;
 }
 
@@ -314,7 +332,7 @@ export async function apiRequest<T>(
     options.retryOn401 !== false &&
     !skipRefreshForCredentialError
   ) {
-    const refreshed = await refreshSessionTokens();
+    const refreshed = await refreshSessionTokens(tokens?.accessToken);
     if (refreshed) {
       return apiRequest<T>(path, { ...options, retryOn401: false });
     }

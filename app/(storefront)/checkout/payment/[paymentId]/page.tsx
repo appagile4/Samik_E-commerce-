@@ -14,9 +14,11 @@ import { Skeleton } from '@/components/ui/Skeleton';
 import {
   useGetActiveGatewaysQuery,
   useGetPaymentDetailQuery,
+  useInitiatePaymentMutation,
   useRetryPaymentMutation,
   useVerifyPaymentMutation,
 } from '@/store/platformApi';
+import { openPaymentGateway } from '@/lib/payment-gateway';
 import { formatNpr } from '@/lib/utils';
 
 function CheckoutPaymentSessionContent() {
@@ -27,6 +29,7 @@ function CheckoutPaymentSessionContent() {
   const detailQuery = useGetPaymentDetailQuery(paymentId, { skip: !paymentId });
   const gatewaysQuery = useGetActiveGatewaysQuery();
   const [retryPayment, { isLoading: retrying }] = useRetryPaymentMutation();
+  const [initiatePayment, { isLoading: opening }] = useInitiatePaymentMutation();
   const [verifyPayment, { isLoading: verifying }] = useVerifyPaymentMutation();
 
   const [retryMethod, setRetryMethod] = useState('KHALTI');
@@ -98,17 +101,39 @@ function CheckoutPaymentSessionContent() {
     }
   };
 
+  const handleContinue = async () => {
+    if (!payment.order) return;
+    setFeedback(null);
+    try {
+      const res = await initiatePayment({
+        orderId: payment.order.id,
+        provider: payment.provider,
+      }).unwrap();
+      if (!openPaymentGateway({ ...res, paymentId: res.paymentId || payment.id })) {
+        setFeedback({
+          type: 'err',
+          msg: 'This payment method cannot be opened on the website. Please choose another one.',
+        });
+      }
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        msg:
+          (err as { data?: { message?: string } })?.data?.message ||
+          'Unable to open the payment page right now. Please try again.',
+      });
+    }
+  };
+
   const handleRetry = async () => {
     setFeedback(null);
     try {
       const res = await retryPayment({ paymentId: payment.id, provider: retryMethod }).unwrap();
+      if (openPaymentGateway(res)) return;
       setFeedback({
-        type: 'ok',
-        msg: `Retry attempt #${res.attemptNumber} initiated via ${res.provider}.`,
+        type: 'err',
+        msg: 'This payment method cannot be opened on the website. Please choose another one.',
       });
-      if (res.redirectUrl) {
-        window.open(res.redirectUrl, '_blank', 'noopener,noreferrer');
-      }
       void detailQuery.refetch();
     } catch (err) {
       const msg =
@@ -165,6 +190,12 @@ function CheckoutPaymentSessionContent() {
                 {formatNpr(payment.amount)}
               </span>
             </div>
+
+            {!isPaid && payment.order?.status !== 'CANCELLED' && (
+              <Button fullWidth loading={opening} onClick={() => void handleContinue()}>
+                <CreditCard className="h-4 w-4" /> Pay {formatNpr(payment.amount)} now
+              </Button>
+            )}
 
             {!isPaid && (
               <form onSubmit={handleVerify} className="space-y-3 border-t border-[var(--border-hairline)] pt-4">

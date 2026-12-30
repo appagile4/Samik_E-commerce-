@@ -34,7 +34,6 @@ import {
   useGetAdminSupportStaffQuery,
   useGetAdminSupportTicketDetailQuery,
   useGetAdminSupportTicketsQuery,
-  useLazyGetAdminSupportStaffPasswordQuery,
   useOverrideAssignTicketMutation,
   useResendSupportInviteMutation,
   useReviewInvestigationMutation,
@@ -118,8 +117,6 @@ export function AdminSupportManagementSection() {
   const [sendActivationInstead, setSendActivationInstead] = useState(false);
 
   // Staff password view & change state
-  const [revealedPasswords, setRevealedPasswords] = useState<Record<string, string>>({});
-  const [loadingPasswordUserId, setLoadingPasswordUserId] = useState<string | null>(null);
   const [copiedUserKey, setCopiedUserKey] = useState<string | null>(null);
   const [newStaffPassword, setNewStaffPassword] = useState('');
   const [showNewStaffPassword, setShowNewStaffPassword] = useState(false);
@@ -189,7 +186,6 @@ export function AdminSupportManagementSection() {
   const [createStaff, createStaffState] = useCreateAdminSupportStaffMutation();
   const [updateStaff] = useUpdateAdminSupportStaffMutation();
   const [resendInvite] = useResendSupportInviteMutation();
-  const [fetchStaffPassword] = useLazyGetAdminSupportStaffPasswordQuery();
   const [updateStaffPassword, updateStaffPwState] = useUpdateAdminSupportStaffPasswordMutation();
   const [upsertDept] = useUpsertAdminSupportDepartmentMutation();
   const [upsertRole] = useUpsertAdminSupportRoleMutation();
@@ -221,34 +217,6 @@ export function AdminSupportManagementSection() {
       .filter((p) => p.key.startsWith(prefix))
       .map((p) => p.key);
     setSelectedPerms(Array.from(new Set([...base, ...deptKeys])));
-  };
-
-  const handleToggleRevealPassword = async (userId: string) => {
-    if (revealedPasswords[userId] !== undefined) {
-      setRevealedPasswords((prev) => {
-        const next = { ...prev };
-        delete next[userId];
-        return next;
-      });
-      return;
-    }
-    setLoadingPasswordUserId(userId);
-    try {
-      const res = await fetchStaffPassword(userId, false).unwrap();
-      if (res.password) {
-        setRevealedPasswords((prev) => ({ ...prev, [userId]: res.password as string }));
-      } else {
-        notify(
-          res.hasPassword
-            ? 'Legacy account password hash cannot be decrypted. Set a new password below to view & sync it.'
-            : 'No password has been set yet (account is awaiting activation or password assignment).',
-        );
-      }
-    } catch (err) {
-      notify((err as { data?: { message?: string } })?.data?.message || 'Could not load password');
-    } finally {
-      setLoadingPasswordUserId(null);
-    }
   };
 
   const handleCopyText = async (value: string, key: string) => {
@@ -284,12 +252,6 @@ export function AdminSupportManagementSection() {
         internalNotes: internalNotes || undefined,
         password: trimmedPassword || undefined,
       }).unwrap()) as { message?: string; profile?: { userId?: string } };
-      if (createdRes?.profile?.userId && trimmedPassword) {
-        setRevealedPasswords((prev) => ({
-          ...prev,
-          [createdRes.profile!.userId!]: trimmedPassword,
-        }));
-      }
       setFullName('');
       setEmployeeId('');
       setEmail('');
@@ -528,46 +490,9 @@ export function AdminSupportManagementSection() {
                             {s.activeTicketCount}/{s.maxActiveTickets}
                           </td>
                           <td className="py-2.5 pr-3">
-                            <div className="flex items-center gap-1.5">
-                              {revealedPasswords[s.userId] ? (
-                                <span className="font-mono text-[11px] bg-[#F1F5F9] px-1.5 py-0.5 rounded border border-[#E2E8F0] text-[#0F172A]">
-                                  {revealedPasswords[s.userId]}
-                                </span>
-                              ) : (
-                                <span className="font-mono text-[11px] text-[#64748B]">
-                                  {s.hasPassword ? '••••••••' : 'Not set'}
-                                </span>
-                              )}
-                              {s.hasPassword ? (
-                                <button
-                                  type="button"
-                                  onClick={() => void handleToggleRevealPassword(s.userId)}
-                                  disabled={loadingPasswordUserId === s.userId}
-                                  title={revealedPasswords[s.userId] ? 'Hide password' : 'View password'}
-                                  className="rounded p-1 hover:bg-[#F1F5F9] text-[#475569] disabled:opacity-50"
-                                >
-                                  {revealedPasswords[s.userId] ? (
-                                    <EyeOff className="h-3.5 w-3.5" />
-                                  ) : (
-                                    <Eye className="h-3.5 w-3.5" />
-                                  )}
-                                </button>
-                              ) : null}
-                              {revealedPasswords[s.userId] ? (
-                                <button
-                                  type="button"
-                                  onClick={() => void handleCopyText(revealedPasswords[s.userId], `row-${s.userId}`)}
-                                  title="Copy password"
-                                  className="rounded p-1 hover:bg-[#F1F5F9] text-[#0049C9]"
-                                >
-                                  {copiedUserKey === `row-${s.userId}` ? (
-                                    <Check className="h-3.5 w-3.5 text-emerald-600" />
-                                  ) : (
-                                    <Copy className="h-3.5 w-3.5" />
-                                  )}
-                                </button>
-                              ) : null}
-                            </div>
+                            <span className="text-[11px] text-[#64748B]">
+                              {s.hasPassword ? 'Set' : 'Not set'}
+                            </span>
                           </td>
                           <td className="py-2.5 pr-3">
                             <Badge
@@ -730,11 +655,6 @@ export function AdminSupportManagementSection() {
                       variant="outline"
                       onClick={async () => {
                         await resendInvite(selectedStaffId).unwrap();
-                        setRevealedPasswords((prev) => {
-                          const next = { ...prev };
-                          delete next[selectedStaffId];
-                          return next;
-                        });
                         notify('Fresh expiring activation invite emailed.');
                       }}
                     >
@@ -756,52 +676,12 @@ export function AdminSupportManagementSection() {
 
                     <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-2">
                       <div className="min-w-0 flex-1">
-                        <p className="text-[10px] font-bold uppercase text-[#64748B]">Current Password</p>
+                        <p className="text-[10px] font-bold uppercase text-[#64748B]">Password status</p>
                         <p className="font-mono text-xs font-semibold text-[#0F172A] break-all">
-                          {revealedPasswords[selectedStaffId]
-                            ? revealedPasswords[selectedStaffId]
-                            : (staffDetailQuery.data.passwordStatus as { hasPassword?: boolean })?.hasPassword
-                              ? '••••••••••••'
-                              : 'Not set (pending activation)'}
+                          {(staffDetailQuery.data.passwordStatus as { hasPassword?: boolean })?.hasPassword
+                ? 'Set (hidden, change it below if forgotten)'
+                            : 'Not set (pending activation)'}
                         </p>
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          type="button"
-                          disabled={loadingPasswordUserId === selectedStaffId}
-                          onClick={() => void handleToggleRevealPassword(selectedStaffId)}
-                        >
-                          {revealedPasswords[selectedStaffId] ? (
-                            <>
-                              <EyeOff className="h-3.5 w-3.5" /> Hide
-                            </>
-                          ) : (
-                            <>
-                              <Eye className="h-3.5 w-3.5" /> View Password
-                            </>
-                          )}
-                        </Button>
-                        {revealedPasswords[selectedStaffId] ? (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            type="button"
-                            onClick={() =>
-                              void handleCopyText(
-                                revealedPasswords[selectedStaffId],
-                                `detail-${selectedStaffId}`,
-                              )
-                            }
-                          >
-                            {copiedUserKey === `detail-${selectedStaffId}` ? (
-                              <Check className="h-3.5 w-3.5 text-emerald-600" />
-                            ) : (
-                              <Copy className="h-3.5 w-3.5" />
-                            )}
-                          </Button>
-                        ) : null}
                       </div>
                     </div>
 
@@ -858,10 +738,6 @@ export function AdminSupportManagementSection() {
                                 password: nextPw,
                                 revokeSessions: revokeSessionsOnPwChange,
                               }).unwrap();
-                              setRevealedPasswords((prev) => ({
-                                ...prev,
-                                [selectedStaffId]: nextPw,
-                              }));
                               setNewStaffPassword('');
                               notify('Support staff password updated cleanly.');
                             } catch (err) {
@@ -907,7 +783,7 @@ export function AdminSupportManagementSection() {
         <Card>
           <CardHeader
             title="Provision New Support Staff Account"
-            subtitle="Set an initial password directly so the employee can log in immediately (Super Admin can view & update passwords anytime), or optionally send a 48-hour activation link."
+            subtitle="Set an initial password directly so the employee can log in immediately (Super Admin can change it anytime), or optionally send a 48-hour activation link."
           />
           <CardBody>
             <form onSubmit={handleCreateStaff} className="space-y-4">
@@ -1016,7 +892,7 @@ export function AdminSupportManagementSection() {
                       Set Login Password
                     </p>
                     <p className="text-[11px] text-[#64748B]">
-                      Minimum 8 characters. Encrypted safely for Super Admin retrieval &amp; direct password rotation.
+                      Minimum 8 characters. It cannot be viewed again after saving, so share it with the employee now.
                     </p>
                   </div>
                   <label className="flex items-center gap-2 text-[11px] font-semibold text-[#334155] cursor-pointer">

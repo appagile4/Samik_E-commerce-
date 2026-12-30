@@ -138,6 +138,12 @@ export default function SellerShipmentsPage() {
                   ) : (
                     <p className="text-[#64748B]">Dispatch queued</p>
                   )}
+                  {s.returnHandoverOtp && (
+                    <p className="rounded-lg border border-[#BCE5DF] bg-[#EFFAF8] px-2.5 py-1.5 text-[#0F766E]">
+                      Return code: <strong className="font-mono">{s.returnHandoverOtp}</strong>. Give
+                      it to the rider only after you receive the returned parcel.
+                    </p>
+                  )}
                   {!s.pickupOtpVerifiedBySeller &&
                     s.assignedPartnerId &&
                     ['ASSIGNED', 'ACCEPTED', 'ARRIVING_AT_PICKUP', 'REACHED_PICKUP'].includes(

@@ -145,12 +145,13 @@ export default function SellerOnboardingWizardPage() {
       portalTitle="Samik Seller Hub"
       portalBadge="12-Step Seller Onboarding"
       navItems={SELLER_PORTAL_NAV}
+      signInHref="/seller/login"
     >
       <div className="mx-auto max-w-5xl space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <h1 className="text-2xl font-extrabold text-[#0F172A]">
-              Become a Seller Â· Onboarding Wizard
+              Become a Seller · Onboarding Wizard
             </h1>
             <p className="text-xs text-[var(--ink-secondary)]">
               Complete dual OTP verification, business KYC, bank encryption & policy agreements.
@@ -168,7 +169,7 @@ export default function SellerOnboardingWizardPage() {
                       : 'blue'
                 }
               >
-                {bundle.account.status} Â· {bundle.completionPercentage}% COMPLETE
+                {bundle.account.status} · {bundle.completionPercentage}% COMPLETE
               </Badge>
             </div>
           )}
@@ -302,7 +303,7 @@ export default function SellerOnboardingWizardPage() {
                 Complete Both Email & Mobile OTP Verifications First
               </p>
               <p className="text-xs text-[var(--ink-secondary)]">
-                Email verified: {bundle.verification.emailVerified ? 'Yes' : 'No'} Â· Mobile verified:{' '}
+                Email verified: {bundle.verification.emailVerified ? 'Yes' : 'No'} · Mobile verified:{' '}
                 {bundle.verification.mobileVerified ? 'Yes' : 'No'}
               </p>
               <div className="flex justify-center gap-3">

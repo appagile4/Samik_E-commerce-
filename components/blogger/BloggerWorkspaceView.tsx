@@ -28,6 +28,9 @@ import { useAppContext } from '@/components/providers/AppProviders';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Card, CardBody, CardHeader } from '@/components/ui/Card';
+import { EmptyState } from '@/components/ui/EmptyState';
+import { ErrorState } from '@/components/ui/ErrorState';
+import { Skeleton } from '@/components/ui/Skeleton';
 import { apiRequest, ApiClientError } from '@/lib/api-client';
 import {
   useGetBlogMediaLibraryQuery,
@@ -52,8 +55,18 @@ type TabKey =
   | 'PROFILE'
   | 'SECURITY';
 
+const EMPTY_LIST_TITLES: Partial<Record<TabKey, string>> = {
+  DRAFTS: 'No drafts or revisions',
+  SUBMITTED: 'No submitted articles',
+  PENDING_REVIEW: 'Nothing is waiting for review',
+  PUBLISHED: 'No published articles yet',
+  REJECTED: 'No rejected articles',
+  SCHEDULED: 'No scheduled articles',
+  FEEDBACK: 'No editorial feedback yet',
+};
+
 export function BloggerWorkspaceView() {
-  const { user, logout } = useAppContext();
+  const { user, logout, setSession } = useAppContext();
   const perms = useMemo(() => new Set(user?.permissions ?? []), [user?.permissions]);
   const hasPerm = (p: string) => perms.has(p);
 
@@ -74,6 +87,8 @@ export function BloggerWorkspaceView() {
   const [search, setSearch] = useState('');
   const [curPass, setCurPass] = useState('');
   const [newPass, setNewPass] = useState('');
+  const [confirmPass, setConfirmPass] = useState('');
+  const [secBusy, setSecBusy] = useState(false);
   const [secMsg, setSecMsg] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
 
   const viewParam =
@@ -89,7 +104,9 @@ export function BloggerWorkspaceView() {
               ? 'REJECTED'
               : tab === 'SCHEDULED'
                 ? 'SCHEDULED'
-                : 'MY';
+                : tab === 'FEEDBACK'
+                  ? 'FEEDBACK'
+                  : 'MY';
 
   const overviewQuery = useGetBlogWorkspaceOverviewQuery(undefined, { pollingInterval: 30_000 });
   const articlesQuery = useGetBlogWorkspaceArticlesQuery(
@@ -133,13 +150,32 @@ export function BloggerWorkspaceView() {
   const handlePasswordChange = async (e: React.FormEvent) => {
     e.preventDefault();
     setSecMsg(null);
+    if (newPass !== confirmPass) {
+      setSecMsg({ type: 'error', text: 'The two new passwords do not match.' });
+      return;
+    }
+    setSecBusy(true);
     try {
-      await apiRequest('/auth/password/change', {
+      const res = await apiRequest<{
+        accessToken?: string;
+        refreshToken?: string;
+        user?: NonNullable<typeof user>;
+      }>('/auth/password/change', {
         method: 'POST',
-        body: JSON.stringify({ currentPassword: curPass, newPassword: newPass }),
+        body: JSON.stringify({
+          currentPassword: curPass,
+          password: newPass,
+          confirmPassword: confirmPass,
+        }),
       });
+      // Changing the password ends every session, this browser continues on the new one
+      const nextUser = res.user ?? user;
+      if (res.accessToken && res.refreshToken && nextUser) {
+        setSession(res.accessToken, res.refreshToken, nextUser);
+      }
       setCurPass('');
       setNewPass('');
+      setConfirmPass('');
       setSecMsg({ type: 'success', text: 'Your password has been updated.' });
     } catch (err) {
       setSecMsg({
@@ -149,6 +185,8 @@ export function BloggerWorkspaceView() {
             ? err.message
             : 'Unable to update your password right now. Please try again.',
       });
+    } finally {
+      setSecBusy(false);
     }
   };
 
@@ -309,6 +347,25 @@ export function BloggerWorkspaceView() {
                   className="flex-1 rounded-xl border border-[#CBD5E1] px-3.5 py-2 text-xs bg-white"
                 />
               </div>
+              {articlesQuery.isLoading && <Skeleton className="h-40 w-full" />}
+              {articlesQuery.isError && (
+                <ErrorState
+                  title="Unable to load articles"
+                  message="Please check your connection and try again."
+                  onRetry={() => void articlesQuery.refetch()}
+                />
+              )}
+              {articlesQuery.isSuccess && articles.length === 0 && (
+                <EmptyState
+                  icon={BookOpen}
+                  title={search ? 'No articles match your search' : EMPTY_LIST_TITLES[tab] || 'No articles yet'}
+                  description={
+                    tab === 'FEEDBACK'
+                      ? 'Comments from editors on your articles will appear here.'
+                      : 'Articles will appear here once there are any in this list.'
+                  }
+                />
+              )}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 {articles.map((art) => (
                   <Card key={art._id}>
@@ -439,7 +496,16 @@ export function BloggerWorkspaceView() {
                     placeholder="New strong password"
                     className="w-full rounded-xl border px-3 py-2 text-sm"
                   />
-                  <Button type="submit" variant="primary">
+                  <input
+                    type="password"
+                    required
+                    minLength={8}
+                    value={confirmPass}
+                    onChange={(e) => setConfirmPass(e.target.value)}
+                    placeholder="Repeat new password"
+                    className="w-full rounded-xl border px-3 py-2 text-sm"
+                  />
+                  <Button type="submit" variant="primary" loading={secBusy}>
                     <Shield className="h-4 w-4" /> Update Password
                   </Button>
                 </form>

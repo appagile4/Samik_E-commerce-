@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { Suspense, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { LifeBuoy, MessageSquare, ShieldAlert } from 'lucide-react';
 import { PortalShell, type PortalNavItem } from '@/components/layout/PortalShell';
@@ -24,7 +25,16 @@ const SUPPORT_NAV: PortalNavItem[] = [
 ];
 
 export default function SupportCenterPage() {
+  return (
+    <Suspense fallback={null}>
+      <SupportCenterContent />
+    </Suspense>
+  );
+}
+
+function SupportCenterContent() {
   const { user } = useAppContext();
+  const linkedTicketId = useSearchParams().get('ticket');
 
   const [category, setCategory] = useState('ORDER_NOT_RECEIVED');
   const [subject, setSubject] = useState('');
@@ -53,13 +63,22 @@ export default function SupportCenterPage() {
     queryFn: () => apiRequest<SupportTicketItem[]>('/support/tickets/my'),
   });
 
+  const linkedTicketQuery = useQuery({
+    queryKey: ['linked-support-ticket', user?.id ?? 'anon', linkedTicketId],
+    enabled: Boolean(user && linkedTicketId),
+    queryFn: () =>
+      apiRequest<SupportTicketItem>(
+        `/support/tickets/${encodeURIComponent(linkedTicketId as string)}`,
+      ),
+  });
+
   const isStaff =
     user?.role === 'SUPER_ADMIN' ||
     user?.role === 'SUPPORT_MANAGER' ||
     user?.role === 'SUPPORT_AGENT';
 
   const myTickets = myTicketsQuery.data ?? [];
-  const activeTicket = selectedTicket ?? myTickets[0] ?? null;
+  const activeTicket = selectedTicket ?? linkedTicketQuery.data ?? myTickets[0] ?? null;
 
   const handleLoadTicket = async (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -117,6 +136,13 @@ export default function SupportCenterPage() {
             </p>
           </div>
 
+          {linkedTicketQuery.isError && (
+            <ErrorState
+              title="Could not open that ticket"
+              message={(linkedTicketQuery.error as Error).message}
+              onRetry={() => void linkedTicketQuery.refetch()}
+            />
+          )}
           {errMsg && <ErrorState title="Could not complete support request" message={errMsg} />}
           {msg && (
             <div className="rounded border border-[#bce5df] bg-[var(--trust-emerald-soft)] px-4 py-2.5 text-xs font-semibold text-[var(--trust-emerald)]">

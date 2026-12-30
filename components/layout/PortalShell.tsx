@@ -21,11 +21,13 @@ export function PortalShell({
   portalBadge,
   navItems,
   children,
+  signInHref = '/auth',
 }: {
   portalTitle: string;
   portalBadge: string;
   navItems: PortalNavItem[];
   children: React.ReactNode;
+  signInHref?: string;
 }) {
   const pathname = usePathname();
   const { user, logout } = useAppContext();
@@ -138,7 +140,7 @@ export function PortalShell({
               </>
             ) : (
               <Link
-                href="/auth"
+                href={signInHref}
                 className="rounded bg-[#0049C9] px-3 py-1.5 font-semibold text-white hover:bg-[#00389E]"
               >
                 Sign In

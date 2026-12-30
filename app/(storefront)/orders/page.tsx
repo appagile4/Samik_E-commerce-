@@ -78,6 +78,8 @@ interface CustomerSuborderTrackingItem {
   handoverConfirmedAt?: string;
   handoverIssueReason?: string;
   canConfirmHandover?: boolean;
+  /** Only sent while the parcel is on its way */
+  deliveryOtp?: string | null;
   liveLocation?: { lat?: number; lng?: number; latitude?: number; longitude?: number } | null;
 }
 
@@ -128,6 +130,18 @@ function StorefrontOrderTrackingRow({
                 : ''}
             </span>
           )}
+        </div>
+      )}
+
+      {tracking?.deliveryOtp && (
+        <div className="rounded border border-[#0049C9] bg-blue-50 px-3 py-2 text-xs text-[#0F172A]">
+          Delivery code:{' '}
+          <strong className="font-mono text-base tracking-widest text-[#0049C9]">
+            {tracking.deliveryOtp}
+          </strong>
+          <p className="mt-0.5 text-[11px] text-[#475569]">
+            Tell the rider this code only when you have your parcel in hand.
+          </p>
         </div>
       )}
 
@@ -191,6 +205,11 @@ function StorefrontOrderLiveCardWrapper({
   return <>{children(trackingMap)}</>;
 }
 
+// Kept outside the component so React calls it once, not after every refresh
+function scrollToOnMount(el: HTMLElement | null) {
+  el?.scrollIntoView({ block: 'start' });
+}
+
 function OrdersContent() {
   const router = useRouter();
   const { user } = useAppContext();
@@ -198,6 +217,8 @@ function OrdersContent() {
   const params = useSearchParams();
   const createdOrderNum = params.get('created');
   const paymentNotice = params.get('payment_notice');
+  const linkedOrderId = params.get('order');
+  const linkedReturnId = params.get('return');
 
   const [handoverIssueTarget, setHandoverIssueTarget] = useState<{
     orderId: string;
@@ -254,6 +275,14 @@ function OrdersContent() {
     const rec = p as { id: string; orderId: string; status: string };
     paymentByOrderId.set(rec.orderId, rec);
   }
+
+  const linkedOrder = (ordersQuery.data ?? []).find(
+    (o) =>
+      o.id === linkedOrderId ||
+      o.orderNumber === linkedOrderId ||
+      o.suborders.some((s) => s.id === linkedOrderId),
+  );
+  const visibleOrders = linkedOrder ? [linkedOrder] : (ordersQuery.data ?? []);
 
   const activePolicy = (policiesQuery.data ?? [])[0] as
     | { returnWindowDays?: number; allowedReasons?: string[] }
@@ -314,7 +343,17 @@ function OrdersContent() {
         />
       ) : (
         <div className="space-y-4">
-          {ordersQuery.data.map((order) => {
+          {linkedOrder && ordersQuery.data.length > 1 && (
+            <Button variant="outline" size="sm" onClick={() => router.replace('/orders')}>
+              Show all orders
+            </Button>
+          )}
+          {linkedOrderId && !linkedOrder && (
+            <p className="text-xs text-[var(--ink-secondary)]">
+              That order was not found in this account. Here are all your orders.
+            </p>
+          )}
+          {visibleOrders.map((order) => {
             const linkedPayment = paymentByOrderId.get(order.id);
             const canRetryPayment =
               order.paymentMethod !== 'COD' &&
@@ -527,7 +566,13 @@ function OrdersContent() {
       )}
 
       {/* Returns & Replacement Tracking */}
+      {linkedReturnId && myReturnsQuery.isSuccess && !myReturnsQuery.data?.returns?.length && (
+        <p className="text-xs text-[var(--ink-secondary)]">You have no return requests.</p>
+      )}
       {(myReturnsQuery.data?.returns?.length ?? 0) > 0 && (
+        <div
+          ref={linkedReturnId ? scrollToOnMount : undefined}
+        >
         <Card>
           <CardHeader
             title="My Returns &amp; Replacements"
@@ -554,7 +599,9 @@ function OrdersContent() {
               return (
                 <div
                   key={r.id}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-[var(--border-hairline)] p-3 text-xs"
+                  className={`flex flex-wrap items-center justify-between gap-3 rounded-md border p-3 text-xs ${
+                    r.id === linkedReturnId ? 'border-[#0049C9]' : 'border-[var(--border-hairline)]'
+                  }`}
                 >
                   <div>
                     <div className="flex items-center gap-2">
@@ -585,6 +632,7 @@ function OrdersContent() {
             })}
           </CardBody>
         </Card>
+        </div>
       )}
 
       <Modal

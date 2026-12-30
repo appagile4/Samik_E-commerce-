@@ -539,6 +539,18 @@ const VEHICLE_CATEGORIES = [
   'OTHER',
 ];
 
+function findInvalidNumber(
+  fields: Array<{ label: string; value: string; min?: number; integer?: boolean }>,
+): string | null {
+  for (const { label, value, min = 0, integer } of fields) {
+    const n = Number(value);
+    if (!value.trim() || !Number.isFinite(n)) return `${label} must be a number.`;
+    if (n < min) return min === 0 ? `${label} cannot be negative.` : `${label} must be at least ${min}.`;
+    if (integer && !Number.isInteger(n)) return `${label} must be a whole number.`;
+  }
+  return null;
+}
+
 export function AdminDeliveryCompSection() {
   const appsQuery = useGetAdminPartnerApplicationsQuery();
   const rulesQuery = useGetAdminCompensationRulesQuery();
@@ -601,6 +613,74 @@ export function AdminDeliveryCompSection() {
     vehicleType?: string;
   } | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
+  const [compError, setCompError] = useState<string | null>(null);
+  const [incError, setIncError] = useState<string | null>(null);
+
+  const saveCompensationRule = async () => {
+    const invalid =
+      (!planName.trim() && 'Please enter a rule name.') ||
+      findInvalidNumber([
+        { label: 'Base Pay', value: baseAmt },
+        { label: 'Per Drop', value: perDeliv },
+        { label: 'Per Km', value: perKm },
+        { label: 'Base Km', value: baseDistKm },
+        { label: 'Fixed Daily', value: fixedDailyPay },
+        { label: 'Fixed Weekly', value: fixedWeeklyPay },
+        { label: 'Fixed Monthly', value: fixedMonthlyPay },
+        { label: 'Night Bonus', value: nightBonus },
+        { label: 'Night Mult', value: nightMultiplier, min: 1 },
+        { label: 'Heavy Load Bonus', value: loadingAllowance },
+      ]);
+    setMsg(null);
+    setCompError(invalid || null);
+    if (invalid) return;
+    try {
+      await upsertComp({
+        name: planName.trim(),
+        modelType,
+        vehicleType: compVehicleType || undefined,
+        zone: compZone.trim() || undefined,
+        baseAmount: Number(baseAmt),
+        perDeliveryAmount: Number(perDeliv),
+        perKmRate: Number(perKm),
+        baseDistanceKm: Number(baseDistKm),
+        fixedDailyPay: Number(fixedDailyPay),
+        fixedWeeklyPay: Number(fixedWeeklyPay),
+        fixedMonthlyPay: Number(fixedMonthlyPay),
+        nightBonus: Number(nightBonus),
+        nightMultiplier: Number(nightMultiplier),
+        loadingAllowance: Number(loadingAllowance),
+      }).unwrap();
+      setMsg('Compensation rule saved and activated.');
+    } catch (err) {
+      setCompError(extractRtkError(err, 'Unable to save the compensation rule'));
+    }
+  };
+
+  const launchIncentive = async () => {
+    const invalid =
+      (!incName.trim() && 'Please enter a campaign name.') ||
+      findInvalidNumber([
+        { label: 'Target Deliveries', value: incTarget, min: 1, integer: true },
+        { label: 'Bonus', value: incBonus, min: 1 },
+      ]);
+    setMsg(null);
+    setIncError(invalid || null);
+    if (invalid) return;
+    try {
+      await createIncentive({
+        name: incName.trim(),
+        incentiveType: 'WEEKLY',
+        targetDeliveries: Number(incTarget),
+        bonusAmount: Number(incBonus),
+        startDate: new Date().toISOString().slice(0, 10),
+        endDate: new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10),
+      }).unwrap();
+      setMsg('Incentive campaign launched cleanly.');
+    } catch (err) {
+      setIncError(extractRtkError(err, 'Unable to launch the incentive'));
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -614,6 +694,22 @@ export function AdminDeliveryCompSection() {
       <Card>
         <CardHeader title={`Delivery Partner Onboarding Queue (${appsQuery.data?.items?.length ?? 0})`} />
         <CardBody className="space-y-3">
+          {appsQuery.isLoading && (
+            <p className="text-xs text-[var(--ink-muted)]">Loading applications...</p>
+          )}
+          {appsQuery.isError && (
+            <div role="alert" className="flex flex-wrap items-center gap-3 text-xs text-[#B91C1C]">
+              <span className="font-semibold">Unable to load delivery partner applications.</span>
+              <Button size="sm" variant="outline" onClick={() => void appsQuery.refetch()}>
+                Try again
+              </Button>
+            </div>
+          )}
+          {appsQuery.isSuccess && (appsQuery.data?.items?.length ?? 0) === 0 && (
+            <p className="text-xs text-[var(--ink-muted)]">
+              No delivery partner applications to review.
+            </p>
+          )}
           {(appsQuery.data?.items ?? []).map((app) => {
             const a = app as {
               _id: string;
@@ -748,28 +844,14 @@ export function AdminDeliveryCompSection() {
               <Input label="Heavy Load Bonus" type="number" value={loadingAllowance} onChange={(e) => setLoadingAllowance(e.target.value)} />
             </div>
 
+            {compError && (
+              <p role="alert" className="text-xs font-semibold text-[#B91C1C]">
+                {compError}
+              </p>
+            )}
             <div className="flex flex-wrap gap-2">
               <Button
-                onClick={() =>
-                  void upsertComp({
-                    name: planName,
-                    modelType,
-                    vehicleType: compVehicleType || undefined,
-                    zone: compZone || undefined,
-                    baseAmount: Number(baseAmt),
-                    perDeliveryAmount: Number(perDeliv),
-                    perKmRate: Number(perKm),
-                    baseDistanceKm: Number(baseDistKm),
-                    fixedDailyPay: Number(fixedDailyPay),
-                    fixedWeeklyPay: Number(fixedWeeklyPay),
-                    fixedMonthlyPay: Number(fixedMonthlyPay),
-                    nightBonus: Number(nightBonus),
-                    nightMultiplier: Number(nightMultiplier),
-                    loadingAllowance: Number(loadingAllowance),
-                  })
-                    .unwrap()
-                    .then(() => setMsg('Compensation rule saved and activated.'))
-                }
+                onClick={() => void saveCompensationRule()}
               >
                 Save Compensation Rule ({rulesQuery.data?.length ?? 0})
               </Button>
@@ -799,19 +881,13 @@ export function AdminDeliveryCompSection() {
                 <Input label="Target Deliveries" type="number" value={incTarget} onChange={(e) => setIncTarget(e.target.value)} />
                 <Input label="Bonus (NPR)" type="number" value={incBonus} onChange={(e) => setIncBonus(e.target.value)} />
               </div>
+              {incError && (
+                <p role="alert" className="text-xs font-semibold text-[#B91C1C]">
+                  {incError}
+                </p>
+              )}
               <Button
-                onClick={() =>
-                  void createIncentive({
-                    name: incName,
-                    incentiveType: 'WEEKLY',
-                    targetDeliveries: Number(incTarget),
-                    bonusAmount: Number(incBonus),
-                    startDate: new Date().toISOString().slice(0, 10),
-                    endDate: new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10),
-                  })
-                    .unwrap()
-                    .then(() => setMsg('Incentive campaign launched cleanly.'))
-                }
+                onClick={() => void launchIncentive()}
               >
                 Launch Incentive ({incentivesQuery.data?.length ?? 0} total)
               </Button>
@@ -841,7 +917,8 @@ export function AdminDeliveryCompSection() {
                     partnerTargets: activeApps,
                   })
                     .unwrap()
-                    .then(() => setMsg('Weekly salary & attendance payroll executed.'));
+                    .then(() => setMsg('Weekly salary & attendance payroll executed.'))
+                    .catch((err) => setMsg(extractRtkError(err, 'Unable to run payroll')));
                 }}
               >
                 Run Weekly Salary Payroll Now
@@ -890,6 +967,7 @@ export function AdminDeliveryCompSection() {
                 })
                   .unwrap()
                   .then(() => setMsg(`Saved security deposit rule for ${depVehicle}.`))
+                  .catch((err) => setMsg(extractRtkError(err, 'Unable to save the deposit rule')))
               }
             >
               Save Deposit Config
@@ -969,6 +1047,7 @@ export function AdminDeliveryCompSection() {
                             })
                               .unwrap()
                               .then(() => setMsg(`Processed security deposit refund for ${reqItem.partnerId}.`))
+                              .catch((err) => setMsg(extractRtkError(err, 'Unable to process the refund')))
                           }
                         >
                           Approve &amp; Mark Refunded
@@ -984,6 +1063,7 @@ export function AdminDeliveryCompSection() {
                             })
                               .unwrap()
                               .then(() => setMsg('Deposit refund rejected.'))
+                              .catch((err) => setMsg(extractRtkError(err, 'Unable to reject the refund')))
                           }
                         >
                           Reject

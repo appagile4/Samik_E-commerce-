@@ -26,10 +26,11 @@ const baseQueryWithReauthAndUnwrap: BaseQueryFn<
   unknown,
   FetchBaseQueryError
 > = async (args, api, extraOptions) => {
+  const usedAccessToken = getStoredTokens()?.accessToken;
   let result = await rawBaseQuery(args, api, extraOptions);
 
   if (result.error && result.error.status === 401) {
-    const refreshed = await refreshAuthSession();
+    const refreshed = await refreshAuthSession(usedAccessToken);
     if (refreshed) {
       result = await rawBaseQuery(args, api, extraOptions);
     }
@@ -390,6 +391,8 @@ export interface SellerShipmentRecord {
   distanceKm: number;
   codAmountToCollect: string;
   status: string;
+  /** Code the seller gives the rider when a returned parcel comes back */
+  returnHandoverOtp?: string | null;
   pickupOtpVerifiedBySeller?: boolean;
   pickedUpAt?: string | null;
   arrivedAtPickupAt?: string | null;

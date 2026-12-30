@@ -66,7 +66,7 @@ export default function SellerVerifyOtpPage() {
     try {
       await apiRequest('/seller/verify-mobile/send-otp', {
         method: 'POST',
-        body: JSON.stringify({ phone: (mobile || user?.phone || '').trim() }),
+        body: JSON.stringify({ mobile: (mobile || user?.phone || '').trim() }),
       });
       setStatusMsg('Mobile verification OTP dispatched.');
     } catch (err) {
@@ -84,7 +84,7 @@ export default function SellerVerifyOtpPage() {
       const res = await apiRequest<{ user?: AuthUser }>('/seller/verify-mobile/confirm-otp', {
         method: 'POST',
         body: JSON.stringify({
-          phone: (mobile || user?.phone || '').trim(),
+          mobile: (mobile || user?.phone || '').trim(),
           otp: mobileOtp.trim(),
         }),
       });

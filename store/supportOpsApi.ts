@@ -85,7 +85,6 @@ export interface SupportStaffItem {
   lastLoginAt?: string | null;
   lastLoginIp?: string | null;
   hasPassword?: boolean;
-  canRevealPassword?: boolean;
 }
 
 export interface SupportTicketOpsItem {
@@ -516,22 +515,6 @@ export const supportOpsApi = enhanced.injectEndpoints({
       }),
       invalidatesTags: ['SupportOpsStaff', 'SupportOpsLogs'],
     }),
-    getAdminSupportStaffPassword: builder.query<
-      {
-        userId: string;
-        employeeId: string;
-        fullName: string;
-        email: string;
-        hasPassword: boolean;
-        password: string | null;
-        activationPending: boolean;
-        accountStatus: string;
-      },
-      string
-    >({
-      query: (userId) => `/support-ops/admin/staff/${userId}/password`,
-      providesTags: ['SupportOpsStaff'],
-    }),
     updateAdminSupportStaffPassword: builder.mutation<
       {
         updated: boolean;
@@ -686,8 +669,6 @@ export const {
   useGetAdminSupportStaffDetailQuery,
   useUpdateAdminSupportStaffMutation,
   useResendSupportInviteMutation,
-  useGetAdminSupportStaffPasswordQuery,
-  useLazyGetAdminSupportStaffPasswordQuery,
   useUpdateAdminSupportStaffPasswordMutation,
   useGetAdminSupportDepartmentsQuery,
   useUpsertAdminSupportDepartmentMutation,

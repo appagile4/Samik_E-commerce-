@@ -176,7 +176,14 @@ export const platformApi = sellerApi.injectEndpoints({
       invalidatesTags: ['Payments'],
     }),
     retryPayment: builder.mutation<
-      { paymentId: string; attemptNumber: number; provider: string; providerRef?: string; redirectUrl?: string },
+      {
+        paymentId: string;
+        attemptNumber: number;
+        provider: string;
+        providerRef?: string;
+        redirectUrl?: string;
+        formFields?: Record<string, string>;
+      },
       { paymentId: string; provider: string }
     >({
       query: ({ paymentId, provider }) => ({

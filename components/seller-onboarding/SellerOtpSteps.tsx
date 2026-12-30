@@ -272,7 +272,6 @@ export function Step2EmailOtpSection({
     try {
       const res = await apiRequest<DualOtpResponse>('/seller/verify-email/send-otp', {
         method: 'POST',
-        skipAuth: true,
         body: JSON.stringify({ email: targetEmail.trim() }),
       });
       setCooldown(res.cooldownSeconds || 60);
@@ -291,7 +290,6 @@ export function Step2EmailOtpSection({
     try {
       const res = await apiRequest<ConfirmOtpResponse>('/seller/verify-email/confirm-otp', {
         method: 'POST',
-        skipAuth: true,
         body: JSON.stringify({ email: targetEmail.trim(), otp: otp.trim() }),
       });
       setSession(res.accessToken, res.refreshToken, res.user);
@@ -414,7 +412,6 @@ export function Step3MobileOtpSection({
     try {
       const res = await apiRequest<DualOtpResponse>('/seller/verify-mobile/send-otp', {
         method: 'POST',
-        skipAuth: true,
         body: JSON.stringify({ mobile: targetMobile.trim() }),
       });
       setCooldown(res.cooldownSeconds || 60);
@@ -433,7 +430,6 @@ export function Step3MobileOtpSection({
     try {
       const res = await apiRequest<ConfirmOtpResponse>('/seller/verify-mobile/confirm-otp', {
         method: 'POST',
-        skipAuth: true,
         body: JSON.stringify({ mobile: targetMobile.trim(), otp: otp.trim() }),
       });
       setSession(res.accessToken, res.refreshToken, res.user);
