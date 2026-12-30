@@ -279,6 +279,12 @@ export default function SellerOnboardingWizardPage() {
               setManualStep(2);
             }}
           />
+        ) : statusQuery.isError ? (
+          <ErrorState
+            title="Unable to load your seller application"
+            message={statusQuery.error.message}
+            onRetry={() => void statusQuery.refetch()}
+          />
         ) : statusQuery.isLoading || !bundle ? (
           <Skeleton className="h-80 w-full" />
         ) : activeStep === 2 ? (

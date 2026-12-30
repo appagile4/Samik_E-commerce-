@@ -187,7 +187,6 @@ export function SupportSecuritySettingsPanel({
     try {
       const res = await apiRequest<ChangePasswordResponse>('/auth/password/change', {
         method: 'POST',
-        retryOn401: false,
         body: JSON.stringify({ currentPassword, password, confirmPassword }),
       });
       if (res.accessToken && res.refreshToken && (res.user || user)) {
