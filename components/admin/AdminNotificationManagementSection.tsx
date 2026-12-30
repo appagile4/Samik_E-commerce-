@@ -110,7 +110,7 @@ const PLACEHOLDER_CHIPS = [
   '{{scheduled_date}}',
 ];
 
-const CHANNEL_OPTIONS = ['IN_APP', 'PUSH', 'WEB_PUSH', 'EMAIL', 'SMS'] as const;
+const CHANNEL_OPTIONS = ['IN_APP', 'PUSH', 'WEB_PUSH', 'EMAIL'] as const;
 
 export function AdminNotificationManagementSection({
   isSuperAdmin = false,
@@ -715,7 +715,7 @@ export function AdminNotificationManagementSection({
                   </Badge>
                 </div>
                 <div className="rounded-lg border border-slate-200 p-2.5 flex justify-between items-center">
-                  <span>HTTP SMS Gateway</span>
+                  <span>NestSMS (OTP codes only)</span>
                   <Badge tone={analyticsQuery.data?.providers?.smsConfigured ? 'emerald' : 'amber'}>
                     {analyticsQuery.data?.providers?.smsConfigured ? 'CONFIGURED' : 'NOT SET'}
                   </Badge>
