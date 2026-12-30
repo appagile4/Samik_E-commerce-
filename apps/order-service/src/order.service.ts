@@ -7,6 +7,7 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
+import { isUUID } from 'class-validator';
 import { ConfigService } from '@nestjs/config';
 import {
   OrderStatusType,
@@ -995,6 +996,7 @@ export class OrderService {
   }
 
   /** Answers `found: false` instead of 404, so callers can tell "no such order" from an outage. */
+  /** Also accepts ids: the customer app opens a support ticket with the order id. */
   async findOrderByNumberInternal(orderNumber: string) {
     const number = orderNumber.trim();
     const order = await this.prisma.order.findFirst({
@@ -1002,6 +1004,7 @@ export class OrderService {
         OR: [
           { orderNumber: { equals: number, mode: 'insensitive' } },
           { suborders: { some: { suborderNumber: { equals: number, mode: 'insensitive' } } } },
+          ...(isUUID(number) ? [{ id: number }, { suborders: { some: { id: number } } }] : []),
         ],
       },
       select: {

@@ -217,9 +217,8 @@ export class SellerOnboardingController {
     @CurrentUser() admin: RequestUserContext,
     @Param('id') id: string,
     @Body() dto: AdminSellerActionDto,
-    @Req() req: Request,
   ) {
-    return this.onboardingService.adminApproveSeller(admin, id, dto, this.extractAuthHeaders(req));
+    return this.onboardingService.adminApproveSeller(admin, id, dto);
   }
 
   @Roles(UserRole.SUPER_ADMIN, UserRole.STAFF_ADMIN, UserRole.VENDOR_VERIFICATION_ADMIN)
@@ -230,9 +229,8 @@ export class SellerOnboardingController {
     @CurrentUser() admin: RequestUserContext,
     @Param('id') id: string,
     @Body() dto: AdminSellerActionDto,
-    @Req() req: Request,
   ) {
-    return this.onboardingService.adminRejectSeller(admin, id, dto, this.extractAuthHeaders(req));
+    return this.onboardingService.adminRejectSeller(admin, id, dto);
   }
 
   @Roles(UserRole.SUPER_ADMIN, UserRole.STAFF_ADMIN, UserRole.VENDOR_VERIFICATION_ADMIN)
@@ -243,14 +241,11 @@ export class SellerOnboardingController {
     @CurrentUser() admin: RequestUserContext,
     @Param('id') id: string,
     @Body() dto: AdminSellerActionDto,
-    @Req() req: Request,
   ) {
     return this.onboardingService.adminRequestDocuments(
       admin,
       id,
-      dto,
-      this.extractAuthHeaders(req),
-    );
+      dto);
   }
 
   @Roles(UserRole.SUPER_ADMIN, UserRole.STAFF_ADMIN, UserRole.VENDOR_VERIFICATION_ADMIN)
@@ -261,9 +256,8 @@ export class SellerOnboardingController {
     @CurrentUser() admin: RequestUserContext,
     @Param('id') id: string,
     @Body() dto: AdminSellerActionDto,
-    @Req() req: Request,
   ) {
-    return this.onboardingService.adminSuspendSeller(admin, id, dto, this.extractAuthHeaders(req));
+    return this.onboardingService.adminSuspendSeller(admin, id, dto);
   }
 
   private extractAuthHeaders(req: Request): ForwardedAuthHeaders {

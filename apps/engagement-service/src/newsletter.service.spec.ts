@@ -141,8 +141,7 @@ describe('EngagementService - Footer Newsletter Subscription', () => {
       message: 'Subscribed to Samik Shopping flash deals!',
     });
     const controller = new EngagementController(
-      { subscribeNewsletter: subscribeMock } as unknown as EngagementService,
-    );
+      { subscribeNewsletter: subscribeMock } as unknown as EngagementService, {} as never);
 
     const res = await controller.subscribeNewsletter(
       { email: 'ctrl@example.com', source: 'website_footer' },

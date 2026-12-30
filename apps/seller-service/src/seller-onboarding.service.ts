@@ -5,10 +5,9 @@ import {
   Injectable,
   Logger,
   NotFoundException,
-  Optional,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { JwtService } from '@nestjs/jwt';
 import { InjectModel } from '@nestjs/mongoose';
 import { randomUUID } from 'crypto';
 import { Model } from 'mongoose';
@@ -143,7 +142,6 @@ export class SellerOnboardingService {
     private readonly configService: ConfigService,
     private readonly rabbitmq: RabbitmqService,
     private readonly cloudinary: CloudinaryService,
-    @Optional() private readonly jwtService?: JwtService,
   ) {}
 
   async getOnboardingStatus(user: RequestUserContext, authHeaders?: ForwardedAuthHeaders) {
@@ -846,7 +844,6 @@ export class SellerOnboardingService {
       account.ownerUserId,
       SellerOnboardingStatus.PENDING_ADMIN_APPROVAL,
       account.approvedVendorId,
-      authHeaders,
     );
     await this.recordAudit(
       account.id,
@@ -1041,7 +1038,6 @@ export class SellerOnboardingService {
     adminUser: RequestUserContext,
     sellerIdOrOwnerId: string,
     dto: AdminSellerActionDto,
-    authHeaders?: ForwardedAuthHeaders,
   ) {
     const account = await this.findAccountByAnyId(sellerIdOrOwnerId);
     const [verification, business, businessAddr, warehouse, bank, storeProfile, productInfo, docs] =
@@ -1174,7 +1170,6 @@ export class SellerOnboardingService {
       account.ownerUserId,
       SellerOnboardingStatus.APPROVED,
       vendor.id,
-      authHeaders,
     );
 
     await this.recordAudit(
@@ -1216,7 +1211,6 @@ export class SellerOnboardingService {
     adminUser: RequestUserContext,
     sellerIdOrOwnerId: string,
     dto: AdminSellerActionDto,
-    authHeaders?: ForwardedAuthHeaders,
   ) {
     if (!dto.reason?.trim()) {
       throw new BadRequestException('Rejection reason is mandatory');
@@ -1244,7 +1238,6 @@ export class SellerOnboardingService {
       account.ownerUserId,
       SellerOnboardingStatus.REJECTED,
       account.approvedVendorId,
-      authHeaders,
     );
     await this.recordAudit(
       account.id,
@@ -1272,7 +1265,6 @@ export class SellerOnboardingService {
     adminUser: RequestUserContext,
     sellerIdOrOwnerId: string,
     dto: AdminSellerActionDto,
-    authHeaders?: ForwardedAuthHeaders,
   ) {
     if (!dto.reason?.trim()) {
       throw new BadRequestException('Clarification or re-upload reason is mandatory');
@@ -1294,7 +1286,6 @@ export class SellerOnboardingService {
       account.ownerUserId,
       SellerOnboardingStatus.PENDING_DOCUMENTS,
       account.approvedVendorId,
-      authHeaders,
     );
     await this.recordAudit(
       account.id,
@@ -1322,7 +1313,6 @@ export class SellerOnboardingService {
     adminUser: RequestUserContext,
     sellerIdOrOwnerId: string,
     dto: AdminSellerActionDto,
-    authHeaders?: ForwardedAuthHeaders,
   ) {
     if (!dto.reason?.trim()) {
       throw new BadRequestException('Suspension reason is mandatory');
@@ -1360,7 +1350,6 @@ export class SellerOnboardingService {
       account.ownerUserId,
       SellerOnboardingStatus.SUSPENDED,
       account.approvedVendorId,
-      authHeaders,
     );
     await this.recordAudit(
       account.id,
@@ -1393,7 +1382,14 @@ export class SellerOnboardingService {
 
     if (!account) {
       const email = (identityState?.email || user.email || '').toLowerCase();
-      const mobile = identityState?.mobile || '+9779800000000';
+      const mobile = identityState?.mobile;
+      if (!mobile) {
+        // The number is unique per seller, so a made-up one would lock out every later seller
+        throw new ServiceUnavailableException({
+          message: 'We could not load your seller account right now. Please try again in a moment.',
+          errorCode: 'SELLER_IDENTITY_UNAVAILABLE',
+        });
+      }
       const fullName = identityState?.fullName || email.split('@')[0] || 'Shopixo Seller';
       const initialStatus = this.deriveVerificationStatus(
         Boolean(identityState?.emailVerified),
@@ -1448,6 +1444,18 @@ export class SellerOnboardingService {
       }
       if (dirty) {
         await account.save();
+      }
+      // Approved earlier, but the login never learned about the store
+      if (
+        account.status === SellerOnboardingStatus.APPROVED &&
+        account.approvedVendorId &&
+        identityState.vendorId !== account.approvedVendorId
+      ) {
+        await this.syncStatusToIdentity(
+          account.ownerUserId,
+          SellerOnboardingStatus.APPROVED,
+          account.approvedVendorId,
+        );
       }
     }
 
@@ -1710,18 +1718,17 @@ export class SellerOnboardingService {
     userId: string,
     onboardingStatus: SellerOnboardingStatus,
     vendorId: string | null,
-    authHeaders?: ForwardedAuthHeaders,
   ): Promise<void> {
     const identityUrl = this.configService.get<string>(
       'IDENTITY_SERVICE_URL',
       'http://localhost:3001',
     );
     try {
-      await fetch(`${identityUrl}/auth/internal/seller-link-vendor`, {
+      const response = await fetch(`${identityUrl}/auth/internal/seller-link-vendor`, {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
-          ...this.buildAdminServiceHeaders(authHeaders),
+          ...this.buildSystemServiceHeaders(),
         },
         body: JSON.stringify({
           userId,
@@ -1729,6 +1736,7 @@ export class SellerOnboardingService {
           onboardingStatus,
         }),
       });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
     } catch (err) {
       this.logger.warn(
         `Failed syncing seller status to identity-service: ${(err as Error).message}`,
@@ -1840,13 +1848,13 @@ export class SellerOnboardingService {
     }
   }
 
+  /** Never add a bearer token: the receiver would treat the call as a user's and refuse it (403). */
   private buildServiceHeaders(
     user: RequestUserContext,
     forwarded?: ForwardedAuthHeaders,
   ): Record<string, string> {
     if (forwarded?.['x-internal-user-context'] && forwarded?.['x-internal-signature']) {
       return {
-        ...(forwarded.authorization ? { authorization: forwarded.authorization } : {}),
         'x-internal-user-context': forwarded['x-internal-user-context'],
         'x-internal-signature': forwarded['x-internal-signature'],
         'x-internal-service-caller': 'seller-service',
@@ -1855,26 +1863,13 @@ export class SellerOnboardingService {
     return this.signInternalContextHeader(user);
   }
 
-  private buildAdminServiceHeaders(forwarded?: ForwardedAuthHeaders): Record<string, string> {
-    const signedAdmin = this.signInternalContextHeader({
+  private buildSystemServiceHeaders(): Record<string, string> {
+    return this.signInternalContextHeader({
       userId: 'system-seller-service',
       email: 'system@shopixo.internal',
       role: UserRole.SUPER_ADMIN,
       permissions: Object.values(Permission),
     });
-    if (forwarded?.['x-internal-user-context'] && forwarded?.['x-internal-signature']) {
-      return {
-        ...signedAdmin,
-        ...(forwarded.authorization ? { authorization: forwarded.authorization } : {}),
-        'x-internal-user-context': forwarded['x-internal-user-context'],
-        'x-internal-signature': forwarded['x-internal-signature'],
-        'x-internal-service-caller': 'seller-service',
-      };
-    }
-    return {
-      ...signedAdmin,
-      ...(forwarded?.authorization ? { authorization: forwarded.authorization } : {}),
-    };
   }
 
   private signInternalContextHeader(user: RequestUserContext): Record<string, string> {
@@ -1885,9 +1880,6 @@ export class SellerOnboardingService {
       headers['x-internal-user-context'] = encoded;
       headers['x-internal-signature'] = CryptoSecurityUtil.hmacHash(encoded, internalSecret);
       headers['x-internal-service-caller'] = 'seller-service';
-    }
-    if (this.jwtService) {
-      headers['authorization'] = `Bearer ${this.jwtService.sign(user)}`;
     }
     return headers;
   }

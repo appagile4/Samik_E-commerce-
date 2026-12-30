@@ -80,7 +80,7 @@ export const envValidationSchema = Joi.object({
   CLOUDINARY_PUBLIC_FOLDER: Joi.string().default('shopixo/public'),
   CLOUDINARY_PRIVATE_FOLDER: Joi.string().default('shopixo/kyc-documents'),
 
-  PAYMENT_MODE: Joi.string().valid('sandbox', 'production').default('sandbox'),
+  PAYMENT_MODE: Joi.string().valid('dummy', 'sandbox', 'production').default('sandbox'),
   ESEWA_MERCHANT_CODE: Joi.string().allow('').default(''),
   ESEWA_SECRET_KEY: Joi.string().allow('').default(''),
   ESEWA_BASE_URL: Joi.string().allow('').default(''),

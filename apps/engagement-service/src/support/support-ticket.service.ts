@@ -465,7 +465,7 @@ export class SupportTicketService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** Rejects typos and other people's orders. If the order service is down the ticket still goes in. */
-  private async assertOrderNumberExists(user: RequestUserContext, orderNumber: string) {
+  async assertOrderNumberExists(user: RequestUserContext, orderNumber: string) {
     // Riders quote the delivery number shown in their app, which is not an order number
     if (user.role === UserRole.DELIVERY_PARTNER && orderNumber.startsWith('DLV-')) return;
 

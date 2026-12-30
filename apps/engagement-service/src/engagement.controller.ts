@@ -18,15 +18,21 @@ import {
   UnregisterDevicePushTokenDto,
 } from './dto/engagement.dto';
 import { EngagementService } from './engagement.service';
+import { SupportTicketService } from './support/support-ticket.service';
 
 @ApiTags('Support, Reviews, Media & Analytics')
 @Controller()
 export class EngagementController {
-  constructor(private readonly engagementService: EngagementService) {}
+  constructor(
+    private readonly engagementService: EngagementService,
+    private readonly supportTickets: SupportTicketService,
+  ) {}
 
   @ApiBearerAuth()
   @Post('support/tickets')
-  createTicket(@CurrentUser() user: RequestUserContext, @Body() dto: CreateSupportTicketDto) {
+  async createTicket(@CurrentUser() user: RequestUserContext, @Body() dto: CreateSupportTicketDto) {
+    const orderRef = dto.orderId?.trim();
+    if (orderRef) await this.supportTickets.assertOrderNumberExists(user, orderRef);
     return this.engagementService.createTicket(user, dto);
   }
 
