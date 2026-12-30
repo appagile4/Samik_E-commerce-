@@ -642,8 +642,9 @@ export class GatewayProxyService {
     headers: Record<string, string | string[] | undefined>;
     user?: RequestUserContext;
     requestId: string;
+    clientIp?: string;
   }): Promise<{ status: number; data: unknown; headers: Record<string, string> }> {
-    const { target, method, originalUrl, body, headers, user, requestId } = params;
+    const { target, method, originalUrl, body, headers, user, requestId, clientIp } = params;
     const circuit = this.failureCounters.get(target.serviceName);
     if (circuit && circuit.openUntil > Date.now()) {
       throw new ServiceUnavailableException({
@@ -659,6 +660,9 @@ export class GatewayProxyService {
     const outgoingHeaders: Record<string, string> = {
       'x-request-id': requestId,
     };
+    if (clientIp) {
+      outgoingHeaders['x-forwarded-for'] = clientIp;
+    }
 
     if (headers['content-type']) {
       outgoingHeaders['content-type'] = String(headers['content-type']);

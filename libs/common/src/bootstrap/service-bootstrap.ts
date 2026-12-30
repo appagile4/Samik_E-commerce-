@@ -24,6 +24,17 @@ export async function configureHttpService(
 
   app.enableShutdownHooks();
 
+  // Behind nginx / the gateway every request comes from a private address. Trust
+  // X-Forwarded-For only from those hops, so req.ip is the real visitor and cannot be spoofed.
+  const http = app.getHttpAdapter().getInstance() as { set?: (key: string, value: unknown) => void };
+  http.set?.(
+    'trust proxy',
+    (process.env.TRUSTED_PROXIES || 'loopback, linklocal, uniquelocal')
+      .split(',')
+      .map((p) => p.trim())
+      .filter(Boolean),
+  );
+
   if (options.apiPrefix) {
     app.setGlobalPrefix(options.apiPrefix, {
       exclude: ['health', 'health/ready', 'metrics', 'docs', 'docs-json'],

@@ -1,5 +1,6 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { PaymentMethodType, Prisma, SuborderStatusType } from '@prisma/client';
+import { resolveSuborderPayables } from '@app/common';
 import { DomainEventName } from '@app/event-contracts';
 import { PrismaService } from '@app/postgresql';
 import { RabbitmqService } from '@app/rabbitmq';
@@ -149,18 +150,27 @@ export class FinanceEventsConsumer implements OnModuleInit {
         if (jobType === 'FORWARD' && suborderId && codCollectedAmount > 0 && partnerId) {
           const suborder = await this.prisma.vendorSuborder.findUnique({
             where: { id: suborderId },
-            include: { order: { select: { paymentMethod: true } } },
+            include: {
+              order: {
+                select: {
+                  paymentMethod: true,
+                  finalPayableAmount: true,
+                  suborders: { select: { id: true, payableAmount: true } },
+                },
+              },
+            },
           });
           if (suborder?.order.paymentMethod === PaymentMethodType.COD) {
+            const expected = resolveSuborderPayables(suborder.order).get(suborder.id) ?? '0.00';
             await this.prisma.codReconciliation.upsert({
               where: { suborderId },
               create: {
                 suborderId,
                 partnerId,
-                expectedAmount: suborder.payableAmount,
+                expectedAmount: new Prisma.Decimal(expected),
                 collectedAmount: new Prisma.Decimal(codCollectedAmount.toFixed(2)),
                 discrepancyAmount: new Prisma.Decimal(
-                  (Number(suborder.payableAmount) - codCollectedAmount).toFixed(2),
+                  (Number(expected) - codCollectedAmount).toFixed(2),
                 ),
                 collectionMethod: 'CASH',
                 status: 'COLLECTED',

@@ -1,7 +1,7 @@
 import { Body, Controller, ForbiddenException, Get, Param, Post, Req } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { Request } from 'express';
-import { CurrentUser, InternalOnly, Public } from '@app/authentication';
+import { CurrentUser, InternalOnly, OptionalAuth, Public } from '@app/authentication';
 import { Permissions, Roles } from '@app/authorization';
 import { Permission, RequestUserContext, UserRole } from '@app/common';
 import {
@@ -29,10 +29,15 @@ export class SellerAuthController {
   }
 
   @Public()
+  @OptionalAuth()
   @Post('seller/verify-email/send-otp')
   @ApiOperation({ summary: 'Send independent 6-digit email OTP (60s cooldown, 5m TTL)' })
-  sendEmailOtp(@Body() dto: SendSellerEmailOtpDto, @Req() req: Request) {
-    return this.sellerAuthService.sendSellerEmailOtp(dto, req.ip || '');
+  sendEmailOtp(
+    @Body() dto: SendSellerEmailOtpDto,
+    @Req() req: Request,
+    @CurrentUser() user?: RequestUserContext,
+  ) {
+    return this.sellerAuthService.sendSellerEmailOtp(dto, req.ip || '', user);
   }
 
   @Public()
@@ -43,17 +48,27 @@ export class SellerAuthController {
   }
 
   @Public()
+  @OptionalAuth()
   @Post('seller/verify-mobile/send-otp')
   @ApiOperation({ summary: 'Send independent 6-digit mobile SMS OTP (60s cooldown, 5m TTL)' })
-  sendMobileOtp(@Body() dto: SendSellerMobileOtpDto, @Req() req: Request) {
-    return this.sellerAuthService.sendSellerMobileOtp(dto, req.ip || '');
+  sendMobileOtp(
+    @Body() dto: SendSellerMobileOtpDto,
+    @Req() req: Request,
+    @CurrentUser() user?: RequestUserContext,
+  ) {
+    return this.sellerAuthService.sendSellerMobileOtp(dto, req.ip || '', user);
   }
 
   @Public()
+  @OptionalAuth()
   @Post('seller/verify-mobile/confirm-otp')
   @ApiOperation({ summary: 'Confirm mobile OTP and set phoneVerified=true (independent of email)' })
-  confirmMobileOtp(@Body() dto: ConfirmSellerMobileOtpDto, @Req() req: Request) {
-    return this.sellerAuthService.confirmSellerMobileOtp(dto, req.ip || '');
+  confirmMobileOtp(
+    @Body() dto: ConfirmSellerMobileOtpDto,
+    @Req() req: Request,
+    @CurrentUser() user?: RequestUserContext,
+  ) {
+    return this.sellerAuthService.confirmSellerMobileOtp(dto, req.ip || '', user);
   }
 
   @ApiBearerAuth()

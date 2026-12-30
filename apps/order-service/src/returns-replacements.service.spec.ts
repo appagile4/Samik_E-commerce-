@@ -73,6 +73,7 @@ describe('ReturnsReplacementsService (Policies, Authoritative Quotes & Warehouse
 
   it('caps client-requested refund amount at server-calculated net item value minus restocking fee', async () => {
     const yesterday = new Date(Date.now() - 86400_000);
+    const existingReturns: Array<{ quantity: number }> = [];
     const createdMock = jest
       .fn()
       .mockImplementation((args: { data: Record<string, unknown> }) => args.data);
@@ -112,7 +113,9 @@ describe('ReturnsReplacementsService (Policies, Authoritative Quotes & Warehouse
           },
         ]),
       },
-      returnRequest: { create: createdMock },
+      returnRequest: { create: createdMock, findMany: jest.fn(async () => existingReturns) },
+      replacementExchangeRequest: { findMany: jest.fn().mockResolvedValue([]) },
+      runInTransaction: jest.fn((fn: (tx: unknown) => unknown) => fn(prisma)),
     } as unknown as PrismaService;
 
     const svc = new ReturnsReplacementsService(
@@ -133,6 +136,19 @@ describe('ReturnsReplacementsService (Policies, Authoritative Quotes & Warehouse
     const ret = out.returnRequest as { requestedAmount: Prisma.Decimal };
     // Authoritative cap: 1000 - 10% restocking fee = 900.00
     expect(Number(ret.requestedAmount)).toBe(900);
+
+    // The only piece is already being returned, so a second request must be refused
+    existingReturns.push({ quantity: 1 });
+    await expect(
+      svc.submitReturnOrReplacement(customer, {
+        suborderId: 'sub-2',
+        orderItemId: 'item-2',
+        quantity: 1,
+        reason: 'SIZE_FIT_ISSUE',
+        refundPreference: 'ORIGINAL_METHOD',
+      }),
+    ).rejects.toMatchObject({ response: { errorCode: 'RETURN_ALREADY_REQUESTED' } });
+    expect(createdMock).toHaveBeenCalledTimes(1);
   });
 
   it('rejects invalid return window days (0, negative, or > 365) on policy upsert', async () => {

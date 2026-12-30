@@ -46,11 +46,15 @@ describe('SellerAuthService (Dual Independent Email & Mobile OTP Verification)',
           lean: async () => match,
         });
       }),
-      findById: jest.fn((id: string) => ({
-        select: () => ({
-          lean: async () => users.find((u) => String(u._id) === id) ?? null,
-        }),
-      })),
+      findById: jest.fn((id: string) => {
+        const found = users.find((u) => String(u._id) === id) ?? null;
+        return Object.assign(Promise.resolve(found), {
+          select: () => ({ lean: async () => found }),
+        });
+      }),
+      exists: jest.fn(async (q: { phone: string; _id: { $ne: unknown } }) =>
+        users.some((u) => u.phone === q.phone && u._id !== q._id.$ne),
+      ),
       findByIdAndUpdate: jest.fn((id: string, update: { $set: Record<string, unknown> }) => ({
         select: async () => {
           const idx = users.findIndex((u) => String(u._id) === id);
@@ -281,5 +285,46 @@ describe('SellerAuthService (Dual Independent Email & Mobile OTP Verification)',
     expect(emailRes.bothVerified).toBe(true);
     expect(emailRes.onboardingStatus).toBe(SellerOnboardingStatus.PENDING_BUSINESS_DETAILS);
     expect(users[0]).toBeDefined();
+  });
+
+  it('lets a signed-in seller correct an unverified mobile, and only then', async () => {
+    const { service, users, otps } = createMocks();
+    const register = (mobile: string, email: string) =>
+      service.registerSellerAccount({
+        fullName: 'Seller Name',
+        mobile,
+        email,
+        password: 'Password@123',
+        confirmPassword: 'Password@123',
+      });
+    await register('+9779803334455', 'one@shop.com');
+    await register('+9779803334466', 'two@shop.com');
+    const me = {
+      userId: String(users[0]._id),
+      email: 'one@shop.com',
+      role: UserRole.VENDOR,
+      permissions: [],
+    };
+
+    // Signed out: unknown numbers stay silent and send nothing
+    await service.sendSellerMobileOtp({ mobile: '+9779803334477' }, '1.1.1.1');
+    expect(otps).toHaveLength(0);
+
+    // Signed in: another account's number is refused, a free one gets a code
+    await expect(
+      service.sendSellerMobileOtp({ mobile: '+9779803334466' }, '1.1.1.1', me),
+    ).rejects.toThrow(ConflictException);
+    await service.sendSellerMobileOtp({ mobile: '+9779803334477' }, '1.1.1.1', me);
+    expect(otps).toHaveLength(1);
+    expect(users[0].phone).toBe('+9779803334455');
+
+    await expect(
+      service.sendSellerEmailOtp({ email: 'typo@shop.com' }, '1.1.1.1', me),
+    ).rejects.toMatchObject({ response: { errorCode: 'EMAIL_NOT_ON_ACCOUNT' } });
+
+    users[0].phoneVerified = true;
+    await expect(
+      service.sendSellerMobileOtp({ mobile: '+9779803334488' }, '1.1.1.1', me),
+    ).rejects.toMatchObject({ response: { errorCode: 'MOBILE_ALREADY_VERIFIED' } });
   });
 });

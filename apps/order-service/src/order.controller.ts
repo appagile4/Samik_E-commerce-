@@ -307,6 +307,22 @@ export class OrderController {
 
   @InternalOnly()
   @Roles(UserRole.SUPER_ADMIN)
+  @Get('orders/internal/customer/:customerId/order-count')
+  @ApiOperation({ summary: 'Internal: number of non-cancelled orders of a customer' })
+  countCustomerOrdersInternal(@Param('customerId') customerId: string) {
+    return this.orderService.countCustomerOrdersInternal(customerId);
+  }
+
+  @InternalOnly()
+  @Roles(UserRole.SUPER_ADMIN)
+  @Get('orders/internal/by-number/:orderNumber')
+  @ApiOperation({ summary: 'Internal: resolve an order or suborder number' })
+  findOrderByNumberInternal(@Param('orderNumber') orderNumber: string) {
+    return this.orderService.findOrderByNumberInternal(orderNumber);
+  }
+
+  @InternalOnly()
+  @Roles(UserRole.SUPER_ADMIN)
   @Get('orders/internal/customer/:customerId/deletion-eligibility')
   @ApiOperation({ summary: 'Internal: check whether customer has active orders or open returns' })
   getCustomerDeletionEligibilityInternal(@Param('customerId') customerId: string) {

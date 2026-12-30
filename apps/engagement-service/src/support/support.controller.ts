@@ -444,18 +444,6 @@ export class SupportOpsController {
 
   @ApiBearerAuth()
   @Roles(UserRole.SUPER_ADMIN)
-  @Get('admin/staff/:userId/password')
-  @ApiOperation({ summary: 'Super Admin: view decrypted support staff password with audit logging' })
-  adminGetStaffPassword(
-    @CurrentUser() actor: RequestUserContext,
-    @Param('userId') userId: string,
-    @Req() req: Request,
-  ) {
-    return this.adminService.getSupportStaffPassword(userId, actor, req.ip || '');
-  }
-
-  @ApiBearerAuth()
-  @Roles(UserRole.SUPER_ADMIN)
   @Patch('admin/staff/:userId/password')
   @ApiOperation({ summary: 'Super Admin: change support staff password directly & revoke active sessions' })
   adminUpdateStaffPassword(

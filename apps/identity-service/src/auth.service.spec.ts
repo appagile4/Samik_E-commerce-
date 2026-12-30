@@ -399,7 +399,7 @@ describe('AuthService (OTP, Google Linking, Refresh Rotation & Strict RBAC)', ()
     });
   });
 
-  it('provisions support staff with initial password, decrypts it for Super Admin, and rotates password cleanly', async () => {
+  it('provisions support staff with an initial password, never stores it readably, and rotates it cleanly', async () => {
     const { service, userModel, activationTokenModel } = createService();
     (userModel as unknown as Record<string, unknown>).exists = jest.fn().mockResolvedValue(false);
     userModel.findOne.mockReturnValue({ lean: jest.fn().mockResolvedValue(null) });
@@ -431,28 +431,7 @@ describe('AuthService (OTP, Google Linking, Refresh Rotation & Strict RBAC)', ()
     expect(provisioned.activationPending).toBe(false);
     expect(provisioned.passwordConfigured).toBe(true);
     expect(storedUserRecord.passwordHash).toBeTruthy();
-    expect(storedUserRecord.adminVisiblePasswordEncrypted).toBeTruthy();
-    expect(storedUserRecord.adminVisiblePasswordEncrypted).not.toBe('InitPass@2026');
-
-    userModel.findById.mockReturnValue({
-      lean: jest.fn().mockResolvedValue(storedUserRecord),
-    });
-    const revealed = await service.getManagedUserPasswordInternal('sup-1');
-    expect(revealed.hasPassword).toBe(true);
-    expect(revealed.password).toBe('InitPass@2026');
-
-    // Non-support customer must be blocked from managed password inspection
-    userModel.findById.mockReturnValue({
-      lean: jest.fn().mockResolvedValue({
-        _id: 'cust-1',
-        email: 'cust@shopixo.np',
-        role: UserRole.CUSTOMER,
-        passwordHash: 'hash',
-      }),
-    });
-    await expect(service.getManagedUserPasswordInternal('cust-1')).rejects.toThrow(
-      ForbiddenException,
-    );
+    expect(storedUserRecord).not.toHaveProperty('adminVisiblePasswordEncrypted');
 
     // Super Admin rotates support staff password and revokes active sessions
     const editableUser = {
@@ -476,11 +455,9 @@ describe('AuthService (OTP, Google Linking, Refresh Rotation & Strict RBAC)', ()
     expect(rotated.sessionsRevoked).toBe(true);
     expect(activationTokenModel.updateMany).toHaveBeenCalled();
 
-    userModel.findById.mockReturnValue({
-      lean: jest.fn().mockResolvedValue(editableUser),
-    });
-    const revealedAfter = await service.getManagedUserPasswordInternal('sup-1');
-    expect(revealedAfter.password).toBe('UpdatedPass#99');
+    const saved = storedUserRecord as { passwordHash: string };
+    expect(saved).not.toHaveProperty('adminVisiblePasswordEncrypted');
+    expect(await CryptoSecurityUtil.verifyPassword('UpdatedPass#99', saved.passwordHash)).toBe(true);
   }, 30000);
 
   it('blocks customer account deletion when active orders exist and leaves PII intact', async () => {

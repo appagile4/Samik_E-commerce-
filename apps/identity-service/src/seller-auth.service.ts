@@ -49,6 +49,8 @@ const OTP_TTL_MS = 5 * 60 * 1000;
 const OTP_RESEND_COOLDOWN_MS = 60 * 1000;
 const OTP_MAX_ATTEMPTS = 5;
 const OTP_RATE_LIMIT_MAX = 5;
+// Per address is higher: a whole shop or mobile network can share one public IP
+const OTP_RATE_LIMIT_MAX_PER_IP = 20;
 const OTP_RATE_LIMIT_WINDOW_SEC = 15 * 60;
 
 @Injectable()
@@ -135,11 +137,22 @@ export class SellerAuthService {
     };
   }
 
-  async sendSellerEmailOtp(dto: SendSellerEmailOtpDto, ipAddress = '') {
+  async sendSellerEmailOtp(
+    dto: SendSellerEmailOtpDto,
+    ipAddress = '',
+    currentUser?: RequestUserContext,
+  ) {
     const email = dto.email.trim().toLowerCase();
     await this.enforceOtpRateLimit('EMAIL', email, ipAddress);
 
     const user = await this.userModel.findOne({ email, role: UserRole.VENDOR }).lean();
+    if (!user && currentUser?.role === UserRole.VENDOR) {
+      throw new BadRequestException({
+        message:
+          'This is not the email of your seller account. Please use the email you registered with.',
+        errorCode: 'EMAIL_NOT_ON_ACCOUNT',
+      });
+    }
     if (!user) {
       // Anti-enumeration: identical response cadence without leaking registration existence
       return {
@@ -225,11 +238,44 @@ export class SellerAuthService {
     };
   }
 
-  async sendSellerMobileOtp(dto: SendSellerMobileOtpDto, ipAddress = '') {
+  /**
+   * A signed-in seller may correct their mobile number while it is still unverified. Returns their
+   * account when `phone` can become its number; undefined when nobody is signed in as a seller.
+   */
+  private async findSellerChangingMobile(
+    phone: string,
+    currentUser?: RequestUserContext,
+  ): Promise<UserDocument | undefined> {
+    if (currentUser?.role !== UserRole.VENDOR) return undefined;
+    const account = await this.userModel.findById(currentUser.userId);
+    if (!account || !account.isActive || account.isSuspended) return undefined;
+    if (account.phone === phone) return account;
+    if (account.phoneVerified) {
+      throw new BadRequestException({
+        message: 'Your mobile number is already verified and cannot be changed here.',
+        errorCode: 'MOBILE_ALREADY_VERIFIED',
+      });
+    }
+    if (await this.userModel.exists({ phone, _id: { $ne: account._id } })) {
+      throw new ConflictException({
+        message: 'An account already exists with this mobile number',
+        errorCode: 'MOBILE_ALREADY_EXISTS',
+      });
+    }
+    return account;
+  }
+
+  async sendSellerMobileOtp(
+    dto: SendSellerMobileOtpDto,
+    ipAddress = '',
+    currentUser?: RequestUserContext,
+  ) {
     const phone = normalizePhoneNumber(dto.mobile);
     await this.enforceOtpRateLimit('MOBILE', phone, ipAddress);
 
-    const user = await this.userModel.findOne({ phone, role: UserRole.VENDOR }).lean();
+    const user =
+      (await this.findSellerChangingMobile(phone, currentUser)) ??
+      (await this.userModel.findOne({ phone, role: UserRole.VENDOR }).lean());
     if (!user) {
       return {
         channel: 'MOBILE',
@@ -279,7 +325,11 @@ export class SellerAuthService {
     };
   }
 
-  async confirmSellerMobileOtp(dto: ConfirmSellerMobileOtpDto, ipAddress = '') {
+  async confirmSellerMobileOtp(
+    dto: ConfirmSellerMobileOtpDto,
+    ipAddress = '',
+    currentUser?: RequestUserContext,
+  ) {
     const phone = normalizePhoneNumber(dto.mobile);
     await this.verifyScopedOtp({
       channel: 'MOBILE',
@@ -288,7 +338,9 @@ export class SellerAuthService {
       otp: dto.otp,
     });
 
-    const user = await this.userModel.findOne({ phone, role: UserRole.VENDOR });
+    const user =
+      (await this.findSellerChangingMobile(phone, currentUser)) ??
+      (await this.userModel.findOne({ phone, role: UserRole.VENDOR }));
     if (!user) {
       throw new BadRequestException({
         message: 'Invalid or expired OTP verification attempt',
@@ -296,6 +348,7 @@ export class SellerAuthService {
       });
     }
 
+    user.phone = phone;
     user.phoneVerified = true;
     // Independence invariant: mobile verification NEVER modifies emailVerified
     user.sellerOnboardingStatus = this.computePostOtpStatus(user.emailVerified, user.phoneVerified);
@@ -494,12 +547,15 @@ export class SellerAuthService {
     target: string,
     ipAddress: string,
   ): Promise<void> {
-    const keys = [
-      `ratelimit:seller-otp:${channel}:${target}`,
-      `ratelimit:seller-otp:ip:${ipAddress || 'unknown'}`,
+    const limits: Array<[key: string, max: number]> = [
+      [`ratelimit:seller-otp:${channel}:${target}`, OTP_RATE_LIMIT_MAX],
     ];
+    // Without an address everybody would share one counter and lock each other out
+    if (ipAddress) {
+      limits.push([`ratelimit:seller-otp:ip:${ipAddress}`, OTP_RATE_LIMIT_MAX_PER_IP]);
+    }
 
-    for (const key of keys) {
+    for (const [key, max] of limits) {
       let count = 0;
       try {
         const client = this.redis.client;
@@ -522,7 +578,7 @@ export class SellerAuthService {
         }
       }
 
-      if (count > OTP_RATE_LIMIT_MAX) {
+      if (count > max) {
         throw new HttpException(
           {
             message: 'Too many OTP requests; please try again after 15 minutes',

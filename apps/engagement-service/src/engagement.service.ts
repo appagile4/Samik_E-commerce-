@@ -1092,9 +1092,11 @@ export class EngagementService implements OnModuleInit {
   async processNotificationEvent(
     eventId: string,
     eventName: DomainEventName,
-    payload: Record<string, unknown>,
+    rawPayload: Record<string, unknown>,
     strictEmailDelivery = false,
   ) {
+    // The delivery code may only reach the customer: it proves the rider handed the parcel over
+    const { deliveryOtp, ...payload } = rawPayload;
     if (eventName === DomainEventName.OTP_REQUESTED) {
       const email = String(payload.email || '').trim();
       const otp = String(payload.otp || '').trim();
@@ -1515,6 +1517,13 @@ export class EngagementService implements OnModuleInit {
     for (const recipient of recipients) {
       const { userId, role } = recipient;
       const { actionUrl, targetApp } = computeRoleSafeDeepLink(role);
+      const recipientBody =
+        eventName === DomainEventName.ORDER_OUT_FOR_DELIVERY &&
+        role === UserRole.CUSTOMER &&
+        typeof deliveryOtp === 'string' &&
+        deliveryOtp
+          ? `${body} Your delivery code is ${deliveryOtp}. Give it to the rider only when you receive your parcel.`
+          : body;
       const baseMetadata = { ...payload, eventName, category, actionUrl, deepLink: actionUrl, targetApp };
       const enrichedMetadata = role ? { ...baseMetadata, targetRole: role } : baseMetadata;
       let allowedPushScopes: Array<'PUSH' | 'WEB_PUSH'> = ['PUSH', 'WEB_PUSH'];
@@ -1547,7 +1556,7 @@ export class EngagementService implements OnModuleInit {
             deepLink: actionUrl,
             eventId,
             title,
-            body,
+            body: recipientBody,
             description,
             category,
             priority: typeof payload.priority === 'string' ? payload.priority : 'NORMAL',
@@ -1625,7 +1634,7 @@ export class EngagementService implements OnModuleInit {
               notificationId: String(notif._id),
               eventId,
               title,
-              body,
+              body: recipientBody,
               recipientRole: role,
               data: enrichedMetadata,
             },
@@ -1692,8 +1701,8 @@ export class EngagementService implements OnModuleInit {
     }
 
     const from =
-      this.configService.get<string>('MAIL_FROM') ||
-      `Shopixo <${this.configService.get<string>('MAIL_USER', 'no-reply@shopixo.com')}>`;
+      this.configService.get<string>('SMTP_FROM') ||
+      `Samik Shopping <${this.configService.get<string>('SMTP_USER', 'no-reply@shopixo.com.np')}>`;
 
     try {
       await this.mailTransporter.sendMail({

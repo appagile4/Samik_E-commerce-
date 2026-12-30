@@ -24,6 +24,7 @@ import {
 import { DomainEventName } from '@app/event-contracts';
 import { RabbitmqService } from '@app/rabbitmq';
 import { RedisService } from '@app/redis';
+import { readDeliveryOtp } from './delivery-otp.util';
 import {
   AdminHandoverFallbackDto,
   CustomerConfirmHandoverDto,
@@ -1076,10 +1077,27 @@ export class PredictiveDispatchService {
               .lean()
           : [];
 
+        // Shown once the parcel is on its way and until it is handed over
+        const showDeliveryOtp = [
+          DeliveryStatus.PICKED_UP,
+          DeliveryStatus.OUT_FOR_DELIVERY,
+          DeliveryStatus.IN_TRANSIT,
+          DeliveryStatus.REACHED_CUSTOMER,
+          DeliveryStatus.DELIVERY_VERIFICATION_PENDING,
+        ].includes(job.status);
+        const deliveryOtp = showDeliveryOtp
+          ? await readDeliveryOtp(
+              this.jobModel,
+              String(job._id),
+              this.configService.getOrThrow<string>('OTP_HMAC_SECRET'),
+            ).catch(() => null)
+          : null;
+
         return {
           deliveryId: String(job._id),
           suborderId: job.suborderId,
           status: job.status,
+          deliveryOtp,
           preparationStatus: job.preparationStatus || 'READY_FOR_PICKUP',
           packingDurationMin: job.packingDurationMin ?? 15,
           packingReadyAt: job.packingReadyAt ?? null,

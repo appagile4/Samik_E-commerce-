@@ -200,7 +200,7 @@ export class BlogWorkspaceService implements OnModuleInit, OnModuleDestroy {
   async listWorkspaceArticles(
     user: RequestUserContext,
     query: {
-      view?: 'MY' | 'DRAFTS' | 'SUBMITTED' | 'PENDING_REVIEW' | 'PUBLISHED' | 'REJECTED' | 'SCHEDULED' | 'ALL';
+      view?: 'MY' | 'DRAFTS' | 'SUBMITTED' | 'PENDING_REVIEW' | 'PUBLISHED' | 'REJECTED' | 'SCHEDULED' | 'FEEDBACK' | 'ALL';
       search?: string;
       categorySlug?: string;
       page?: number;
@@ -218,7 +218,7 @@ export class BlogWorkspaceService implements OnModuleInit, OnModuleDestroy {
       hasEffectivePermission(user, Permission.BLOG_REVIEW_VIEW_SUBMISSIONS);
     const filter: Record<string, unknown> = {};
 
-    if (!canViewSubmissions || query.view === 'MY' || query.view === 'DRAFTS') {
+    if (!canViewSubmissions || ['MY', 'DRAFTS', 'FEEDBACK'].includes(query.view ?? '')) {
       filter.authorUserId = user.userId;
     }
 
@@ -228,6 +228,10 @@ export class BlogWorkspaceService implements OnModuleInit, OnModuleDestroy {
     } else if (query.view === 'PUBLISHED') filter.status = 'PUBLISHED';
     else if (query.view === 'REJECTED') filter.status = 'REJECTED';
     else if (query.view === 'SCHEDULED') filter.status = 'SCHEDULED';
+    else if (query.view === 'FEEDBACK') {
+      const written = { $nin: [null, ''] };
+      filter.$and = [{ $or: [{ editorialFeedback: written }, { rejectionReason: written }] }];
+    }
 
     if (query.categorySlug && query.categorySlug !== 'ALL') {
       filter.categorySlug = query.categorySlug.toLowerCase();

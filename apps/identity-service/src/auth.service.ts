@@ -6,6 +6,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  OnModuleInit,
   Optional,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -78,7 +79,7 @@ interface GoogleTokenInfo {
 }
 
 @Injectable()
-export class AuthService {
+export class AuthService implements OnModuleInit {
   private readonly logger = new Logger(AuthService.name);
   private readonly oauthExchangeFallback = new Map<
     string,
@@ -99,6 +100,20 @@ export class AuthService {
     private readonly rabbitmq: RabbitmqService,
     @Optional() private readonly redis?: RedisService,
   ) {}
+
+  async onModuleInit() {
+    if (process.env.SKIP_INFRA_CONNECT === 'true') return;
+    // Staff passwords used to be stored in a form that could be decrypted. Remove leftover copies;
+    // logins are unaffected because they use passwordHash.
+    await this.userModel.collection
+      .updateMany(
+        { adminVisiblePasswordEncrypted: { $exists: true } },
+        { $unset: { adminVisiblePasswordEncrypted: '' } },
+      )
+      .catch((err: Error) =>
+        this.logger.warn(`Could not remove stored staff passwords: ${err.message}`),
+      );
+  }
 
   async loginWithPassword(
     dto: PasswordLoginDto,
@@ -1272,9 +1287,6 @@ export class AuthService {
       });
     }
     user.passwordHash = await CryptoSecurityUtil.hashPassword(dto.password);
-    if (isSupportPortalRole(user.role)) {
-      user.adminVisiblePasswordEncrypted = this.encryptAdminVisiblePassword(dto.password);
-    }
     await user.save();
     await this.revokeAllUserSessionsAndSyncCache(userId);
     const updatedUser = await this.userModel.findById(userId);
@@ -1311,7 +1323,6 @@ export class AuthService {
         'Your password reset session could not be verified. Please request a new code.',
       );
     }
-    const existingUser = await this.userModel.findById(payload.sub).select('role').lean();
     const passwordHash = await CryptoSecurityUtil.hashPassword(dto.password);
     const updateSet: Record<string, unknown> = {
       passwordHash,
@@ -1319,9 +1330,6 @@ export class AuthService {
       lockedUntil: null,
       tokenInvalidBefore: new Date(),
     };
-    if (existingUser && isSupportPortalRole(existingUser.role)) {
-      updateSet.adminVisiblePasswordEncrypted = this.encryptAdminVisiblePassword(dto.password);
-    }
     await this.userModel.updateOne(
       { _id: payload.sub },
       {
@@ -2035,9 +2043,6 @@ export class AuthService {
 
     const passwordHash = await CryptoSecurityUtil.hashPassword(dto.password);
     user.passwordHash = passwordHash;
-    if (isSupportPortalRole(user.role)) {
-      user.adminVisiblePasswordEncrypted = this.encryptAdminVisiblePassword(dto.password);
-    }
     user.isActive = true;
     user.emailVerified = true;
     user.activationPending = false;
@@ -2066,26 +2071,6 @@ export class AuthService {
       bloggerRole: user.bloggerRole,
       loginPath: this.getActivationRedirectLoginPath(user),
     };
-  }
-
-  private getAdminPasswordEncryptionKey(): string {
-    return (
-      this.configService.get<string>('ENCRYPTION_KEY') ||
-      this.configService.getOrThrow<string>('JWT_REFRESH_SECRET')
-    );
-  }
-
-  private encryptAdminVisiblePassword(password: string): string {
-    return CryptoSecurityUtil.encryptSensitive(password, this.getAdminPasswordEncryptionKey());
-  }
-
-  private decryptAdminVisiblePassword(ciphertext?: string | null): string | null {
-    if (!ciphertext) return null;
-    try {
-      return CryptoSecurityUtil.decryptSensitive(ciphertext, this.getAdminPasswordEncryptionKey());
-    } catch {
-      return null;
-    }
   }
 
   async provisionManagedUserInternal(dto: InternalProvisionManagedUserDto) {
@@ -2135,10 +2120,6 @@ export class AuthService {
     const passwordHash = hasDirectPassword
       ? await CryptoSecurityUtil.hashPassword(initialPassword)
       : null;
-    const adminVisiblePasswordEncrypted =
-      hasDirectPassword && (dto.accountType === 'SUPPORT' || isSupportPortalRole(dto.role))
-        ? this.encryptAdminVisiblePassword(initialPassword)
-        : null;
 
     const initialStatus = hasDirectPassword
       ? dto.accountStatus && dto.accountStatus !== 'PENDING_ACTIVATION'
@@ -2152,7 +2133,6 @@ export class AuthService {
       phone: dto.phone?.trim() || undefined,
       avatarUrl: dto.avatarUrl || undefined,
       passwordHash,
-      adminVisiblePasswordEncrypted,
       role: dto.role,
       permissions: dto.permissions ?? [],
       emailVerified: hasDirectPassword,
@@ -2211,29 +2191,12 @@ export class AuthService {
       user.accountStatus = 'PENDING_ACTIVATION';
       user.isActive = false;
       user.passwordHash = null;
-      user.adminVisiblePasswordEncrypted = null;
       user.tokenInvalidBefore = new Date();
       await user.save();
       await this.revokeAllUserSessionsAndSyncCache(user.id);
     }
     const invite = await this.createAndDispatchActivationToken(user, accountType, actorId);
     return { resent: true, userId: user.id, expiresAt: invite.expiresAt };
-  }
-
-  async getManagedUserPasswordInternal(userId: string) {
-    const user = await this.userModel.findById(userId).lean();
-    if (!user) throw new NotFoundException('Support staff account not found.');
-    if (!isSupportPortalRole(user.role) && !user.supportDepartment && !user.supportRole) {
-      throw new ForbiddenException('Password access is restricted to support staff accounts.');
-    }
-    return {
-      userId: String(user._id),
-      email: user.email,
-      hasPassword: Boolean(user.passwordHash),
-      password: this.decryptAdminVisiblePassword(user.adminVisiblePasswordEncrypted),
-      activationPending: Boolean(user.activationPending),
-      accountStatus: user.accountStatus || 'ACTIVE',
-    };
   }
 
   async setManagedUserPasswordInternal(userId: string, dto: InternalSetManagedPasswordDto) {
@@ -2252,7 +2215,6 @@ export class AuthService {
     }
 
     user.passwordHash = await CryptoSecurityUtil.hashPassword(trimmedPassword);
-    user.adminVisiblePasswordEncrypted = this.encryptAdminVisiblePassword(trimmedPassword);
     user.activationPending = false;
     user.emailVerified = true;
     user.failedLoginAttempts = 0;

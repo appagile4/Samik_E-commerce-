@@ -217,9 +217,12 @@ describe('EngagementService (Support Internal Note Isolation & IDOR)', () => {
       deliveryPartnerId: partnerId,
       partnerId,
       userId: partnerUserId,
+      deliveryOtp: '482913',
     });
 
     expect(createdNotifs).toHaveLength(1);
+    expect(createdNotifs[0].body).toContain('482913');
+    expect(JSON.stringify(createdNotifs[0].metadata ?? {})).not.toContain('482913');
     expect(createdNotifs[0]).toMatchObject({
       userId: customerId,
       recipientRole: UserRole.CUSTOMER,

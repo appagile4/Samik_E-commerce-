@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import {
   LedgerDirection,
+  OrderStatusType,
   PaymentMethodType,
   PaymentStatusType,
   Prisma,
@@ -15,7 +16,12 @@ import {
 } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import Decimal from 'decimal.js';
-import { PaymentMethod, RequestUserContext, UserRole } from '@app/common';
+import {
+  PaymentMethod,
+  RequestUserContext,
+  resolveSuborderPayables,
+  UserRole,
+} from '@app/common';
 import { DomainEventName } from '@app/event-contracts';
 import { PrismaService } from '@app/postgresql';
 import { RabbitmqService } from '@app/rabbitmq';
@@ -37,6 +43,9 @@ export interface DoubleEntryLineInput {
   ownerType?: string;
   ownerId?: string;
 }
+
+/** Callers that refund automatically, without a person checking the money was returned. */
+const SYSTEM_REFUND_ACTORS = new Set(['order-service', 'system:finance-service']);
 
 @Injectable()
 export class LedgerSettlementService {
@@ -157,8 +166,17 @@ export class LedgerSettlementService {
     if (payment.customerId !== user.userId) {
       throw new ForbiddenException('You can only retry payments for your own orders');
     }
-    if (payment.status === PaymentStatusType.PAID) {
+    if (
+      payment.status === PaymentStatusType.PAID ||
+      payment.order.paymentStatus === PaymentStatusType.PAID
+    ) {
       throw new ConflictException('Order payment is already paid');
+    }
+    if (payment.order.status === OrderStatusType.CANCELLED) {
+      throw new ConflictException({
+        message: 'This order has been cancelled and can no longer be paid',
+        errorCode: 'ORDER_CANCELLED',
+      });
     }
 
     const nextAttemptNumber = (payment.attempts[0]?.attemptNumber ?? payment.attemptCount) + 1;
@@ -683,10 +701,14 @@ export class LedgerSettlementService {
   async recordCodCollection(user: RequestUserContext, dto: RecordCodCollectionDto) {
     const suborder = await this.prisma.vendorSuborder.findUnique({
       where: { id: dto.suborderId },
-      include: { order: true },
+      include: {
+        order: { include: { suborders: { select: { id: true, payableAmount: true } } } },
+      },
     });
     if (!suborder) throw new NotFoundException('Suborder not found');
-    const expected = new Decimal(suborder.payableAmount.toString());
+    const expected = new Decimal(
+      resolveSuborderPayables(suborder.order).get(suborder.id) ?? suborder.payableAmount.toString(),
+    );
     const collected = new Decimal(dto.collectedAmount);
     const discrepancy = expected.minus(collected);
     const hasMismatch = !discrepancy.eq(0);
@@ -829,6 +851,11 @@ export class LedgerSettlementService {
       } catch (err) {
         gatewayError =
           err instanceof Error ? err.message : 'Gateway refund invocation skipped/failed';
+        // Nobody has sent the money back yet, so an automatic refund must not be shown as done.
+        // (When a person records a refund here they have paid it out by hand.)
+        if (SYSTEM_REFUND_ACTORS.has(user.userId)) {
+          gatewayRefundStatus = PaymentStatusType.REFUND_PENDING;
+        }
       }
     }
 

@@ -354,6 +354,10 @@ export class DeliveryJob {
   @Prop({ required: true })
   deliveryOtpHash!: string;
 
+  /** Encrypted handover code, only for showing to the receiver. Must be selected explicitly. */
+  @Prop({ type: String, default: null, select: false })
+  deliveryOtpEncrypted?: string | null;
+
   @Prop({ type: String, default: null })
   pickupOtpHash?: string | null;
 

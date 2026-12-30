@@ -3,14 +3,24 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
+import axios from 'axios';
 import Decimal from 'decimal.js';
 import type { Model } from 'mongoose';
+import { CryptoSecurityUtil } from '@app/authentication';
 import { assertVendorTenantIsolation } from '@app/authorization';
-import { NEPAL_DEFAULTS, PaymentMethod, RequestUserContext, roundMoney } from '@app/common';
+import {
+  NEPAL_DEFAULTS,
+  PaymentMethod,
+  RequestUserContext,
+  roundMoney,
+  UserRole,
+} from '@app/common';
 import { CodEligibilityService, CodRulesConfig } from './cod-eligibility.service';
 import {
   AddCartItemDto,
@@ -33,6 +43,8 @@ import {
 
 @Injectable()
 export class CommerceService {
+  private readonly logger = new Logger(CommerceService.name);
+
   constructor(
     @InjectModel(Cart.name) private readonly cartModel: Model<CartDocument>,
     @InjectModel(Wishlist.name) private readonly wishlistModel: Model<WishlistDocument>,
@@ -335,6 +347,40 @@ export class CommerceService {
     return coupon;
   }
 
+  private async hasPreviousOrder(customerId: string): Promise<boolean> {
+    const orderUrl = this.configService.get<string>('ORDER_SERVICE_URL', 'http://localhost:3006');
+    const ctx: RequestUserContext = {
+      userId: 'commerce-service',
+      email: 'commerce@shopixo.internal',
+      role: UserRole.SUPER_ADMIN,
+      permissions: [],
+    };
+    const encoded = Buffer.from(JSON.stringify(ctx), 'utf8').toString('base64');
+    const secret = this.configService.getOrThrow<string>('INTERNAL_SERVICE_SECRET');
+    try {
+      const res = await axios.get<{ data?: { count?: number } }>(
+        `${orderUrl}/orders/internal/customer/${encodeURIComponent(customerId)}/order-count`,
+        {
+          headers: {
+            'x-internal-user-context': encoded,
+            'x-internal-signature': CryptoSecurityUtil.hmacHash(encoded, secret),
+            'x-internal-service-caller': 'commerce-service',
+          },
+          timeout: 5000,
+        },
+      );
+      const count = res.data?.data?.count;
+      if (typeof count !== 'number') throw new Error('unexpected order count response');
+      return count > 0;
+    } catch (err) {
+      this.logger.warn(`First-order check failed: ${(err as Error).message}`);
+      throw new ServiceUnavailableException({
+        message: 'We could not check this coupon right now. Please try again in a moment.',
+        errorCode: 'COUPON_CHECK_UNAVAILABLE',
+      });
+    }
+  }
+
   async calculateCheckoutQuote(customerId: string, dto: CheckoutQuoteDto) {
     const grouped = await this.getCartGroupedByVendor(customerId);
     if (grouped.vendorGroups.length === 0) {
@@ -420,6 +466,12 @@ export class CommerceService {
         throw new BadRequestException({
           message: `Minimum cart amount NPR ${coupon.minCartAmount} required for coupon "${code}"`,
           errorCode: 'COUPON_MIN_CART_NOT_MET',
+        });
+      }
+      if (coupon.firstOrderOnly && (await this.hasPreviousOrder(customerId))) {
+        throw new BadRequestException({
+          message: `Coupon "${code}" is only valid on your first order`,
+          errorCode: 'COUPON_FIRST_ORDER_ONLY',
         });
       }
       couponDiscount =

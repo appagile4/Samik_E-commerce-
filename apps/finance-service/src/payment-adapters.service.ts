@@ -1,8 +1,9 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import axios from 'axios';
 import { createHash, createHmac, timingSafeEqual } from 'crypto';
 import { PaymentMethod } from '@app/common';
+import { isDummyPaymentMode, isDummyPaymentRef, withDummyPayments } from './dummy-payment.adapter';
 
 export interface PaymentInitRequest {
   paymentId: string;
@@ -263,15 +264,17 @@ export class KhaltiPaymentAdapter implements IPaymentProviderAdapter {
     };
   }
 
-  async verify(providerRef: string): Promise<PaymentVerificationResult> {
+  async verify(providerRef: string, amount: string): Promise<PaymentVerificationResult> {
     const { key, base } = this.assertConfigured();
     const res = await axios.post<Record<string, unknown>>(
       `${base}/epayment/lookup/`,
       { pidx: providerRef },
       { headers: { Authorization: `Key ${key}` }, timeout: 8000 },
     );
+    // Khalti reports the amount in paisa
+    const amountMatches = Number(res.data?.total_amount) === Math.round(Number(amount) * 100);
     return {
-      verified: String(res.data?.status || '') === 'Completed',
+      verified: String(res.data?.status || '') === 'Completed' && amountMatches,
       providerRef,
       rawResponse: res.data,
     };
@@ -706,7 +709,7 @@ export class CashfreePaymentAdapter implements IPaymentProviderAdapter {
     };
   }
 
-  async verify(providerRef: string): Promise<PaymentVerificationResult> {
+  async verify(providerRef: string, amount: string): Promise<PaymentVerificationResult> {
     const { appId, secretKey, baseUrl } = this.assertConfigured();
     const res = await axios.get<Record<string, unknown>>(
       `${baseUrl}/orders/${encodeURIComponent(providerRef)}`,
@@ -720,7 +723,9 @@ export class CashfreePaymentAdapter implements IPaymentProviderAdapter {
       },
     );
     return {
-      verified: String(res.data?.order_status || '').toUpperCase() === 'PAID',
+      verified:
+        String(res.data?.order_status || '').toUpperCase() === 'PAID' &&
+        Math.round(Number(res.data?.order_amount) * 100) === Math.round(Number(amount) * 100),
       providerRef,
       rawResponse: res.data,
     };
@@ -818,6 +823,7 @@ export class PayuPaymentAdapter implements IPaymentProviderAdapter {
 @Injectable()
 export class PaymentAdapterRegistry {
   private readonly adapters: Map<PaymentMethod, IPaymentProviderAdapter>;
+  private readonly dummyMode: boolean;
 
   constructor(
     esewa: EsewaPaymentAdapter,
@@ -826,8 +832,15 @@ export class PaymentAdapterRegistry {
     razorpay: RazorpayPaymentAdapter,
     cashfree: CashfreePaymentAdapter,
     payu: PayuPaymentAdapter,
+    @Optional() config?: ConfigService,
   ) {
-    this.adapters = new Map<PaymentMethod, IPaymentProviderAdapter>([
+    this.dummyMode = isDummyPaymentMode(config);
+    if (this.dummyMode) {
+      new Logger(PaymentAdapterRegistry.name).warn(
+        'PAYMENT_MODE=dummy: online payments are SIMULATED, no money is collected',
+      );
+    }
+    const real: Array<[PaymentMethod, IPaymentProviderAdapter]> = [
       [PaymentMethod.ESEWA, esewa],
       [PaymentMethod.KHALTI, khalti],
       [PaymentMethod.FONEPAY, fonepay],
@@ -840,7 +853,15 @@ export class PaymentAdapterRegistry {
       [PaymentMethod.DEBIT_CARD, razorpay],
       [PaymentMethod.NET_BANKING, razorpay],
       [PaymentMethod.WALLET, esewa],
-    ]);
+    ];
+    this.adapters = new Map(
+      real.map(([method, adapter]) => [method, withDummyPayments(adapter, config)]),
+    );
+  }
+
+  /** False for a session opened before PAYMENT_MODE was switched to or from dummy. */
+  canReuseSession(providerRef?: string | null): boolean {
+    return isDummyPaymentRef(providerRef) === this.dummyMode;
   }
 
   getAdapter(method: PaymentMethod): IPaymentProviderAdapter {

@@ -326,6 +326,7 @@ export class GatewayController {
       headers: req.headers as Record<string, string | string[] | undefined>,
       user,
       requestId,
+      clientIp: req.ip,
     });
 
     for (const [k, v] of Object.entries(upstream.headers)) {

@@ -108,7 +108,7 @@ export class BlogController {
   workspaceListArticles(
     @CurrentUser() user: RequestUserContext,
     @Query('view')
-    view?: 'MY' | 'DRAFTS' | 'SUBMITTED' | 'PENDING_REVIEW' | 'PUBLISHED' | 'REJECTED' | 'SCHEDULED' | 'ALL',
+    view?: 'MY' | 'DRAFTS' | 'SUBMITTED' | 'PENDING_REVIEW' | 'PUBLISHED' | 'REJECTED' | 'SCHEDULED' | 'FEEDBACK' | 'ALL',
     @Query('search') search?: string,
     @Query('categorySlug') categorySlug?: string,
     @Query('page') page?: number,

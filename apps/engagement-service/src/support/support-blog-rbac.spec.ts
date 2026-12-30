@@ -201,7 +201,7 @@ describe('Support Management & Blogger Management Security Controls', () => {
     );
   });
 
-  it('forwards admin-configured password on staff creation and audits password view & change operations', async () => {
+  it('forwards admin-configured password on staff creation and audits password changes', async () => {
     const staffProfileDoc = {
       userId: 'sup-22',
       employeeId: 'EMP-9001',
@@ -245,14 +245,6 @@ describe('Support Management & Blogger Management Security Controls', () => {
           accountStatus: 'ACTIVE',
           passwordConfigured: true,
           invitationExpiresAt: null,
-        })
-        .mockResolvedValueOnce({
-          userId: 'sup-22',
-          email: 'support.spec@shopixo.np',
-          hasPassword: true,
-          password: 'InitialPass@99',
-          activationPending: false,
-          accountStatus: 'ACTIVE',
         })
         .mockResolvedValueOnce({
           updated: true,
@@ -304,12 +296,6 @@ describe('Support Management & Blogger Management Security Controls', () => {
       'POST',
       '/auth/internal/provision-user',
       expect.objectContaining({ password: 'InitialPass@99', accountStatus: 'ACTIVE' }),
-    );
-
-    const viewed = await adminService.getSupportStaffPassword('sup-22', superAdmin, '127.0.0.1');
-    expect(viewed.password).toBe('InitialPass@99');
-    expect(auditNotify.recordActivity).toHaveBeenCalledWith(
-      expect.objectContaining({ action: 'SUPPORT_STAFF_PASSWORD_VIEWED', targetId: 'sup-22' }),
     );
 
     const changed = await adminService.updateSupportStaffPassword(
@@ -375,6 +361,7 @@ describe('Support Management & Blogger Management Security Controls', () => {
     const auditNotify = {
       dispatchSupportNotification: jest.fn().mockResolvedValue(undefined),
       recordActivity: jest.fn().mockResolvedValue(undefined),
+      fetchUpstreamInternal: jest.fn().mockResolvedValue({ found: false, order: null }),
     };
 
     const ticketService = new SupportTicketService(
@@ -420,6 +407,25 @@ describe('Support Management & Blogger Management Security Controls', () => {
         orderNumber: '!!',
       }),
     ).rejects.toThrow(BadRequestException);
+
+    const customerCtx = { userId: 'c-1', role: UserRole.CUSTOMER, permissions: [] } as never;
+    const orderTicket = {
+      subject: 'Where is my order',
+      description: 'It has not arrived yet',
+      orderNumber: 'shp-1001',
+    };
+    // An order that does not exist, then somebody else's order
+    await expect(
+      ticketService.createRequesterOrStaffTicket(customerCtx, orderTicket),
+    ).rejects.toMatchObject({ response: { errorCode: 'ORDER_NOT_FOUND' } });
+    auditNotify.fetchUpstreamInternal.mockResolvedValue({
+      found: true,
+      order: { customerId: 'c-2', suborders: [] },
+    });
+    await expect(
+      ticketService.createRequesterOrStaffTicket(customerCtx, orderTicket),
+    ).rejects.toMatchObject({ response: { errorCode: 'ORDER_NOT_FOUND' } });
+    expect(ticketModel.create).not.toHaveBeenCalled();
 
     const selfAssigned = await ticketService.createRequesterOrStaffTicket(agentCtx, {
       subject: '  Order Delay Followup  ',

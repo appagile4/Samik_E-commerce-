@@ -61,4 +61,36 @@ describe('InventoryService (Atomic Stock Reservation)', () => {
 
     expect(res.reservations[0].availableAfter).toBe(7);
   });
+
+  it('settles only the requested items and records the movement', async () => {
+    const tx = {
+      inventoryReservation: {
+        findMany: jest.fn().mockResolvedValue([{ id: 'r1', inventoryId: 'inv-1', quantity: 2 }]),
+        update: jest.fn(),
+      },
+      inventory: { update: jest.fn().mockResolvedValue({ stockQty: 8, reservedQty: 1 }) },
+      inventoryMovement: { create: jest.fn() },
+      transactionalOutbox: { create: jest.fn() },
+    };
+    const prisma = {
+      runInTransaction: jest.fn((fn: (client: typeof tx) => Promise<unknown>) => fn(tx)),
+    } as unknown as PrismaService;
+    const service = new InventoryService(prisma, {} as RabbitmqService);
+    const items = [{ storeId: 's1', variantId: 'v1' }];
+
+    await service.releaseReservation('ord-1', 'CANCELLED', items);
+    expect(tx.inventoryReservation.findMany).toHaveBeenLastCalledWith({
+      where: { orderId: 'ord-1', status: 'RESERVED', inventory: { is: { OR: items } } },
+    });
+    expect(tx.inventory.update.mock.calls[0][0].data).toMatchObject({
+      reservedQty: { decrement: 2 },
+    });
+    expect(tx.inventory.update.mock.calls[0][0].data.stockQty).toBeUndefined();
+
+    await service.commitReservation('ord-1', items);
+    expect(tx.inventory.update.mock.calls[1][0].data).toMatchObject({
+      stockQty: { decrement: 2 },
+      reservedQty: { decrement: 2 },
+    });
+  });
 });

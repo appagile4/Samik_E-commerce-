@@ -123,8 +123,16 @@ export class FinanceController {
   @Roles(UserRole.CUSTOMER)
   @Post('payments/verify')
   @ApiOperation({ summary: 'Server-side trusted payment status verification' })
-  verifyPayment(@Body() dto: VerifyPaymentDto) {
-    return this.financeService.verifyPayment(dto);
+  verifyPayment(@CurrentUser() user: RequestUserContext, @Body() dto: VerifyPaymentDto) {
+    return this.financeService.verifyPayment(user, dto);
+  }
+
+  @InternalOnly()
+  @Roles(UserRole.SUPER_ADMIN)
+  @Post('payments/internal/orders/:orderId/reconcile')
+  @ApiOperation({ summary: 'Internal: ask the gateway whether an unpaid order was paid after all' })
+  reconcileOrderPayments(@Param('orderId') orderId: string) {
+    return this.financeService.reconcileOrderPayments(orderId);
   }
 
   @Public()

@@ -108,3 +108,32 @@ export class BulkAdjustStockDto {
   @Type(() => AdjustStockDto)
   items!: AdjustStockDto[];
 }
+
+export class ReservationItemRefDto {
+  @ApiProperty()
+  @IsString()
+  @IsNotEmpty()
+  storeId!: string;
+
+  @ApiProperty()
+  @IsString()
+  @IsNotEmpty()
+  variantId!: string;
+}
+
+export class SettleReservationDto {
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  reason?: string;
+
+  @ApiPropertyOptional({
+    type: [ReservationItemRefDto],
+    description: 'Limit to these items; leave out for the whole order',
+  })
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => ReservationItemRefDto)
+  items?: ReservationItemRefDto[];
+}

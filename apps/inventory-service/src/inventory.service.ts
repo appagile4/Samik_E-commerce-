@@ -5,19 +5,23 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { ReservationStatusType } from '@prisma/client';
-import { randomUUID } from 'crypto';
+import { Prisma, ReservationStatusType } from '@prisma/client';
 import { assertVendorTenantIsolation } from '@app/authorization';
 import { RequestUserContext } from '@app/common';
 import { DomainEventName } from '@app/event-contracts';
 import { PrismaService } from '@app/postgresql';
-import { RabbitmqService } from '@app/rabbitmq';
+import { createOutboxEventId, RabbitmqService } from '@app/rabbitmq';
 import {
   AdjustStockDto,
   BulkAdjustStockDto,
   ReserveStockDto,
   UpsertInventoryDto,
 } from './dto/inventory.dto';
+
+export interface ReservationItemRef {
+  storeId: string;
+  variantId: string;
+}
 
 @Injectable()
 export class InventoryService {
@@ -176,7 +180,7 @@ export class InventoryService {
 
       await tx.transactionalOutbox.create({
         data: {
-          eventId: randomUUID(),
+          eventId: createOutboxEventId(),
           aggregateType: 'OrderInventory',
           aggregateId: dto.orderId,
           eventName: DomainEventName.INVENTORY_RESERVED,
@@ -200,14 +204,33 @@ export class InventoryService {
     return { orderId: dto.orderId, reservations: reserved };
   }
 
-  async commitReservation(orderId: string) {
+  /** Reservations still held for an order, optionally only for some of its items. */
+  private heldReservationsWhere(
+    orderId: string,
+    items?: ReservationItemRef[],
+  ): Prisma.InventoryReservationWhereInput {
+    return {
+      orderId,
+      status: ReservationStatusType.RESERVED,
+      ...(items?.length
+        ? {
+            inventory: {
+              is: { OR: items.map((i) => ({ storeId: i.storeId, variantId: i.variantId })) },
+            },
+          }
+        : {}),
+    };
+  }
+
+  /** Stock has left the shop: take it out of both stock and reserved. Safe to call twice. */
+  async commitReservation(orderId: string, items?: ReservationItemRef[]) {
     return this.prisma.runInTransaction(async (tx) => {
       const reservations = await tx.inventoryReservation.findMany({
-        where: { orderId, status: ReservationStatusType.RESERVED },
+        where: this.heldReservationsWhere(orderId, items),
       });
 
       for (const res of reservations) {
-        await tx.inventory.update({
+        const updated = await tx.inventory.update({
           where: { id: res.inventoryId },
           data: {
             stockQty: { decrement: res.quantity },
@@ -219,15 +242,31 @@ export class InventoryService {
           where: { id: res.id },
           data: { status: ReservationStatusType.COMMITTED },
         });
+        await tx.inventoryMovement.create({
+          data: {
+            inventoryId: res.inventoryId,
+            delta: -res.quantity,
+            balanceAfter: updated.stockQty,
+            reservedAfter: updated.reservedQty,
+            movementType: 'COMMIT',
+            referenceId: orderId,
+            note: 'Shipped to customer',
+          },
+        });
       }
       return { orderId, committedCount: reservations.length };
     });
   }
 
-  async releaseReservation(orderId: string, reason = 'ORDER_CANCELLED_OR_FAILED') {
+  /** Give held stock back. With `items`, only those items of the order are released. */
+  async releaseReservation(
+    orderId: string,
+    reason = 'ORDER_CANCELLED_OR_FAILED',
+    items?: ReservationItemRef[],
+  ) {
     return this.prisma.runInTransaction(async (tx) => {
       const reservations = await tx.inventoryReservation.findMany({
-        where: { orderId, status: ReservationStatusType.RESERVED },
+        where: this.heldReservationsWhere(orderId, items),
       });
 
       for (const res of reservations) {
@@ -250,7 +289,7 @@ export class InventoryService {
             reservedAfter: updated.reservedQty,
             movementType: 'RELEASE',
             referenceId: orderId,
-            note: reason,
+            note: reason.slice(0, 255),
           },
         });
       }
@@ -258,7 +297,7 @@ export class InventoryService {
       if (reservations.length > 0) {
         await tx.transactionalOutbox.create({
           data: {
-            eventId: randomUUID(),
+            eventId: createOutboxEventId(),
             aggregateType: 'OrderInventory',
             aggregateId: orderId,
             eventName: DomainEventName.INVENTORY_RELEASED,

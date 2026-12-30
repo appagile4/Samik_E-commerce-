@@ -836,7 +836,6 @@ export class SupportAdminService implements OnModuleInit {
             isActive: 1,
             isSuspended: 1,
             passwordHash: 1,
-            adminVisiblePasswordEncrypted: 1,
           },
         },
       )
@@ -861,7 +860,6 @@ export class SupportAdminService implements OnModuleInit {
         lastLoginAt: idUser?.lastLoginAt ?? null,
         lastLoginIp: idUser?.lastLoginIp ?? null,
         hasPassword: Boolean(idUser?.passwordHash),
-        canRevealPassword: Boolean(idUser?.adminVisiblePasswordEncrypted),
       });
     }
     return result;
@@ -900,7 +898,6 @@ export class SupportAdminService implements OnModuleInit {
               isActive: 1,
               isSuspended: 1,
               passwordHash: 1,
-              adminVisiblePasswordEncrypted: 1,
             },
           },
         ),
@@ -915,7 +912,6 @@ export class SupportAdminService implements OnModuleInit {
 
     const passwordStatus = {
       hasPassword: Boolean(idUser?.passwordHash),
-      canRevealPassword: Boolean(idUser?.adminVisiblePasswordEncrypted),
       activationPending: Boolean(idUser?.activationPending),
     };
     const safeIdentityState = idUser
@@ -939,49 +935,6 @@ export class SupportAdminService implements OnModuleInit {
       assignmentHistory: assignments,
       internalNotesWritten: notes,
       activityLogs: logs,
-    };
-  }
-
-  async getSupportStaffPassword(
-    userId: string,
-    actor: RequestUserContext,
-    ipAddress = '',
-  ) {
-    const profile = await this.staffModel.findOne({ userId }).lean();
-    if (!profile) throw new NotFoundException('Support staff profile not found');
-
-    const res = await this.auditNotify.callIdentityInternal<{
-      userId: string;
-      email: string;
-      hasPassword: boolean;
-      password: string | null;
-      activationPending: boolean;
-      accountStatus: string;
-    }>('GET', `/auth/internal/users/${userId}/managed-password`);
-
-    await this.auditNotify.recordActivity({
-      actorId: actor.userId,
-      actorRole: actor.role,
-      action: 'SUPPORT_STAFF_PASSWORD_VIEWED',
-      targetType: 'SUPPORT_STAFF',
-      targetId: userId,
-      afterData: {
-        employeeId: profile.employeeId,
-        email: profile.email,
-        passwordAvailable: Boolean(res.password),
-      },
-      ipAddress,
-    });
-
-    return {
-      userId: profile.userId,
-      employeeId: profile.employeeId,
-      fullName: profile.fullName,
-      email: profile.email,
-      hasPassword: res.hasPassword,
-      password: res.password,
-      activationPending: res.activationPending,
-      accountStatus: res.accountStatus,
     };
   }
 

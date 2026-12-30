@@ -12,9 +12,6 @@ export class User {
   @Prop({ type: String, default: null })
   passwordHash!: string | null;
 
-  @Prop({ type: String, default: null })
-  adminVisiblePasswordEncrypted?: string | null;
-
   @Prop({ required: true, trim: true })
   fullName!: string;
 

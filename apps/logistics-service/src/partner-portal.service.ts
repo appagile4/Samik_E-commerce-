@@ -27,6 +27,7 @@ import {
 import { DomainEventName } from '@app/event-contracts';
 import { RabbitmqService } from '@app/rabbitmq';
 import { RedisService } from '@app/redis';
+import { issueDeliveryOtp } from './delivery-otp.util';
 import {
   CreateReplacementDeliveryDto,
   CreateReversePickupDto,
@@ -1278,9 +1279,10 @@ export class PartnerPortalService implements OnModuleInit {
     });
     if (existing) return existing;
 
-    const deliveryOtp = CryptoSecurityUtil.generateNumericOtp(6);
-    const secret = this.configService.getOrThrow<string>('OTP_HMAC_SECRET');
-    const deliveryOtpHash = CryptoSecurityUtil.hmacHash(`${dto.suborderId}:${deliveryOtp}`, secret);
+    const deliveryOtp = issueDeliveryOtp(
+      dto.suborderId,
+      this.configService.getOrThrow<string>('OTP_HMAC_SECRET'),
+    );
 
     let dropLat = dto.dropLat ?? 27.7172;
     let dropLng = dto.dropLng ?? 85.324;
@@ -1321,7 +1323,7 @@ export class PartnerPortalService implements OnModuleInit {
       returnRequestId: dto.returnRequestId,
       dispatchUniqueKey: `REVERSE:${dto.returnRequestId}`,
       status: DeliveryStatus.SEARCHING_PARTNER,
-      deliveryOtpHash,
+      ...deliveryOtp.fields,
       statusHistory: [
         {
           from: null,
@@ -1348,9 +1350,10 @@ export class PartnerPortalService implements OnModuleInit {
     });
     if (existing) return existing;
 
-    const deliveryOtp = CryptoSecurityUtil.generateNumericOtp(6);
-    const secret = this.configService.getOrThrow<string>('OTP_HMAC_SECRET');
-    const deliveryOtpHash = CryptoSecurityUtil.hmacHash(`${dto.suborderId}:${deliveryOtp}`, secret);
+    const deliveryOtp = issueDeliveryOtp(
+      dto.suborderId,
+      this.configService.getOrThrow<string>('OTP_HMAC_SECRET'),
+    );
 
     const job = await this.jobModel.create({
       orderId: dto.orderId,
@@ -1374,7 +1377,7 @@ export class PartnerPortalService implements OnModuleInit {
       replacementRequestId: dto.replacementRequestId,
       dispatchUniqueKey: `REPLACEMENT:${dto.replacementRequestId}`,
       status: DeliveryStatus.SEARCHING_PARTNER,
-      deliveryOtpHash,
+      ...deliveryOtp.fields,
       statusHistory: [
         {
           from: null,

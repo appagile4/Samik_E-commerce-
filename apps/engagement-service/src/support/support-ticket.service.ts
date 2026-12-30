@@ -215,6 +215,7 @@ export class SupportTicketService implements OnModuleInit, OnModuleDestroy {
         'Order number must be 4–40 characters using letters, numbers, or hyphens.',
       );
     }
+    if (orderNumber) await this.assertOrderNumberExists(user, orderNumber);
     const sla = await this.computeSlaDates(resolved.departmentCode, category, priority);
 
     let requesterId = user.userId;
@@ -461,6 +462,41 @@ export class SupportTicketService implements OnModuleInit, OnModuleDestroy {
     return this.sanitizeTicketForRequester(
       ticket.toObject() as unknown as Record<string, unknown>,
     );
+  }
+
+  /** Rejects typos and other people's orders. If the order service is down the ticket still goes in. */
+  private async assertOrderNumberExists(user: RequestUserContext, orderNumber: string) {
+    // Riders quote the delivery number shown in their app, which is not an order number
+    if (user.role === UserRole.DELIVERY_PARTNER && orderNumber.startsWith('DLV-')) return;
+
+    const lookup = await this.auditNotify.fetchUpstreamInternal<{
+      found?: boolean;
+      order?: {
+        customerId: string;
+        suborders: Array<{ vendorId: string; deliveryPartnerId: string | null }>;
+      } | null;
+    }>(
+      'ORDER_SERVICE_URL',
+      'http://localhost:3006',
+      `/orders/internal/by-number/${encodeURIComponent(orderNumber)}`,
+    );
+    if (typeof lookup?.found !== 'boolean') return;
+
+    const order = lookup.order;
+    const isOwnOrder =
+      user.role === UserRole.CUSTOMER
+        ? order?.customerId === user.userId
+        : user.role === UserRole.VENDOR
+          ? order?.suborders.some((s) => s.vendorId === user.vendorId)
+          : user.role === UserRole.DELIVERY_PARTNER
+            ? order?.suborders.some((s) => s.deliveryPartnerId === user.deliveryPartnerId)
+            : true;
+    if (!lookup.found || !isOwnOrder) {
+      throw new BadRequestException({
+        message: `Order number ${orderNumber} was not found. Please check it or leave it blank.`,
+        errorCode: 'ORDER_NOT_FOUND',
+      });
+    }
   }
 
   private sanitizeTicketForRequester(ticket: Record<string, unknown>) {

@@ -21,13 +21,19 @@ import { randomUUID } from 'crypto';
 import Decimal from 'decimal.js';
 import { CryptoSecurityUtil } from '@app/authentication';
 import { assertResourceOwnership, assertVendorTenantIsolation } from '@app/authorization';
-import { Permission, RequestUserContext, resolveDeliveryAddressDefaults, UserRole } from '@app/common';
+import {
+  allocateOrderPayable,
+  Permission,
+  RequestUserContext,
+  resolveDeliveryAddressDefaults,
+  resolveSuborderPayables,
+  UserRole,
+} from '@app/common';
 import { DomainEventName } from '@app/event-contracts';
 import { PrismaService } from '@app/postgresql';
-import { RabbitmqService } from '@app/rabbitmq';
+import { createOutboxEventId, RabbitmqService } from '@app/rabbitmq';
 import {
   CancelOrderDto,
-  CreateReturnRequestDto,
   PlaceOrderDto,
   ReviewReturnRequestDto,
   UpdateSuborderStatusDto,
@@ -55,6 +61,32 @@ export const ALLOWED_SUBORDER_TRANSITIONS: Record<SuborderStatusType, SuborderSt
   [SuborderStatusType.RETURNED]: [SuborderStatusType.REFUNDED],
   [SuborderStatusType.REFUNDED]: [],
 };
+
+/** Suborders that have not left the shop yet and can still be cancelled. */
+export const CANCELLABLE_SUBORDER_STATUSES: SuborderStatusType[] = [
+  SuborderStatusType.PENDING_PAYMENT,
+  SuborderStatusType.PLACED,
+  SuborderStatusType.ACCEPTED,
+  SuborderStatusType.PROCESSING,
+  SuborderStatusType.READY_FOR_PICKUP,
+];
+
+/** Cancelled before shipping. A refund moves CANCELLED to REFUNDED, so both must count. */
+export function wasCancelledBeforeShipping(sub: {
+  status: SuborderStatusType;
+  dispatchedAt: Date | null;
+  deliveredAt: Date | null;
+}): boolean {
+  return (
+    sub.status === SuborderStatusType.CANCELLED ||
+    (sub.status === SuborderStatusType.REFUNDED && !sub.dispatchedAt && !sub.deliveredAt)
+  );
+}
+
+interface CancellationActor {
+  id: string;
+  role: string;
+}
 
 interface CommerceQuoteResponse {
   data?: {
@@ -116,6 +148,64 @@ export class OrderService {
       'x-internal-signature': CryptoSecurityUtil.hmacHash(encoded, secret),
       'x-internal-service-caller': 'order-service',
     };
+  }
+
+  private systemHeaders(): Record<string, string> {
+    return this.buildInternalHeaders({
+      userId: 'order-service',
+      email: 'orders@shopixo.internal',
+      role: UserRole.SUPER_ADMIN,
+      permissions: Object.values(Permission),
+    });
+  }
+
+  /**
+   * Commits (shipped) or releases (cancelled) the stock held for an order. With `items` only those
+   * items are touched. A failed call is only logged: OrderMaintenanceService retries it later.
+   */
+  async settleReservedStock(
+    action: 'commit' | 'release',
+    orderId: string,
+    items?: Array<{ storeId: string; variantId: string }>,
+    reason?: string,
+  ): Promise<boolean> {
+    const inventoryUrl = this.configService.get<string>(
+      'INVENTORY_SERVICE_URL',
+      'http://localhost:3007',
+    );
+    try {
+      await axios.post(
+        `${inventoryUrl}/inventory/reservations/${orderId}/${action}`,
+        { ...(reason ? { reason } : {}), ...(items ? { items } : {}) },
+        { headers: this.systemHeaders(), timeout: 6000 },
+      );
+      return true;
+    } catch (err) {
+      this.logger.warn(
+        `Inventory ${action} failed for order ${orderId}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return false;
+    }
+  }
+
+  /** The parcel has left the shop, so its reserved stock becomes sold stock. */
+  async commitSuborderStock(suborderId: string): Promise<void> {
+    const sub = await this.prisma.vendorSuborder.findUnique({
+      where: { id: suborderId },
+      select: { orderId: true, storeId: true, items: { select: { variantId: true } } },
+    });
+    if (!sub) return;
+    await this.settleReservedStock(
+      'commit',
+      sub.orderId,
+      sub.items.map((i) => ({ storeId: sub.storeId, variantId: i.variantId })),
+    );
+  }
+
+  private async markOutboxPublished(eventId: string): Promise<void> {
+    await this.prisma.transactionalOutbox
+      .updateMany({ where: { eventId }, data: { published: true, publishedAt: new Date() } })
+      .catch(() => undefined);
   }
 
   private rethrowUpstreamAxiosError(err: unknown, fallbackMessage: string): never {
@@ -237,9 +327,23 @@ export class OrderService {
       return commissionDefaultPct;
     };
 
+    // What the customer really pays, split per seller (coupon and platform/COD fees included)
+    const suborderPayables = allocateOrderPayable(
+      quote.breakdown.finalPayableAmount,
+      quote.suborders.map((sub) =>
+        new Decimal(sub.subtotalAmount)
+          .plus(sub.deliveryFee)
+          .plus(sub.packagingFee)
+          .plus(sub.taxAmount)
+          .toFixed(2),
+      ),
+    );
+    const createdEventId = createOutboxEventId();
+
+    let createdOrder;
     try {
       // 3. Persist Parent Order + Vendor Suborders + Address Snapshot + Outbox in 1 ACID tx
-      const createdOrder = await this.prisma.runInTransaction(async (tx) => {
+      createdOrder = await this.prisma.runInTransaction(async (tx) => {
         const isCod = dto.paymentMethod === 'COD';
         const initialSubStatus = isCod
           ? SuborderStatusType.PLACED
@@ -319,10 +423,6 @@ export class OrderService {
                   ? totalSubCommission.div(subAmount).mul(100)
                   : commissionDefaultPct;
                 const vendorNet = subAmount.minus(totalSubCommission);
-                const payable = subAmount
-                  .plus(sub.deliveryFee)
-                  .plus(sub.packagingFee)
-                  .plus(sub.taxAmount);
 
                 return {
                   suborderNumber: `${orderNumber}-V${idx + 1}`,
@@ -336,7 +436,7 @@ export class OrderService {
                   commissionRatePct: new Prisma.Decimal(effectiveRatePct.toFixed(3)),
                   commissionAmount: new Prisma.Decimal(totalSubCommission.toFixed(2)),
                   vendorNetPayable: new Prisma.Decimal(vendorNet.toFixed(2)),
-                  payableAmount: new Prisma.Decimal(payable.toFixed(2)),
+                  payableAmount: new Prisma.Decimal(suborderPayables[idx]),
                   distanceKm: new Prisma.Decimal(sub.distanceKm),
                   items: {
                     create: resolvedItems,
@@ -359,7 +459,7 @@ export class OrderService {
 
         await tx.transactionalOutbox.create({
           data: {
-            eventId: randomUUID(),
+            eventId: createdEventId,
             aggregateType: 'Order',
             aggregateId: order.id,
             eventName: DomainEventName.ORDER_CREATED,
@@ -375,35 +475,30 @@ export class OrderService {
 
         return order;
       });
-
-      // Clear customer cart asynchronously (non-blocking)
-      await axios
-        .delete(`${commerceUrl}/cart`, { headers: internalHeaders, timeout: 3000 })
-        .catch(() => undefined);
-
-      await this.rabbitmq.publish(
-        DomainEventName.ORDER_CREATED,
-        {
-          orderId: createdOrder.id,
-          orderNumber: createdOrder.orderNumber,
-          customerId: user.userId,
-          totalAmount: quote.breakdown.finalPayableAmount,
-        },
-        { producer: 'order-service' },
-      );
-
-      return createdOrder;
     } catch (err) {
       // Saga compensation: release atomic inventory reservation if order creation failed
-      await axios
-        .post(
-          `${inventoryUrl}/inventory/reservations/${orderId}/release`,
-          { reason: 'ORDER_CREATION_FAILED' },
-          { headers: internalHeaders, timeout: 5000 },
-        )
-        .catch(() => undefined);
+      await this.settleReservedStock('release', orderId, undefined, 'ORDER_CREATION_FAILED');
       throw err;
     }
+
+    // The order exists from here on; nothing below may fail it or give its stock back
+    await axios
+      .delete(`${commerceUrl}/cart`, { headers: internalHeaders, timeout: 3000 })
+      .catch(() => undefined);
+
+    const published = await this.rabbitmq.publish(
+      DomainEventName.ORDER_CREATED,
+      {
+        orderId: createdOrder.id,
+        orderNumber: createdOrder.orderNumber,
+        customerId: user.userId,
+        totalAmount: quote.breakdown.finalPayableAmount,
+      },
+      { producer: 'order-service', eventId: createdEventId },
+    );
+    if (published) await this.markOutboxPublished(createdEventId);
+
+    return createdOrder;
   }
 
   async getMyOrders(customerId: string) {
@@ -492,7 +587,15 @@ export class OrderService {
   ) {
     const suborder = await this.prisma.vendorSuborder.findUnique({
       where: { id: suborderId },
-      include: { items: true, order: { include: { addressSnapshot: true } } },
+      include: {
+        items: true,
+        order: {
+          include: {
+            addressSnapshot: true,
+            suborders: { select: { id: true, payableAmount: true } },
+          },
+        },
+      },
     });
     if (!suborder) throw new NotFoundException('Seller suborder not found');
     assertVendorTenantIsolation(user, suborder.vendorId, allowAdmin);
@@ -523,6 +626,28 @@ export class OrderService {
         errorCode: 'INVALID_ORDER_TRANSITION',
       });
     }
+
+    const payable = resolveSuborderPayables(suborder.order).get(suborder.id) ?? '0.00';
+    const snap = suborder.order.addressSnapshot;
+    const dispatchPayload = {
+      orderId: suborder.orderId,
+      suborderId: suborder.id,
+      vendorId: suborder.vendorId,
+      storeId: suborder.storeId,
+      customerId: suborder.order.customerId,
+      preparationStatus:
+        targetStatus === SuborderStatusType.READY_FOR_PICKUP ? 'READY_FOR_PICKUP' : 'PACKING',
+      productIds: suborder.items.map((item) => item.productId),
+      distanceKm: Number(suborder.distanceKm),
+      dropLat: Number(snap?.latitude ?? 27.7172),
+      dropLng: Number(snap?.longitude ?? 85.324),
+      dropAddress: snap ? `${snap.street}, ${snap.municipality}, ${snap.district}` : null,
+      customerName: snap?.fullName || null,
+      customerPhone: snap?.phone || null,
+      codAmountToCollect:
+        suborder.order.paymentMethod === PaymentMethodType.COD ? payable : '0.00',
+    };
+    const readyEventId = createOutboxEventId();
 
     const updated = await this.prisma.runInTransaction(async (tx) => {
       const timestamps: Prisma.VendorSuborderUpdateInput = {};
@@ -556,7 +681,7 @@ export class OrderService {
             requestedBy: user.userId,
             requesterRole: user.role,
             reason: dto.reason?.trim() || 'Cancelled by seller',
-            refundAmount: suborder.payableAmount,
+            refundAmount: new Prisma.Decimal(payable),
           },
         });
       }
@@ -564,23 +689,11 @@ export class OrderService {
       if (targetStatus === SuborderStatusType.READY_FOR_PICKUP) {
         await tx.transactionalOutbox.create({
           data: {
-            eventId: randomUUID(),
+            eventId: readyEventId,
             aggregateType: 'VendorSuborder',
             aggregateId: suborderId,
             eventName: DomainEventName.ORDER_READY_FOR_PICKUP,
-            payload: {
-              orderId: suborder.orderId,
-              suborderId: suborder.id,
-              vendorId: suborder.vendorId,
-              storeId: suborder.storeId,
-              distanceKm: Number(suborder.distanceKm),
-              dropLat: Number(suborder.order.addressSnapshot?.latitude ?? 27.7172),
-              dropLng: Number(suborder.order.addressSnapshot?.longitude ?? 85.324),
-              codAmountToCollect:
-                suborder.order.paymentMethod === PaymentMethodType.COD
-                  ? suborder.payableAmount.toFixed(2)
-                  : '0.00',
-            },
+            payload: dispatchPayload,
           },
         });
       }
@@ -593,49 +706,20 @@ export class OrderService {
       targetStatus === SuborderStatusType.PROCESSING ||
       targetStatus === SuborderStatusType.READY_FOR_PICKUP
     ) {
-      const snap = suborder.order.addressSnapshot;
-      const prepStatus =
-        targetStatus === SuborderStatusType.READY_FOR_PICKUP ? 'READY_FOR_PICKUP' : 'PACKING';
-      const dispatchPayload = {
-        orderId: suborder.orderId,
-        suborderId: suborder.id,
-        vendorId: suborder.vendorId,
-        storeId: suborder.storeId,
-        customerId: suborder.order.customerId,
-        preparationStatus: prepStatus,
-        productIds: suborder.items.map((item) => item.productId),
-        distanceKm: Number(suborder.distanceKm),
-        dropLat: Number(snap?.latitude ?? 27.7172),
-        dropLng: Number(snap?.longitude ?? 85.324),
-        dropAddress: snap ? `${snap.street}, ${snap.municipality}, ${snap.district}` : null,
-        customerName: snap?.fullName || null,
-        customerPhone: snap?.phone || null,
-        codAmountToCollect:
-          suborder.order.paymentMethod === PaymentMethodType.COD
-            ? suborder.payableAmount.toFixed(2)
-            : '0.00',
-      };
-
       const published =
         targetStatus === SuborderStatusType.READY_FOR_PICKUP
-          ? await this.rabbitmq
-              .publish(DomainEventName.ORDER_READY_FOR_PICKUP, dispatchPayload, {
-                producer: 'order-service',
-              })
-              .catch(() => false)
+          ? await this.rabbitmq.publish(DomainEventName.ORDER_READY_FOR_PICKUP, dispatchPayload, {
+              producer: 'order-service',
+              eventId: readyEventId,
+            })
           : false;
+      if (published) await this.markOutboxPublished(readyEventId);
 
       if (!published) {
         const logisticsUrl = this.configService.get<string>(
           'LOGISTICS_SERVICE_URL',
           'http://localhost:3009',
         );
-        const systemCtx: RequestUserContext = {
-          userId: 'order-service',
-          email: 'orders@shopixo.internal',
-          role: UserRole.SUPER_ADMIN,
-          permissions: Object.values(Permission),
-        };
         await axios
           .post(
             `${logisticsUrl}/dispatch/request`,
@@ -657,7 +741,7 @@ export class OrderService {
               customerName: dispatchPayload.customerName || undefined,
               customerPhone: dispatchPayload.customerPhone || undefined,
             },
-            { headers: this.buildInternalHeaders(systemCtx), timeout: 8000 },
+            { headers: this.systemHeaders(), timeout: 8000 },
           )
           .catch((err: unknown) => {
             this.logger.warn(
@@ -665,6 +749,13 @@ export class OrderService {
             );
           });
       }
+    }
+
+    if (
+      targetStatus === SuborderStatusType.DISPATCHED ||
+      targetStatus === SuborderStatusType.DELIVERED
+    ) {
+      await this.commitSuborderStock(suborder.id);
     }
 
     if (targetStatus === SuborderStatusType.CANCELLED) {
@@ -678,6 +769,51 @@ export class OrderService {
     return updated;
   }
 
+  /** Cancels the given suborders that are still cancellable and returns the ids it cancelled. */
+  private async cancelSubordersInTx(
+    tx: Prisma.TransactionClient,
+    order: {
+      id: string;
+      finalPayableAmount: Prisma.Decimal;
+      suborders: Array<{ id: string; status: SuborderStatusType; payableAmount: Prisma.Decimal }>;
+    },
+    suborderIds: string[],
+    actor: CancellationActor,
+    reason: string,
+  ): Promise<string[]> {
+    const payables = resolveSuborderPayables(order);
+    const cancelled: string[] = [];
+    for (const sub of order.suborders.filter((s) => suborderIds.includes(s.id))) {
+      const res = await tx.vendorSuborder.updateMany({
+        where: { id: sub.id, status: { in: CANCELLABLE_SUBORDER_STATUSES } },
+        data: { status: SuborderStatusType.CANCELLED },
+      });
+      if (res.count === 0) continue;
+      cancelled.push(sub.id);
+      await tx.orderStatusHistory.create({
+        data: {
+          suborderId: sub.id,
+          fromStatus: sub.status,
+          toStatus: SuborderStatusType.CANCELLED,
+          actorId: actor.id,
+          actorRole: actor.role,
+          reason,
+        },
+      });
+      await tx.orderCancellation.create({
+        data: {
+          orderId: order.id,
+          suborderId: sub.id,
+          requestedBy: actor.id,
+          requesterRole: actor.role,
+          reason,
+          refundAmount: new Prisma.Decimal(payables.get(sub.id) ?? '0.00'),
+        },
+      });
+    }
+    return cancelled;
+  }
+
   private async compensateCancelledSuborders(
     orderId: string,
     cancelledSuborderIds: string[],
@@ -687,78 +823,67 @@ export class OrderService {
 
     const order = await this.prisma.order.findUnique({
       where: { id: orderId },
-      include: { suborders: true, payments: true },
+      include: {
+        suborders: { include: { items: { select: { variantId: true } } } },
+        payments: true,
+      },
     });
     if (!order) return;
 
-    const systemCtx: RequestUserContext = {
-      userId: 'order-service',
-      email: 'orders@shopixo.internal',
-      role: UserRole.SUPER_ADMIN,
-      permissions: Object.values(Permission),
-    };
-    const headers = this.buildInternalHeaders(systemCtx);
+    const cancelledSubs = order.suborders.filter((s) => cancelledSuborderIds.includes(s.id));
+    const nothingLeft = order.suborders.every(wasCancelledBeforeShipping);
+    if (nothingLeft && order.status !== OrderStatusType.CANCELLED) {
+      await this.prisma.order.update({
+        where: { id: order.id },
+        data: { status: OrderStatusType.CANCELLED },
+      });
+    }
 
-    const remainingActive = order.suborders.filter((s) => s.status !== SuborderStatusType.CANCELLED);
-    if (remainingActive.length === 0) {
-      if (order.status !== OrderStatusType.CANCELLED) {
-        await this.prisma.order.update({
-          where: { id: order.id },
-          data: { status: OrderStatusType.CANCELLED },
-        });
-      }
-      const inventoryUrl = this.configService.get<string>(
-        'INVENTORY_SERVICE_URL',
-        'http://localhost:3004',
-      );
+    await this.settleReservedStock(
+      'release',
+      order.id,
+      nothingLeft
+        ? undefined
+        : cancelledSubs.flatMap((s) =>
+            s.items.map((i) => ({ storeId: s.storeId, variantId: i.variantId })),
+          ),
+      reason,
+    );
+
+    if (order.paymentMethod === PaymentMethodType.COD) return;
+    // After a first partial refund the payment is PARTIALLY_REFUNDED but still refundable
+    const paidPayment = order.payments.find(
+      (p) =>
+        p.status === PaymentStatusType.PAID || p.status === PaymentStatusType.PARTIALLY_REFUNDED,
+    );
+    if (!paidPayment) return;
+
+    const financeUrl = this.configService.get<string>(
+      'FINANCE_SERVICE_URL',
+      'http://localhost:3008',
+    );
+    const payables = resolveSuborderPayables(order);
+    for (const sub of cancelledSubs) {
+      const amount = Number(payables.get(sub.id) ?? 0);
+      if (amount <= 0) continue;
       await axios
         .post(
-          `${inventoryUrl}/inventory/reservations/${order.id}/release`,
-          { reason },
-          { headers, timeout: 6000 },
+          `${financeUrl}/payments/refunds/execute`,
+          {
+            paymentId: paidPayment.id,
+            suborderId: sub.id,
+            amount,
+            refundType: nothingLeft ? 'FULL' : 'PARTIAL',
+            reason,
+            idempotencyKey: `auto-cancel-refund:${sub.id}`,
+          },
+          { headers: this.systemHeaders(), timeout: 8000 },
         )
         .catch((err: unknown) => {
           this.logger.warn(
-            `Inventory reservation release failed for ${order.id}: ${err instanceof Error ? err.message : String(err)}`,
+            `Prepaid refund execution deferred for suborder ${sub.id}: ${err instanceof Error ? err.message : String(err)}`,
           );
         });
-    }
-
-    if (order.paymentMethod !== PaymentMethodType.COD) {
-      const paidPayment = order.payments.find((p) => p.status === PaymentStatusType.PAID);
-      if (paidPayment) {
-        const financeUrl = this.configService.get<string>(
-          'FINANCE_SERVICE_URL',
-          'http://localhost:3007',
-        );
-        for (const subId of cancelledSuborderIds) {
-          const sub = order.suborders.find((s) => s.id === subId);
-          if (!sub) continue;
-          const amount =
-            order.suborders.length === 1 && remainingActive.length === 0
-              ? Number(order.finalPayableAmount)
-              : Number(sub.payableAmount);
-          if (amount <= 0) continue;
-          await axios
-            .post(
-              `${financeUrl}/payments/refunds/execute`,
-              {
-                paymentId: paidPayment.id,
-                suborderId: sub.id,
-                amount,
-                refundType: remainingActive.length === 0 ? 'FULL' : 'PARTIAL',
-                reason,
-                idempotencyKey: `auto-cancel-refund:${sub.id}`,
-              },
-              { headers, timeout: 8000 },
-            )
-            .catch((err: unknown) => {
-              this.logger.warn(
-                `Prepaid refund execution deferred for suborder ${sub.id}: ${err instanceof Error ? err.message : String(err)}`,
-              );
-            });
-        }
-      }
     }
   }
 
@@ -773,70 +898,84 @@ export class OrderService {
     });
     if (!order) return { cancelled: false, reason: 'ORDER_NOT_FOUND' };
 
-    const targets = params.suborderId
-      ? order.suborders.filter((s) => s.id === params.suborderId)
-      : order.suborders;
-    const eligible = targets.filter(
-      (s) =>
-        s.status !== SuborderStatusType.DISPATCHED &&
-        s.status !== SuborderStatusType.DELIVERED &&
-        s.status !== SuborderStatusType.CANCELLED &&
-        s.status !== SuborderStatusType.REFUNDED,
+    const cancelReason =
+      params.reason || 'Automatic cancellation: no delivery partner accepted within 15 minutes';
+    const targetIds = order.suborders
+      .filter((s) => !params.suborderId || s.id === params.suborderId)
+      .map((s) => s.id);
+
+    const cancelledIds = await this.prisma.runInTransaction((tx) =>
+      this.cancelSubordersInTx(
+        tx,
+        order,
+        targetIds,
+        { id: 'DISPATCH_TIMEOUT_WATCHDOG', role: 'SYSTEM' },
+        cancelReason,
+      ),
     );
-    if (eligible.length === 0) {
+    if (cancelledIds.length === 0) {
       return { cancelled: false, reason: 'NO_ELIGIBLE_SUBORDER' };
     }
 
-    const cancelReason =
-      params.reason || 'Automatic cancellation: no delivery partner accepted within 15 minutes';
-
-    await this.prisma.runInTransaction(async (tx) => {
-      for (const sub of eligible) {
-        await tx.vendorSuborder.update({
-          where: { id: sub.id },
-          data: { status: SuborderStatusType.CANCELLED },
-        });
-        await tx.orderStatusHistory.create({
-          data: {
-            suborderId: sub.id,
-            fromStatus: sub.status,
-            toStatus: SuborderStatusType.CANCELLED,
-            actorId: 'DISPATCH_TIMEOUT_WATCHDOG',
-            actorRole: 'SYSTEM',
-            reason: cancelReason,
-          },
-        });
-        await tx.orderCancellation.create({
-          data: {
-            orderId: order.id,
-            suborderId: sub.id,
-            requestedBy: 'SYSTEM',
-            requesterRole: 'SYSTEM',
-            reason: cancelReason,
-            refundAmount: sub.payableAmount,
-          },
-        });
-      }
-    });
-
-    const cancelledIds = eligible.map((s) => s.id);
     await this.compensateCancelledSuborders(order.id, cancelledIds, cancelReason);
 
-    await this.rabbitmq
-      .publish(
-        DomainEventName.ORDER_CANCELLED,
-        {
-          orderId: order.id,
-          suborderId: params.suborderId ?? cancelledIds[0],
-          customerId: order.customerId,
-          reason: cancelReason,
-          cancelledBy: 'NO_DELIVERY_PARTNER_AVAILABLE',
-        },
-        { producer: 'order-service' },
-      )
-      .catch(() => undefined);
+    await this.rabbitmq.publish(
+      DomainEventName.ORDER_CANCELLED,
+      {
+        orderId: order.id,
+        suborderId: params.suborderId ?? cancelledIds[0],
+        customerId: order.customerId,
+        reason: cancelReason,
+        cancelledBy: 'NO_DELIVERY_PARTNER_AVAILABLE',
+      },
+      { producer: 'order-service' },
+    );
 
     return { cancelled: true, orderId: order.id, cancelledSuborderIds: cancelledIds };
+  }
+
+  /**
+   * Cancels an online order that was never paid, which gives its stock back.
+   * Does nothing if the payment arrived in the meantime.
+   */
+  async cancelUnpaidOrder(orderId: string, notifyCustomer = true): Promise<boolean> {
+    const reason = 'Automatic cancellation: payment was not completed in time';
+    const result = await this.prisma.runInTransaction(async (tx) => {
+      const order = await tx.order.findUnique({
+        where: { id: orderId },
+        include: { suborders: true },
+      });
+      if (
+        !order ||
+        order.status !== OrderStatusType.PENDING_PAYMENT ||
+        order.paymentStatus === PaymentStatusType.PAID
+      ) {
+        return null;
+      }
+      const cancelledIds = await this.cancelSubordersInTx(
+        tx,
+        order,
+        order.suborders.map((s) => s.id),
+        { id: 'PAYMENT_TIMEOUT_WATCHDOG', role: 'SYSTEM' },
+        reason,
+      );
+      await tx.order.update({
+        where: { id: orderId },
+        data: { status: OrderStatusType.CANCELLED },
+      });
+      return { customerId: order.customerId, cancelledIds };
+    });
+    if (!result) return false;
+
+    await this.compensateCancelledSuborders(orderId, result.cancelledIds, reason);
+    if (notifyCustomer) {
+      await this.rabbitmq.publish(
+        DomainEventName.ORDER_CANCELLED,
+        { orderId, customerId: result.customerId, reason, cancelledBy: 'PAYMENT_TIMEOUT' },
+        { producer: 'order-service' },
+      );
+    }
+    return true;
   }
 
   async getOrderOwnerInternal(orderId: string) {
@@ -855,6 +994,34 @@ export class OrderService {
     return order;
   }
 
+  /** Answers `found: false` instead of 404, so callers can tell "no such order" from an outage. */
+  async findOrderByNumberInternal(orderNumber: string) {
+    const number = orderNumber.trim();
+    const order = await this.prisma.order.findFirst({
+      where: {
+        OR: [
+          { orderNumber: { equals: number, mode: 'insensitive' } },
+          { suborders: { some: { suborderNumber: { equals: number, mode: 'insensitive' } } } },
+        ],
+      },
+      select: {
+        id: true,
+        orderNumber: true,
+        customerId: true,
+        suborders: { select: { vendorId: true, deliveryPartnerId: true } },
+      },
+    });
+    return { found: Boolean(order), order };
+  }
+
+  /** Used by checkout to decide whether a "first order only" coupon applies. */
+  async countCustomerOrdersInternal(customerId: string) {
+    const count = await this.prisma.order.count({
+      where: { customerId, status: { not: OrderStatusType.CANCELLED } },
+    });
+    return { customerId, count };
+  }
+
   async cancelOrder(user: RequestUserContext, orderId: string, dto: CancelOrderDto) {
     const order = await this.prisma.order.findUnique({
       where: { id: orderId },
@@ -863,99 +1030,57 @@ export class OrderService {
     if (!order) throw new NotFoundException('Order not found');
     assertResourceOwnership(user, order.customerId);
 
-    const targets = dto.suborderId
+    const requested = dto.suborderId
       ? order.suborders.filter((s) => s.id === dto.suborderId)
       : order.suborders;
-    if (targets.length === 0) throw new NotFoundException('Target suborder not found');
+    if (requested.length === 0) throw new NotFoundException('Target suborder not found');
 
+    const targets = requested.filter((s) => !wasCancelledBeforeShipping(s));
+    if (targets.length === 0) {
+      throw new ConflictException({
+        message: 'This order is already cancelled',
+        errorCode: 'ORDER_ALREADY_CANCELLED',
+      });
+    }
+    const notCancellable = (suborderNumber: string) =>
+      new ConflictException({
+        message: `Suborder ${suborderNumber} cannot be cancelled once dispatched/delivered`,
+        errorCode: 'CANCELLATION_NOT_ALLOWED',
+      });
     for (const sub of targets) {
-      if (
-        sub.status === SuborderStatusType.DISPATCHED ||
-        sub.status === SuborderStatusType.DELIVERED
-      ) {
-        throw new ConflictException({
-          message: `Suborder ${sub.suborderNumber} cannot be cancelled once dispatched/delivered`,
-          errorCode: 'CANCELLATION_NOT_ALLOWED',
-        });
+      if (!CANCELLABLE_SUBORDER_STATUSES.includes(sub.status)) {
+        throw notCancellable(sub.suborderNumber);
       }
     }
 
-    await this.prisma.runInTransaction(async (tx) => {
-      for (const sub of targets) {
-        await tx.vendorSuborder.update({
-          where: { id: sub.id },
-          data: { status: SuborderStatusType.CANCELLED },
-        });
-        await tx.orderStatusHistory.create({
-          data: {
-            suborderId: sub.id,
-            fromStatus: sub.status,
-            toStatus: SuborderStatusType.CANCELLED,
-            actorId: user.userId,
-            actorRole: user.role,
-            reason: dto.reason,
-          },
-        });
-        await tx.orderCancellation.create({
-          data: {
-            orderId: order.id,
-            suborderId: sub.id,
-            requestedBy: user.userId,
-            requesterRole: user.role,
-            reason: dto.reason,
-            refundAmount: sub.payableAmount,
-          },
-        });
-      }
-
-      if (!dto.suborderId) {
-        await tx.order.update({
-          where: { id: order.id },
-          data: { status: OrderStatusType.CANCELLED },
-        });
-      }
+    const cancelledIds = await this.prisma.runInTransaction(async (tx) => {
+      const ids = await this.cancelSubordersInTx(
+        tx,
+        order,
+        targets.map((s) => s.id),
+        { id: user.userId, role: user.role },
+        dto.reason,
+      );
+      // Something moved on (for example dispatched) while the customer was cancelling
+      const missed = targets.find((s) => !ids.includes(s.id));
+      if (missed) throw notCancellable(missed.suborderNumber);
+      return ids;
     });
 
-    await this.compensateCancelledSuborders(
-      order.id,
-      targets.map((s) => s.id),
-      dto.reason,
-    );
+    await this.compensateCancelledSuborders(order.id, cancelledIds, dto.reason);
 
     await this.rabbitmq.publish(
       DomainEventName.ORDER_CANCELLED,
-      { orderId: order.id, suborderId: dto.suborderId, customerId: order.customerId, reason: dto.reason },
+      {
+        orderId: order.id,
+        suborderId: dto.suborderId,
+        customerId: order.customerId,
+        reason: dto.reason,
+      },
       { producer: 'order-service' },
     );
 
     return { cancelled: true, orderId, suborderId: dto.suborderId ?? null };
-  }
-
-  async createReturnRequest(user: RequestUserContext, dto: CreateReturnRequestDto) {
-    const suborder = await this.prisma.vendorSuborder.findUnique({
-      where: { id: dto.suborderId },
-      include: { order: true },
-    });
-    if (!suborder) throw new NotFoundException('Suborder not found');
-    assertResourceOwnership(user, suborder.order.customerId);
-
-    if (suborder.status !== SuborderStatusType.DELIVERED) {
-      throw new BadRequestException('Returns can only be requested on delivered suborders');
-    }
-
-    return this.prisma.returnRequest.create({
-      data: {
-        suborderId: dto.suborderId,
-        orderItemId: dto.orderItemId,
-        customerId: user.userId,
-        quantity: dto.quantity,
-        reason: dto.reason,
-        description: dto.description,
-        evidenceUrls: dto.evidenceUrls ?? [],
-        refundPreference: dto.refundPreference,
-        requestedAmount: new Prisma.Decimal(dto.requestedAmount ?? 0),
-      },
-    });
   }
 
   async adminListOrders(query: {

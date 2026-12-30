@@ -2,11 +2,16 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  HttpException,
   Injectable,
+  Logger,
   NotFoundException,
+  Optional,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import {
   LedgerDirection,
+  OrderStatusType,
   PaymentMethodType,
   PaymentStatusType,
   PayoutCycleType,
@@ -17,10 +22,16 @@ import {
 import { randomUUID } from 'crypto';
 import Decimal from 'decimal.js';
 import { assertVendorTenantIsolation } from '@app/authorization';
-import { PaymentMethod, RequestUserContext } from '@app/common';
+import {
+  PaymentMethod,
+  Permission,
+  RequestUserContext,
+  resolveSuborderPayables,
+  UserRole,
+} from '@app/common';
 import { DomainEventName } from '@app/event-contracts';
 import { PrismaService } from '@app/postgresql';
-import { RabbitmqService } from '@app/rabbitmq';
+import { createOutboxEventId, RabbitmqService } from '@app/rabbitmq';
 import { DeliveryFareEngine, DistanceSlabRule, FareRuleSnapshot } from './delivery-fare.engine';
 import {
   ApproveRefundDto,
@@ -31,29 +42,79 @@ import {
   UpsertFareRuleDto,
   VerifyPaymentDto,
 } from './dto/finance.dto';
-import { PaymentAdapterRegistry } from './payment-adapters.service';
+import { LedgerSettlementService } from './ledger-settlement.service';
+import { isDummyPaymentRef } from './dummy-payment.adapter';
+import { PaymentAdapterRegistry, PaymentInitResult } from './payment-adapters.service';
+
+/** A payment that has not been settled yet and may still turn out to be paid. */
+const OPEN_PAYMENT_STATUSES: PaymentStatusType[] = [
+  PaymentStatusType.CREATED,
+  PaymentStatusType.PENDING,
+  PaymentStatusType.INITIATED,
+  PaymentStatusType.PROCESSING,
+  PaymentStatusType.AUTHORIZED,
+  PaymentStatusType.FAILED,
+  PaymentStatusType.EXPIRED,
+  PaymentStatusType.CANCELLED,
+];
+const SETTLED_PAYMENT_STATUSES: PaymentStatusType[] = [
+  PaymentStatusType.PAID,
+  PaymentStatusType.REFUND_PENDING,
+  PaymentStatusType.PARTIALLY_REFUNDED,
+  PaymentStatusType.REFUNDED,
+];
+const CANCELLED_SUBORDER_STATUSES: SuborderStatusType[] = [
+  SuborderStatusType.CANCELLED,
+  SuborderStatusType.REFUNDED,
+];
+
+interface GatewayProof {
+  providerRef: string;
+  rawResponse: Record<string, unknown>;
+}
 
 @Injectable()
 export class FinanceService {
+  private readonly logger = new Logger(FinanceService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly rabbitmq: RabbitmqService,
     private readonly paymentAdapters: PaymentAdapterRegistry,
     private readonly fareEngine: DeliveryFareEngine,
+    @Optional()
+    private readonly ledgerSettlement?: LedgerSettlementService,
   ) {}
 
   async initiatePayment(user: RequestUserContext, dto: InitiatePaymentDto, headerKey?: string) {
-    const idempotencyKey = dto.idempotencyKey || headerKey || `${dto.orderId}:${dto.provider}`;
-    const existing = await this.prisma.payment.findUnique({ where: { idempotencyKey } });
-    if (existing) return existing;
-
-    const order = await this.prisma.order.findUnique({ where: { id: dto.orderId } });
+    const order = await this.prisma.order.findUnique({
+      where: { id: dto.orderId },
+      include: { suborders: true },
+    });
     if (!order) throw new NotFoundException('Order not found');
     if (order.customerId !== user.userId) {
       throw new ForbiddenException('You can only initiate payment for your own order');
     }
 
+    const idempotencyKey = dto.idempotencyKey || headerKey || `${dto.orderId}:${dto.provider}`;
+    const existing = await this.prisma.payment.findUnique({
+      where: { idempotencyKey },
+      include: { attempts: { orderBy: { attemptNumber: 'desc' }, take: 1 } },
+    });
+    if (existing && (existing.customerId !== user.userId || existing.orderId !== order.id)) {
+      throw new ConflictException('This payment reference is already used for another order');
+    }
+    if (existing && SETTLED_PAYMENT_STATUSES.includes(existing.status)) return existing;
+
+    if (order.status === OrderStatusType.CANCELLED) {
+      throw new ConflictException({
+        message: 'This order has been cancelled and can no longer be paid',
+        errorCode: 'ORDER_CANCELLED',
+      });
+    }
+
     if (dto.provider === PaymentMethod.COD) {
+      if (existing) return existing;
       if (!order.codEligible) {
         throw new BadRequestException({
           message:
@@ -74,22 +135,45 @@ export class FinanceService {
       });
     }
 
-    const payment = await this.prisma.payment.create({
-      data: {
-        orderId: order.id,
-        customerId: user.userId,
-        provider: dto.provider as unknown as PaymentMethodType,
-        status: PaymentStatusType.INITIATED,
-        amount: order.finalPayableAmount,
-        idempotencyKey,
-      },
-    });
+    if (order.paymentStatus === PaymentStatusType.PAID) {
+      throw new ConflictException({
+        message: 'This order is already paid',
+        errorCode: 'ORDER_ALREADY_PAID',
+      });
+    }
+
+    // Repeated request for a session we already opened: hand back the same gateway link/form
+    const savedSession = existing?.attempts[0]?.responsePayload as unknown as
+      | PaymentInitResult
+      | null
+      | undefined;
+    if (
+      existing &&
+      savedSession &&
+      this.paymentAdapters.canReuseSession(savedSession.providerRef)
+    ) {
+      return { paymentId: existing.id, ...savedSession };
+    }
+
+    const amountDue = new Prisma.Decimal(this.outstandingAmount(order).toFixed(2));
+    const payment =
+      existing ??
+      (await this.prisma.payment.create({
+        data: {
+          orderId: order.id,
+          customerId: user.userId,
+          provider: dto.provider as unknown as PaymentMethodType,
+          status: PaymentStatusType.INITIATED,
+          amount: amountDue,
+          idempotencyKey,
+        },
+      }));
 
     const adapter = this.paymentAdapters.getAdapter(dto.provider);
     const initResult = await adapter.initiate({
       paymentId: payment.id,
       orderNumber: order.orderNumber,
-      amount: order.finalPayableAmount.toFixed(2),
+      amount: payment.amount.toFixed(2),
       currency: order.currency,
       preferredMethodLabel: dto.provider,
     });
@@ -106,11 +190,11 @@ export class FinanceService {
     await this.prisma.paymentAttempt.create({
       data: {
         paymentId: payment.id,
-        attemptNumber: 1,
+        attemptNumber: (existing?.attempts[0]?.attemptNumber ?? 0) + 1,
         provider: dto.provider as unknown as PaymentMethodType,
         gatewayName: String(initResult.provider),
         gatewayTransactionRef: initResult.providerRef,
-        requestedAmount: order.finalPayableAmount,
+        requestedAmount: payment.amount,
         currency: order.currency,
         status: PaymentStatusType.INITIATED,
         responsePayload: initResult as unknown as Prisma.InputJsonValue,
@@ -132,28 +216,143 @@ export class FinanceService {
     return { paymentId: payment.id, ...initResult };
   }
 
-  async verifyPayment(dto: VerifyPaymentDto) {
-    const payment = await this.prisma.payment.findUnique({ where: { id: dto.paymentId } });
+  /** What the customer owes once sellers' parts that were cancelled are left out. */
+  private outstandingAmount(order: {
+    finalPayableAmount: Prisma.Decimal;
+    status: OrderStatusType;
+    suborders: Array<{ id: string; status: SuborderStatusType; payableAmount: Prisma.Decimal }>;
+  }): Decimal {
+    if (order.status === OrderStatusType.CANCELLED) return new Decimal(0);
+    const payables = resolveSuborderPayables(order);
+    return order.suborders
+      .filter((s) => !CANCELLED_SUBORDER_STATUSES.includes(s.status))
+      .reduce((acc, s) => acc.plus(payables.get(s.id) ?? 0), new Decimal(0));
+  }
+
+  async verifyPayment(user: RequestUserContext, dto: VerifyPaymentDto) {
+    const payment = await this.prisma.payment.findUnique({
+      where: { id: dto.paymentId },
+      select: { id: true, customerId: true, status: true },
+    });
     if (!payment) throw new NotFoundException('Payment not found');
-    if (payment.status === PaymentStatusType.PAID) {
-      return { alreadyVerified: true, payment };
+    if (payment.customerId !== user.userId) {
+      throw new ForbiddenException('You can only verify your own payment');
+    }
+    if (SETTLED_PAYMENT_STATUSES.includes(payment.status)) {
+      return {
+        alreadyVerified: true,
+        payment: await this.prisma.payment.findUnique({ where: { id: payment.id } }),
+      };
     }
 
-    const adapter = this.paymentAdapters.getAdapter(payment.provider as unknown as PaymentMethod);
-    const verified = await adapter.verify(dto.providerRef, payment.amount.toFixed(2), dto.payload);
-
-    if (!verified.verified) {
-      await this.prisma.payment.update({
-        where: { id: payment.id },
-        data: { status: PaymentStatusType.FAILED },
-      });
-      throw new BadRequestException({
-        message: 'Payment verification failed at provider gateway',
-        errorCode: 'PAYMENT_VERIFICATION_FAILED',
+    const { proof, unknown } = await this.askGateway(payment.id, dto);
+    if (proof) {
+      return this.markPaymentPaidIdempotent(payment.id, proof.providerRef, proof.rawResponse);
+    }
+    if (unknown instanceof HttpException) throw unknown;
+    if (unknown) {
+      throw new ServiceUnavailableException({
+        message:
+          'We could not reach the payment provider to confirm your payment. Please try again in a moment.',
+        errorCode: 'PAYMENT_VERIFICATION_UNAVAILABLE',
       });
     }
 
-    return this.markPaymentPaidIdempotent(payment.id, verified.providerRef, verified.rawResponse);
+    await this.prisma.payment.updateMany({
+      where: { id: payment.id, status: { in: OPEN_PAYMENT_STATUSES } },
+      data: { status: PaymentStatusType.FAILED },
+    });
+    throw new BadRequestException({
+      message: 'Payment verification failed at provider gateway',
+      errorCode: 'PAYMENT_VERIFICATION_FAILED',
+    });
+  }
+
+  /**
+   * Asks the gateway about the references WE created for this payment (newest first). The reference
+   * sent by a client is never trusted on its own: it could belong to somebody else's payment.
+   */
+  private async askGateway(
+    paymentId: string,
+    client?: { providerRef: string; payload?: Record<string, unknown> },
+  ): Promise<{ proof?: GatewayProof; unknown?: unknown }> {
+    const payment = await this.prisma.payment.findUnique({
+      where: { id: paymentId },
+      include: { attempts: { orderBy: { attemptNumber: 'desc' }, take: 5 } },
+    });
+    if (!payment) throw new NotFoundException('Payment not found');
+
+    const sessions = new Map<string, { provider: PaymentMethod; ref: string }>();
+    const addSession = (provider: PaymentMethodType, ref: string | null) => {
+      if (ref) {
+        sessions.set(`${provider}:${ref}`, { provider: provider as unknown as PaymentMethod, ref });
+      }
+    };
+    addSession(payment.provider, payment.providerRef);
+    for (const attempt of payment.attempts) {
+      addSession(attempt.provider, attempt.gatewayTransactionRef);
+    }
+
+    let unknown: unknown;
+    for (const { provider, ref } of sessions.values()) {
+      const adapter = this.paymentAdapters.getAdapter(provider);
+      // Razorpay opens a session by order id but settles it under a payment id from the client
+      const settlesUnderClientRef =
+        adapter.provider === PaymentMethod.RAZORPAY && !isDummyPaymentRef(ref);
+      if (settlesUnderClientRef && !client) {
+        unknown ??= new Error('Razorpay payments are confirmed by the client callback');
+        continue;
+      }
+      try {
+        const result = await adapter.verify(
+          settlesUnderClientRef ? client!.providerRef : ref,
+          payment.amount.toFixed(2),
+          client?.payload,
+        );
+        if (!result.verified) continue;
+        if (settlesUnderClientRef && String(result.rawResponse?.order_id || '') !== ref) continue;
+        return { proof: { providerRef: result.providerRef, rawResponse: result.rawResponse } };
+      } catch (err) {
+        unknown = err;
+      }
+    }
+    return { unknown };
+  }
+
+  /**
+   * Checks an unpaid order with the gateway before it is cancelled. Customers can pay and then
+   * close the tab, in which case nobody ever calls verifyPayment.
+   */
+  async reconcileOrderPayments(
+    orderId: string,
+  ): Promise<{ result: 'PAID' | 'UNPAID' | 'UNKNOWN' }> {
+    const payments = await this.prisma.payment.findMany({
+      where: { orderId, provider: { not: PaymentMethodType.COD } },
+      select: { id: true, status: true },
+    });
+    if (payments.some((p) => SETTLED_PAYMENT_STATUSES.includes(p.status))) {
+      return { result: 'PAID' };
+    }
+
+    let undecided = false;
+    for (const payment of payments) {
+      const { proof, unknown } = await this.askGateway(payment.id);
+      if (proof) {
+        await this.markPaymentPaidIdempotent(payment.id, proof.providerRef, proof.rawResponse);
+        return { result: 'PAID' };
+      }
+      // A gateway without credentials cannot have taken any money
+      if (unknown && this.errorCodeOf(unknown) !== 'PAYMENT_PROVIDER_NOT_CONFIGURED') {
+        undecided = true;
+      }
+    }
+    return { result: undecided ? 'UNKNOWN' : 'UNPAID' };
+  }
+
+  private errorCodeOf(err: unknown): string | undefined {
+    if (!(err instanceof HttpException)) return undefined;
+    const body = err.getResponse();
+    return typeof body === 'object' ? (body as { errorCode?: string }).errorCode : undefined;
   }
 
   async handleWebhook(
@@ -183,6 +382,42 @@ export class FinanceService {
         })
       : null;
 
+    // A signature proves who sent the message, not that money arrived (eSewa signs pending payments
+    // and the payment form itself with the same key), so the gateway is asked before we mark it paid.
+    let proof: GatewayProof | undefined;
+    if (payment && OPEN_PAYMENT_STATUSES.includes(payment.status)) {
+      if (provider === PaymentMethod.FONEPAY) {
+        // Fonepay has no status API here; its signature covers the reference and the amount
+        const amountMatches =
+          Math.round(Number(payload.AMT) * 100) === Math.round(Number(payment.amount) * 100);
+        if (!amountMatches) {
+          throw new BadRequestException({
+            message: 'Webhook amount does not match the payment',
+            errorCode: 'WEBHOOK_AMOUNT_MISMATCH',
+          });
+        }
+        proof = { providerRef, rawResponse: payload };
+      } else {
+        const answer = await this.askGateway(payment.id, { providerRef, payload });
+        if (answer.unknown && !answer.proof) {
+          // Not recorded as processed, so the gateway's retry gets another chance
+          throw new ServiceUnavailableException({
+            message: 'Payment could not be confirmed with the provider yet',
+            errorCode: 'PAYMENT_VERIFICATION_UNAVAILABLE',
+          });
+        }
+        proof = answer.proof;
+      }
+    }
+
+    if (payment && proof) {
+      await this.markPaymentPaidIdempotent(payment.id, proof.providerRef, proof.rawResponse);
+    }
+
+    // Only a settled payment is final; a "pending" message must not block the later "complete" one
+    const processed = Boolean(
+      payment && (proof || SETTLED_PAYMENT_STATUSES.includes(payment.status)),
+    );
     await this.prisma.paymentWebhook.upsert({
       where: { eventKey },
       create: {
@@ -191,17 +426,13 @@ export class FinanceService {
         eventKey,
         signatureValid: true,
         payload: payload as unknown as Prisma.InputJsonValue,
-        processed: Boolean(payment),
-        processedAt: payment ? new Date() : null,
+        processed,
+        processedAt: processed ? new Date() : null,
       },
-      update: { processed: Boolean(payment), processedAt: payment ? new Date() : null },
+      update: { processed, processedAt: processed ? new Date() : null },
     });
 
-    if (payment && payment.status !== PaymentStatusType.PAID) {
-      await this.markPaymentPaidIdempotent(payment.id, providerRef, payload);
-    }
-
-    return { processed: true, eventKey };
+    return { processed, eventKey };
   }
 
   private async markPaymentPaidIdempotent(
@@ -209,11 +440,17 @@ export class FinanceService {
     providerRef: string,
     rawResponse: Record<string, unknown>,
   ) {
-    const updated = await this.prisma.runInTransaction(async (tx) => {
+    const eventId = createOutboxEventId();
+    const { payment, justPaid, refundDue } = await this.prisma.runInTransaction(async (tx) => {
       const current = await tx.payment.findUniqueOrThrow({ where: { id: paymentId } });
-      if (current.status === PaymentStatusType.PAID) {
-        return current;
+      if (SETTLED_PAYMENT_STATUSES.includes(current.status)) {
+        return { payment: current, justPaid: false, refundDue: new Decimal(0) };
       }
+      const order = await tx.order.findUniqueOrThrow({
+        where: { id: current.orderId },
+        include: { suborders: true },
+      });
+      const paidBefore = order.paymentStatus === PaymentStatusType.PAID;
 
       const paid = await tx.payment.update({
         where: { id: paymentId },
@@ -247,34 +484,80 @@ export class FinanceService {
 
       await tx.order.update({
         where: { id: paid.orderId },
-        data: { paymentStatus: PaymentStatusType.PAID, placedAt: new Date() },
-      });
-
-      await tx.vendorSuborder.updateMany({
-        where: { orderId: paid.orderId, status: SuborderStatusType.PENDING_PAYMENT },
-        data: { status: SuborderStatusType.PLACED },
-      });
-
-      await tx.transactionalOutbox.create({
         data: {
-          eventId: randomUUID(),
-          aggregateType: 'Payment',
-          aggregateId: paymentId,
-          eventName: DomainEventName.PAYMENT_SUCCESS,
-          payload: { paymentId, orderId: paid.orderId, amount: paid.amount.toFixed(2) },
+          paymentStatus: PaymentStatusType.PAID,
+          placedAt: order.placedAt ?? new Date(),
+          // A cancelled order stays cancelled; its money is refunded below
+          ...(order.status === OrderStatusType.PENDING_PAYMENT
+            ? { status: OrderStatusType.CONFIRMED }
+            : {}),
         },
       });
 
-      return paid;
+      if (order.status !== OrderStatusType.CANCELLED) {
+        await tx.vendorSuborder.updateMany({
+          where: { orderId: paid.orderId, status: SuborderStatusType.PENDING_PAYMENT },
+          data: { status: SuborderStatusType.PLACED },
+        });
+      }
+
+      // Paid twice, or paid for parts that were cancelled meanwhile: that money goes back
+      const owed = paidBefore ? new Decimal(0) : this.outstandingAmount(order);
+      const excess = Decimal.max(0, new Decimal(paid.amount.toString()).minus(owed));
+
+      await tx.transactionalOutbox.create({
+        data: {
+          eventId,
+          aggregateType: 'Payment',
+          aggregateId: paymentId,
+          eventName: DomainEventName.ORDER_PAID,
+          payload: { orderId: paid.orderId, paymentId, amount: paid.amount.toFixed(2) },
+        },
+      });
+
+      return { payment: paid, justPaid: true, refundDue: excess };
     });
 
-    await this.rabbitmq.publish(
-      DomainEventName.ORDER_PAID,
-      { orderId: updated.orderId, paymentId: updated.id, amount: updated.amount.toFixed(2) },
-      { producer: 'finance-service' },
-    );
+    if (justPaid) {
+      const published = await this.rabbitmq.publish(
+        DomainEventName.ORDER_PAID,
+        { orderId: payment.orderId, paymentId: payment.id, amount: payment.amount.toFixed(2) },
+        { producer: 'finance-service', eventId },
+      );
+      if (published) {
+        await this.prisma.transactionalOutbox
+          .updateMany({ where: { eventId }, data: { published: true, publishedAt: new Date() } })
+          .catch(() => undefined);
+      }
+      if (refundDue.gt(0)) await this.refundUnneededPayment(payment.id, refundDue);
+    }
 
-    return updated;
+    return payment;
+  }
+
+  private async refundUnneededPayment(paymentId: string, amount: Decimal): Promise<void> {
+    try {
+      if (!this.ledgerSettlement) throw new Error('refund service unavailable');
+      await this.ledgerSettlement.executeRefundWithThreshold(
+        {
+          userId: 'system:finance-service',
+          email: 'finance@shopixo.internal',
+          role: UserRole.SUPER_ADMIN,
+          permissions: Object.values(Permission),
+        },
+        {
+          paymentId,
+          amount: Number(amount.toFixed(2)),
+          refundType: 'UNNEEDED_PAYMENT',
+          reason: 'Payment received for an order (or part of it) that was cancelled or already paid',
+          idempotencyKey: `unneeded-payment-refund:${paymentId}`,
+        },
+      );
+    } catch (err) {
+      this.logger.error(
+        `Payment ${paymentId} needs a manual refund of NPR ${amount.toFixed(2)}: ${(err as Error).message}`,
+      );
+    }
   }
 
   async approveRefund(admin: RequestUserContext, dto: ApproveRefundDto) {

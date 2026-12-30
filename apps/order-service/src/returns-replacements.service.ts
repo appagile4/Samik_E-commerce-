@@ -26,6 +26,12 @@ import {
   UpsertReturnPolicyDto,
 } from './dto/order.dto';
 
+/** Requests that were turned down do not use up the purchased quantity. */
+const CLOSED_RETURN_STATUSES: ReturnStatusType[] = [
+  ReturnStatusType.REJECTED,
+  ReturnStatusType.CANCELLED,
+];
+
 @Injectable()
 export class ReturnsReplacementsService {
   private readonly logger = new Logger(ReturnsReplacementsService.name);
@@ -132,6 +138,53 @@ export class ReturnsReplacementsService {
     };
   }
 
+  /**
+   * Stops the same item from being returned or replaced more often than it was bought.
+   * Runs in the transaction that creates the request, so two clicks cannot both pass.
+   */
+  private async assertQuantityStillReturnable(
+    tx: Prisma.TransactionClient,
+    params: {
+      suborderId: string;
+      orderItemId: string | null;
+      purchasedQty: number;
+      requestedQty: number;
+    },
+  ): Promise<void> {
+    const { suborderId, orderItemId, purchasedQty, requestedQty } = params;
+    const [returns, replacements] = await Promise.all([
+      tx.returnRequest.findMany({
+        where: {
+          suborderId,
+          status: { notIn: CLOSED_RETURN_STATUSES },
+          ...(orderItemId ? { OR: [{ orderItemId }, { orderItemId: null }] } : {}),
+        },
+        select: { quantity: true },
+      }),
+      // Replacements that belong to a return are already counted through that return
+      tx.replacementExchangeRequest.findMany({
+        where: {
+          originalSuborderId: suborderId,
+          returnRequestId: null,
+          status: { notIn: ['REJECTED', 'CANCELLED'] },
+          ...(orderItemId ? { originalOrderItemId: orderItemId } : {}),
+        },
+        select: { quantity: true },
+      }),
+    ]);
+    const used = [...returns, ...replacements].reduce((acc, row) => acc + row.quantity, 0);
+    if (used + requestedQty > purchasedQty) {
+      const left = Math.max(0, purchasedQty - used);
+      throw new ConflictException({
+        message:
+          left === 0
+            ? 'A return or replacement has already been requested for this item'
+            : `Only ${left} more of this item can be returned or replaced`,
+        errorCode: 'RETURN_ALREADY_REQUESTED',
+      });
+    }
+  }
+
   async submitReturnOrReplacement(user: RequestUserContext, dto: CreateReturnRequestDto) {
     const suborder = await this.prisma.vendorSuborder.findUnique({
       where: { id: dto.suborderId },
@@ -225,23 +278,31 @@ export class ReturnsReplacementsService {
           }
         : null);
 
-    const created = await this.prisma.returnRequest.create({
-      data: {
+    const created = await this.prisma.runInTransaction(async (tx) => {
+      await this.assertQuantityStillReturnable(tx, {
         suborderId: dto.suborderId,
         orderItemId: targetItem?.id ?? null,
-        customerId: user.userId,
-        quantity: dto.quantity,
-        reason: dto.reason,
-        description: dto.description ?? null,
-        evidenceUrls: dto.evidenceUrls ?? [],
-        refundPreference: dto.refundPreference,
-        resolutionType,
-        pickupAddressJson: pickupAddr as Prisma.InputJsonValue,
-        pickupSlot: dto.pickupSlot ?? 'Tomorrow 10:00-14:00',
-        requestedAmount: new Prisma.Decimal(requestedAmt.toFixed(2)),
-        status: ReturnStatusType.PENDING_SELLER_REVIEW,
-      },
-      include: { orderItem: true, suborder: true },
+        purchasedQty: maxQty,
+        requestedQty: dto.quantity,
+      });
+      return tx.returnRequest.create({
+        data: {
+          suborderId: dto.suborderId,
+          orderItemId: targetItem?.id ?? null,
+          customerId: user.userId,
+          quantity: dto.quantity,
+          reason: dto.reason,
+          description: dto.description ?? null,
+          evidenceUrls: dto.evidenceUrls ?? [],
+          refundPreference: dto.refundPreference,
+          resolutionType,
+          pickupAddressJson: pickupAddr as Prisma.InputJsonValue,
+          pickupSlot: dto.pickupSlot ?? 'Tomorrow 10:00-14:00',
+          requestedAmount: new Prisma.Decimal(requestedAmt.toFixed(2)),
+          status: ReturnStatusType.PENDING_SELLER_REVIEW,
+        },
+        include: { orderItem: true, suborder: true },
+      });
     });
 
     let replacementRecord = null;
@@ -250,7 +311,7 @@ export class ReturnsReplacementsService {
       dto.targetVariantId &&
       targetItem
     ) {
-      replacementRecord = await this.createReplacementOrExchange(user, {
+      replacementRecord = await this.createReplacementRecord(user, {
         returnRequestId: created.id,
         suborderId: dto.suborderId,
         orderItemId: targetItem.id,
@@ -538,7 +599,37 @@ export class ReturnsReplacementsService {
     return { returnId: req.id, refund: finRes.data?.data ?? finRes.data };
   }
 
+  /** Standalone replacement/exchange requested directly by the customer. */
   async createReplacementOrExchange(user: RequestUserContext, dto: CreateReplacementExchangeDto) {
+    if (dto.returnRequestId) {
+      const linked = await this.prisma.returnRequest.findUnique({
+        where: { id: dto.returnRequestId },
+        select: { customerId: true, suborderId: true },
+      });
+      if (!linked || linked.customerId !== user.userId || linked.suborderId !== dto.suborderId) {
+        throw new NotFoundException('Return request not found for this order');
+      }
+      const existing = await this.prisma.replacementExchangeRequest.findFirst({
+        where: {
+          returnRequestId: dto.returnRequestId,
+          status: { notIn: ['REJECTED', 'CANCELLED'] },
+        },
+        select: { id: true },
+      });
+      if (existing) {
+        throw new ConflictException({
+          message: 'A replacement has already been requested for this return',
+          errorCode: 'RETURN_ALREADY_REQUESTED',
+        });
+      }
+    }
+    return this.createReplacementRecord(user, dto);
+  }
+
+  private async createReplacementRecord(
+    user: RequestUserContext,
+    dto: CreateReplacementExchangeDto,
+  ) {
     const suborder = await this.prisma.vendorSuborder.findUnique({
       where: { id: dto.suborderId },
       include: { order: true, items: true },
@@ -550,6 +641,17 @@ export class ReturnsReplacementsService {
       ? suborder.items.find((i) => i.id === dto.orderItemId)
       : (suborder.items.find((i) => i.variantId === dto.originalVariantId) ?? suborder.items[0]);
     if (!origItem) throw new NotFoundException('Original order item not found');
+    const assertReturnable = (tx: Prisma.TransactionClient) =>
+      dto.returnRequestId
+        ? Promise.resolve() // quantity was checked when the return was created
+        : this.assertQuantityStillReturnable(tx, {
+            suborderId: suborder.id,
+            orderItemId: origItem.id,
+            purchasedQty: origItem.quantity,
+            requestedQty: dto.quantity,
+          });
+    // Checked before holding stock, and again together with the insert below
+    await assertReturnable(this.prisma);
 
     const origUnitPrice = new Decimal(origItem.unitSellingPrice.toString());
     let targetUnitPrice = origUnitPrice;
@@ -601,27 +703,30 @@ export class ReturnsReplacementsService {
       stockReserved = false;
     }
 
-    const record = await this.prisma.replacementExchangeRequest.create({
-      data: {
-        requestNumber: `REP-${Date.now().toString(36).toUpperCase()}-${randomUUID().slice(0, 4).toUpperCase()}`,
-        requestType: dto.requestType,
-        returnRequestId: dto.returnRequestId ?? null,
-        originalOrderId: suborder.orderId,
-        originalSuborderId: suborder.id,
-        originalOrderItemId: origItem.id,
-        customerId: user.userId,
-        vendorId: suborder.vendorId,
-        originalVariantId: dto.originalVariantId,
-        targetVariantId: dto.targetVariantId,
-        quantity: dto.quantity,
-        originalUnitPrice: new Prisma.Decimal(origUnitPrice.toFixed(2)),
-        targetUnitPrice: new Prisma.Decimal(targetUnitPrice.toFixed(2)),
-        priceDifference: new Prisma.Decimal(diff.abs().toFixed(2)),
-        adjustmentDirection,
-        status: stockReserved ? 'APPROVED_STOCK_RESERVED' : 'REQUESTED',
-        stockReserved,
-        reason: dto.reason,
-      },
+    const record = await this.prisma.runInTransaction(async (tx) => {
+      await assertReturnable(tx);
+      return tx.replacementExchangeRequest.create({
+        data: {
+          requestNumber: `REP-${Date.now().toString(36).toUpperCase()}-${randomUUID().slice(0, 4).toUpperCase()}`,
+          requestType: dto.requestType,
+          returnRequestId: dto.returnRequestId ?? null,
+          originalOrderId: suborder.orderId,
+          originalSuborderId: suborder.id,
+          originalOrderItemId: origItem.id,
+          customerId: user.userId,
+          vendorId: suborder.vendorId,
+          originalVariantId: dto.originalVariantId,
+          targetVariantId: dto.targetVariantId,
+          quantity: dto.quantity,
+          originalUnitPrice: new Prisma.Decimal(origUnitPrice.toFixed(2)),
+          targetUnitPrice: new Prisma.Decimal(targetUnitPrice.toFixed(2)),
+          priceDifference: new Prisma.Decimal(diff.abs().toFixed(2)),
+          adjustmentDirection,
+          status: stockReserved ? 'APPROVED_STOCK_RESERVED' : 'REQUESTED',
+          stockReserved,
+          reason: dto.reason,
+        },
+      });
     });
 
     await this.rabbitmq.publish(

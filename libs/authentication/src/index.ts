@@ -20,6 +20,10 @@ export * from './crypto-security.util';
 export const IS_PUBLIC_KEY = 'isPublic';
 export const Public = () => SetMetadata(IS_PUBLIC_KEY, true);
 
+/** On a @Public() route: still fill @CurrentUser() when the caller happens to be signed in. */
+export const OPTIONAL_AUTH_KEY = 'optionalAuth';
+export const OptionalAuth = () => SetMetadata(OPTIONAL_AUTH_KEY, true);
+
 export const IS_INTERNAL_CALL_KEY = 'isInternalServiceOnly';
 export const InternalOnly = () => SetMetadata(IS_INTERNAL_CALL_KEY, true);
 
@@ -44,8 +48,23 @@ export class JwtAuthGuard implements CanActivate {
       context.getHandler(),
       context.getClass(),
     ]);
-    if (isPublic) return true;
+    if (isPublic) {
+      const optionalAuth = this.reflector.getAllAndOverride<boolean>(OPTIONAL_AUTH_KEY, [
+        context.getHandler(),
+        context.getClass(),
+      ]);
+      // No login is fine here. An expired one is still a 401, so the client refreshes it and retries
+      // instead of being treated as signed out.
+      const { headers } = context.switchToHttp().getRequest<Request>();
+      if (optionalAuth && headers.authorization?.startsWith('Bearer ')) {
+        return this.authenticate(context);
+      }
+      return true;
+    }
+    return this.authenticate(context);
+  }
 
+  private async authenticate(context: ExecutionContext): Promise<boolean> {
     const req = context.switchToHttp().getRequest<
       Request & { user?: RequestUserContext; isInternalServiceCall?: boolean }
     >();

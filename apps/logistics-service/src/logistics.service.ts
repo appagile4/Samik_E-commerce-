@@ -24,6 +24,7 @@ import {
 import { DomainEventName } from '@app/event-contracts';
 import { RabbitmqService } from '@app/rabbitmq';
 import { RedisService } from '@app/redis';
+import { issueDeliveryOtp, readDeliveryOtp } from './delivery-otp.util';
 import {
   CompleteDeliveryOtpDto,
   RequestDispatchDto,
@@ -186,6 +187,17 @@ export class LogisticsService {
       await job.save();
     }
     return pickupOtp;
+  }
+
+  /** For the customer's "out for delivery" message only; engagement removes it for everyone else. */
+  private async getCustomerDeliveryOtp(job: DeliveryJobDocument): Promise<string | undefined> {
+    if (job.jobType === 'REVERSE') return undefined;
+    try {
+      return (await readDeliveryOtp(this.jobModel, job.id, this.getOtpSecret())) ?? undefined;
+    } catch (err) {
+      this.logger.warn(`Delivery code unavailable for ${job.id}: ${(err as Error).message}`);
+      return undefined;
+    }
   }
 
   private buildInternalHeaders(): Record<string, string> {
@@ -396,9 +408,8 @@ export class LogisticsService {
       return { job: existing };
     }
 
-    const deliveryOtp = CryptoSecurityUtil.generateNumericOtp(6);
     const secret = this.getOtpSecret();
-    const deliveryOtpHash = CryptoSecurityUtil.hmacHash(`${dto.suborderId}:${deliveryOtp}`, secret);
+    const deliveryOtp = issueDeliveryOtp(dto.suborderId, secret);
     const pickupOtp = CryptoSecurityUtil.generateNumericOtp(6);
     const pickupOtpHash = CryptoSecurityUtil.hmacHash(`pickup:${dto.suborderId}:${pickupOtp}`, secret);
 
@@ -507,7 +518,7 @@ export class LogisticsService {
       assignmentDeadlineAt: new Date(now.getTime() + maxAssignmentMinutes * 60_000),
       handoverStatus: 'PENDING',
       status: DeliveryStatus.SEARCHING_PARTNER,
-      deliveryOtpHash,
+      ...deliveryOtp.fields,
       pickupOtpHash,
       pickupOtpCode: pickupOtp,
       pickupOtpVerifiedBySeller: false,
@@ -538,7 +549,7 @@ export class LogisticsService {
 
     await this.offerToNextPartner(job);
 
-    return { job, deliveryOtpForCustomerNotification: deliveryOtp };
+    return { job };
   }
 
   async cancelJobForNoPartnerTimeout(job: DeliveryJobDocument): Promise<DeliveryJobDocument> {
@@ -1126,6 +1137,7 @@ export class LogisticsService {
         orderId: job.orderId,
         suborderId: job.suborderId,
         deliveryPartnerId: job.assignedPartnerId,
+        deliveryOtp: await this.getCustomerDeliveryOtp(job),
       });
     } else if (targetStatus === DeliveryStatus.REACHED_CUSTOMER) {
       job.arrivedAtCustomerAt = now;
@@ -1436,7 +1448,10 @@ export class LogisticsService {
     };
 
     await this.publishOrFallbackEvent(DomainEventName.DELIVERY_PICKED_UP, eventPayload);
-    await this.publishOrFallbackEvent(DomainEventName.ORDER_OUT_FOR_DELIVERY, eventPayload);
+    await this.publishOrFallbackEvent(DomainEventName.ORDER_OUT_FOR_DELIVERY, {
+      ...eventPayload,
+      deliveryOtp: await this.getCustomerDeliveryOtp(job),
+    });
 
     return {
       verified: true,
@@ -1574,10 +1589,25 @@ export class LogisticsService {
       : [];
     const partnerMap = new Map(partners.map((p) => [String(p._id), p]));
 
-    return jobs.map((j) => ({
-      ...j,
-      assignedPartner: j.assignedPartnerId ? (partnerMap.get(j.assignedPartnerId) ?? null) : null,
-    }));
+    // For returns the seller is the receiver, so the seller holds the handover code
+    const awaitingReturn: DeliveryStatus[] = [
+      DeliveryStatus.RETURN_PICKED_UP,
+      DeliveryStatus.RETURN_IN_TRANSIT,
+    ];
+    return Promise.all(
+      jobs.map(async (j) => ({
+        ...j,
+        returnHandoverOtp:
+          j.jobType === 'REVERSE' && awaitingReturn.includes(j.status)
+            ? await readDeliveryOtp(this.jobModel, String(j._id), this.getOtpSecret()).catch(
+                () => null,
+              )
+            : null,
+        assignedPartner: j.assignedPartnerId
+          ? (partnerMap.get(j.assignedPartnerId) ?? null)
+          : null,
+      })),
+    );
   }
 
   async listSellerWarehouses(user: RequestUserContext) {

@@ -7,6 +7,7 @@ import {
   AdjustStockDto,
   BulkAdjustStockDto,
   ReserveStockDto,
+  SettleReservationDto,
   UpsertInventoryDto,
 } from './dto/inventory.dto';
 import { InventoryService } from './inventory.service';
@@ -61,15 +62,15 @@ export class InventoryController {
 
   @InternalOnly()
   @Post('reservations/:orderId/commit')
-  @ApiOperation({ summary: 'Commit reserved inventory after payment confirmation' })
-  commit(@Param('orderId') orderId: string) {
-    return this.inventoryService.commitReservation(orderId);
+  @ApiOperation({ summary: 'Commit reserved inventory once items have shipped' })
+  commit(@Param('orderId') orderId: string, @Body() body: SettleReservationDto) {
+    return this.inventoryService.commitReservation(orderId, body?.items);
   }
 
   @InternalOnly()
   @Post('reservations/:orderId/release')
   @ApiOperation({ summary: 'Release reserved inventory on payment failure or cancellation' })
-  release(@Param('orderId') orderId: string, @Body() body: { reason?: string }) {
-    return this.inventoryService.releaseReservation(orderId, body?.reason);
+  release(@Param('orderId') orderId: string, @Body() body: SettleReservationDto) {
+    return this.inventoryService.releaseReservation(orderId, body?.reason, body?.items);
   }
 }

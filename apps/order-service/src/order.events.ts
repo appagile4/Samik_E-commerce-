@@ -101,6 +101,7 @@ export class OrderEventsConsumer implements OnModuleInit {
               ...(deliveryPartnerId ? { deliveryPartnerId } : {}),
             },
           });
+          await this.orderService?.commitSuborderStock(suborderId);
         } else if (eventName === DomainEventName.DELIVERY_COMPLETED) {
           await this.prisma.vendorSuborder.updateMany({
             where: {
@@ -115,6 +116,7 @@ export class OrderEventsConsumer implements OnModuleInit {
             },
             data: { status: SuborderStatusType.DELIVERED, deliveredAt: new Date() },
           });
+          await this.orderService?.commitSuborderStock(suborderId);
         }
       }
     } catch (err) {

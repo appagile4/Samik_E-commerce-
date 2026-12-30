@@ -52,6 +52,8 @@ export class LogisticsEventsConsumer implements OnModuleInit {
           dropLng: Number(payload.dropLng || 85.318),
           distanceKm: Number(payload.distanceKm || 2),
           codAmountToCollect: String(payload.codAmountToCollect || '0.00'),
+          customerId: payload.customerId ? String(payload.customerId) : undefined,
+          preparationStatus: 'READY_FOR_PICKUP',
           pickupAddress: payload.pickupAddress ? String(payload.pickupAddress) : undefined,
           dropAddress: payload.dropAddress ? String(payload.dropAddress) : undefined,
           customerName: payload.customerName ? String(payload.customerName) : undefined,
