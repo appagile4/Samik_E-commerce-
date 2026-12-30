@@ -13,6 +13,7 @@ import {
   Shield,
   Smartphone,
   Sun,
+  Trash2,
 } from 'lucide-react-native';
 import React, { memo, useCallback, useMemo } from 'react';
 import {
@@ -46,6 +47,7 @@ interface MenuItemConfig {
   subtitle: string;
   route: string;
   icon: typeof BarChart3;
+  danger?: boolean;
 }
 
 const ProfileMenuRow = memo(function ProfileMenuRow({
@@ -57,6 +59,7 @@ const ProfileMenuRow = memo(function ProfileMenuRow({
 }) {
   const { colors, radius, spacing, typography } = useAppTheme();
   const IconComp = item.icon;
+  const isDanger = Boolean(item.danger);
 
   return (
     <Pressable
@@ -67,16 +70,26 @@ const ProfileMenuRow = memo(function ProfileMenuRow({
           backgroundColor: colors.surface,
           padding: spacing.md,
           borderRadius: radius.lg,
-          borderColor: colors.border,
+          borderColor: isDanger ? colors.danger : colors.border,
           opacity: pressed ? 0.9 : 1,
         },
       ]}
     >
-      <View style={[styles.menuIcon, { backgroundColor: colors.brandSky }]}>
-        <IconComp size={19} color={colors.brandRoyal} />
+      <View
+        style={[
+          styles.menuIcon,
+          { backgroundColor: isDanger ? colors.dangerSoft : colors.brandSky },
+        ]}
+      >
+        <IconComp size={19} color={isDanger ? colors.danger : colors.brandRoyal} />
       </View>
       <View style={{ flex: 1 }}>
-        <Text style={[typography.body, { fontWeight: '700', color: colors.textPrimary }]}>
+        <Text
+          style={[
+            typography.body,
+            { fontWeight: '700', color: isDanger ? colors.danger : colors.textPrimary },
+          ]}
+        >
           {item.title}
         </Text>
         <Text
@@ -162,6 +175,13 @@ export default function PartnerAccountTabScreen() {
         subtitle: 'Knowledge base & ticket chat with Delivery Support',
         route: '/support',
         icon: Headphones,
+      },
+      {
+        title: 'Delete Partner Account',
+        subtitle: 'Eligibility checklist & permanent rider account removal',
+        route: '/settings/delete-account',
+        icon: Trash2,
+        danger: true,
       },
     ],
     [partner, profile?.application?.bankInfo?.maskedAccountNumber],

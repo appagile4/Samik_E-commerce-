@@ -223,3 +223,20 @@ test('dutySlice tracks real-time socket connectivity and resets cleanly', () => 
   assert.equal(state.socketConnected, false);
   assert.equal(state.lastSocketSyncAt, null);
 });
+
+test('deliveryApi exposes permanent Delete Account eligibility & delete endpoints and extracts 409 blockers', async () => {
+  const { deliveryApi } = await import('../src/store/deliveryApi');
+  assert.ok(deliveryApi.endpoints.getPartnerDeletionEligibility);
+  assert.ok(deliveryApi.endpoints.deletePartnerAccount);
+
+  assert.equal(
+    extractApiErrorMessage({
+      status: 409,
+      data: {
+        message: 'Please settle COD cash with Samik Finance first.',
+        errorCode: 'ACCOUNT_DELETION_BLOCKED',
+      },
+    }),
+    'Please settle COD cash with Samik Finance first.',
+  );
+});

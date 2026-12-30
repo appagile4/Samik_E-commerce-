@@ -126,6 +126,35 @@ export interface AuthUser {
   isMobileVerified?: boolean;
   profileImageUrl?: string | null;
   status?: string;
+  hasPasswordConfigured?: boolean;
+}
+
+export interface PartnerDeletionEligibility {
+  eligible: boolean;
+  blockers: string[];
+  isOnline: boolean;
+  activeJobsCount: number;
+  unsettledCodCount: number;
+  unsettledCodAmount: number;
+  pendingWithdrawalsCount: number;
+  walletUnpaidAmount: number;
+  heldDepositAmount: number;
+  inFlightRefundsCount: number;
+  hasPasswordConfigured?: boolean;
+  requiresPassword?: boolean;
+}
+
+export interface DeliveryDeleteAccountPayload {
+  confirmationText: string;
+  currentPassword?: string;
+  reason?: string;
+}
+
+export interface DeliveryDeleteAccountResponse {
+  deleted: boolean;
+  userId: string;
+  deletedAt: string;
+  message: string;
 }
 
 export interface AuthSessionResponse {

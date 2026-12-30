@@ -12,6 +12,8 @@ import type {
   CodSummaryResponse,
   CompensationRule,
   DeliveryBatch,
+  DeliveryDeleteAccountPayload,
+  DeliveryDeleteAccountResponse,
   DeliveryJob,
   DeliveryPartnerProfile,
   DeliveryZone,
@@ -20,6 +22,7 @@ import type {
   IncentiveCampaign,
   InitiateDepositResponse,
   NotificationItem,
+  PartnerDeletionEligibility,
   PayoutRecord,
   PerformanceMetrics,
   PolicyDocument,
@@ -169,8 +172,13 @@ const baseQueryWithReauth: BaseQueryFn<
   const isAuthBypass = PUBLIC_AUTH_PATHS.has(urlString.split('?')[0]);
 
   let result = await rawBaseQuery(args, api, extraOptions);
+  const initialErrCode = (result.error?.data as { errorCode?: string } | undefined)?.errorCode;
 
-  if (result.error?.status === 401 && !isAuthBypass) {
+  if (
+    result.error?.status === 401 &&
+    !isAuthBypass &&
+    initialErrCode !== 'INVALID_CURRENT_PASSWORD'
+  ) {
     const token = (api.getState() as StateWithAuth)?.auth?.accessToken;
     if (token) {
       const ok = await performTokenRefresh(api, extraOptions);
@@ -186,6 +194,7 @@ const baseQueryWithReauth: BaseQueryFn<
     !isAuthBypass &&
     result.error &&
     (errCode === 'ACCOUNT_SUSPENDED' ||
+      errCode === 'ACCOUNT_DELETED' ||
       errCode === 'SESSION_ROLE_CHANGED' ||
       errCode === 'SESSION_INVALIDATED')
   ) {
@@ -335,6 +344,22 @@ export const deliveryApi = createApi({
     getAuthMe: builder.query<AuthUser, void>({
       query: () => '/delivery/auth/me',
       providesTags: ['Profile'],
+    }),
+
+    getPartnerDeletionEligibility: builder.query<PartnerDeletionEligibility, void>({
+      query: () => '/delivery/auth/account/deletion-eligibility',
+      keepUnusedDataFor: 0,
+    }),
+
+    deletePartnerAccount: builder.mutation<
+      DeliveryDeleteAccountResponse,
+      DeliveryDeleteAccountPayload
+    >({
+      query: (body) => ({
+        url: '/delivery/auth/account/delete',
+        method: 'POST',
+        body,
+      }),
     }),
 
     getProfile: builder.query<DeliveryPartnerProfile, void>({
@@ -936,6 +961,8 @@ export const {
   useResetPasswordMutation,
   useLogoutPartnerMutation,
   useGetAuthMeQuery,
+  useLazyGetPartnerDeletionEligibilityQuery,
+  useDeletePartnerAccountMutation,
   useGetProfileQuery,
   useSubmitOnboardingStepMutation,
   useRequestSignedDocUploadMutation,
