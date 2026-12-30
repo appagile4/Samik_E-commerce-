@@ -15,7 +15,6 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
 import { randomUUID } from 'crypto';
-import axios from 'axios';
 import { Types, type Model } from 'mongoose';
 import * as nodemailer from 'nodemailer';
 import { CloudinaryService } from '@app/cloudinary';
@@ -37,6 +36,7 @@ import {
   TicketReplyDto,
   UnregisterDevicePushTokenDto,
 } from './dto/engagement.dto';
+import { SmsService } from './notifications/sms.service';
 import { PushDispatcherService } from './push-dispatcher.service';
 import { RealtimeGateway } from './realtime.gateway';
 import {
@@ -524,6 +524,8 @@ export class EngagementService implements OnModuleInit {
     @Optional()
     @InjectModel(NewsletterSubscription.name)
     private readonly newsletterModel?: Model<NewsletterSubscriptionDocument>,
+    @Optional()
+    private readonly sms?: SmsService,
   ) {
     const smtpHost = this.configService.get<string>('SMTP_HOST', '').trim();
     if (smtpHost && smtpHost !== 'smtp.example.com') {
@@ -1106,10 +1108,10 @@ export class EngagementService implements OnModuleInit {
     }
 
     if (eventName === DomainEventName.SMS_OTP_REQUESTED) {
-      await this.dispatchSmsOtp(
+      await this.sms?.sendOtp(
         String(payload.phone || ''),
         String(payload.otp || ''),
-        typeof payload.message === 'string' ? payload.message : undefined,
+        Number(payload.expiresInMinutes) || 5,
       );
       return;
     }
@@ -1757,37 +1759,6 @@ export class EngagementService implements OnModuleInit {
       },
       { upsert: true, new: true },
     );
-  }
-
-  private async dispatchSmsOtp(phone: string, otp: string, customMessage?: string): Promise<void> {
-    const token = this.configService.get<string>('SMS_API_TOKEN', '');
-    const apiUrl = this.configService.get<string>(
-      'SMS_API_URL',
-      'https://api.sparrowsms.com/v2/sms/',
-    );
-    const sender = this.configService.get<string>('SMS_SENDER_IDENTITY', 'ShopixoNP');
-
-    if (!token || token.startsWith('example_') || token.startsWith('your_')) {
-      this.logger.log(
-        `SMS provider placeholder active; skipped outbound SMS dispatch for ${phone.slice(0, 5)}****`,
-      );
-      return;
-    }
-
-    try {
-      await axios.post(
-        apiUrl,
-        {
-          token,
-          from: sender,
-          to: phone,
-          text: customMessage?.trim() || `Shopixo verification OTP: ${otp}. Valid for 5 minutes.`,
-        },
-        { timeout: 5000 },
-      );
-    } catch (err) {
-      this.logger.warn(`SMS OTP delivery failed: ${(err as Error).message}`);
-    }
   }
 
   getPushCapabilities() {

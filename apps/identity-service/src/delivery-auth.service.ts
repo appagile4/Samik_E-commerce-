@@ -502,12 +502,16 @@ export class DeliveryAuthService {
       .publish(DomainEventName.USER_LOGGED_OUT, payload, { producer: 'identity-service' })
       .catch(() => false);
     if (!published) {
-      await this.dispatchLogoutViaEngagementHttp(payload).catch(() => undefined);
+      await this.dispatchViaEngagementHttp(DomainEventName.USER_LOGGED_OUT, payload).catch(() => undefined);
     }
     return { loggedOut: true };
   }
 
-  private async dispatchLogoutViaEngagementHttp(payload: Record<string, unknown>): Promise<void> {
+  /** Used when RabbitMQ is down. */
+  private async dispatchViaEngagementHttp(
+    eventName: DomainEventName,
+    payload: Record<string, unknown>,
+  ): Promise<void> {
     const engagementUrl = this.configService.get<string>(
       'ENGAGEMENT_SERVICE_URL',
       'http://localhost:3010',
@@ -531,7 +535,7 @@ export class DeliveryAuthService {
         'x-internal-signature': signature,
         'x-internal-service-caller': 'identity-service',
       },
-      body: JSON.stringify({ eventName: DomainEventName.USER_LOGGED_OUT, payload }),
+      body: JSON.stringify({ eventName, payload }),
     }).catch(() => undefined);
   }
 
@@ -666,7 +670,9 @@ export class DeliveryAuthService {
       .publish(DomainEventName.USER_LOGGED_OUT, logoutPayload, { producer: 'identity-service' })
       .catch(() => false);
     if (!logoutPublished) {
-      await this.dispatchLogoutViaEngagementHttp(logoutPayload).catch(() => undefined);
+      await this.dispatchViaEngagementHttp(DomainEventName.USER_LOGGED_OUT, logoutPayload).catch(
+        () => undefined,
+      );
     }
 
     await this.rabbitmq
@@ -862,32 +868,19 @@ export class DeliveryAuthService {
       consumed: false,
     });
 
-    if (channel === 'MOBILE') {
-      await this.rabbitmq.publish(
-        DomainEventName.SMS_OTP_REQUESTED,
-        {
-          phone: target,
-          purpose,
-          otp,
-          expiresInMinutes: 5,
-          portal: AuthPortal.DELIVERY,
-          message: `Your Shopixo Delivery Partner verification code is ${otp}. Valid for 5 minutes.`,
-        },
-        { producer: 'identity-service' },
-      );
-    } else {
-      await this.rabbitmq.publish(
-        DomainEventName.OTP_REQUESTED,
-        {
-          email: target,
-          purpose,
-          otp,
-          expiresInMinutes: 5,
-          portal: AuthPortal.DELIVERY,
-        },
-        { producer: 'identity-service' },
-      );
-    }
+    const eventName =
+      channel === 'MOBILE' ? DomainEventName.SMS_OTP_REQUESTED : DomainEventName.OTP_REQUESTED;
+    const payload = {
+      ...(channel === 'MOBILE' ? { phone: target } : { email: target }),
+      purpose,
+      otp,
+      expiresInMinutes: 5,
+      portal: AuthPortal.DELIVERY,
+    };
+    const published = await this.rabbitmq.publish(eventName, payload, {
+      producer: 'identity-service',
+    });
+    if (!published) await this.dispatchViaEngagementHttp(eventName, payload);
 
     return {
       sent: true,

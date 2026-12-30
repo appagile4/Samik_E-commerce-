@@ -112,6 +112,7 @@ import {
 import { NotificationController } from './notifications/notification.controller';
 import { NotificationAudienceService } from './notifications/notification-audience.service';
 import { NotificationDeliveryService } from './notifications/notification-delivery.service';
+import { SmsService } from './notifications/sms.service';
 import { NotificationBroadcastService } from './notifications/notification-broadcast.service';
 
 const EngagementHealthController = createServiceHealthController('engagement-service');
@@ -180,6 +181,7 @@ const EngagementHealthController = createServiceHealthController('engagement-ser
     RealtimeGateway,
     PushDispatcherService,
     NotificationAudienceService,
+    SmsService,
     NotificationDeliveryService,
     NotificationBroadcastService,
     EngagementService,
