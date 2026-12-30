@@ -562,6 +562,9 @@ export class ReturnsReplacementsService {
       include: { suborder: { include: { order: { include: { payments: true } } } } },
     });
     if (!req) throw new NotFoundException('Return request not found');
+    if (req.status === ReturnStatusType.REJECTED) {
+      throw new ConflictException('This return was rejected, so it cannot be refunded');
+    }
     const refundAmount = Number(req.approvedAmount ?? req.requestedAmount);
     if (refundAmount <= 0) throw new BadRequestException('Invalid refund amount');
 

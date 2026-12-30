@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Headers, Ip, Param, Post, Put, Query } from '@nestjs/common';
+import { Body, Controller, Get, Headers, Ip, Param, ParseUUIDPipe, Post, Put, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { PayoutCycleType } from '@prisma/client';
 import { CurrentUser, InternalOnly, Public } from '@app/authentication';
@@ -8,6 +8,7 @@ import { CompensationAdsService } from './compensation-ads.service';
 import {
   ApproveRefundDto,
   CalculateDeliveryEarningDto,
+  CompletePendingRefundDto,
   CreateAdCampaignDto,
   CreateIncentiveCampaignDto,
   CreatePolicyVersionDto,
@@ -164,6 +165,26 @@ export class FinanceController {
     @Body() dto: ApproveRefundDto & { refundType?: string },
   ) {
     return this.ledgerSettlement.executeRefundWithThreshold(user, dto);
+  }
+
+  @ApiBearerAuth()
+  @AnyPermission(Permission.PAYMENTS_READ, Permission.REFUNDS_APPROVE)
+  @Get('admin/finance/customer-refunds/pending')
+  @ApiOperation({ summary: 'Customer refunds the gateway could not send, to be paid by hand' })
+  listPendingCustomerRefunds() {
+    return this.ledgerSettlement.listPendingCustomerRefunds();
+  }
+
+  @ApiBearerAuth()
+  @Permissions(Permission.REFUNDS_APPROVE)
+  @Post('admin/finance/customer-refunds/:refundId/complete')
+  @ApiOperation({ summary: 'Record that a pending customer refund was paid by hand' })
+  completePendingCustomerRefund(
+    @CurrentUser() admin: RequestUserContext,
+    @Param('refundId', ParseUUIDPipe) refundId: string,
+    @Body() dto: CompletePendingRefundDto,
+  ) {
+    return this.ledgerSettlement.completePendingCustomerRefund(admin, refundId, dto.refundReference);
   }
 
   // ============================================================================

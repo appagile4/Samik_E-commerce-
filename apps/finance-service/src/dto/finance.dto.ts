@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
   IsArray,
   IsBoolean,
@@ -9,7 +9,9 @@ import {
   IsNumber,
   IsOptional,
   IsString,
+  MaxLength,
   Min,
+  MinLength,
   ValidateNested,
 } from 'class-validator';
 import { PaymentMethod } from '@app/common';
@@ -908,4 +910,13 @@ export class CreatePolicyVersionDto {
   @IsString()
   @IsNotEmpty()
   effectiveDate!: string;
+}
+
+export class CompletePendingRefundDto {
+  @ApiProperty({ description: 'Transaction number of the money sent back to the customer' })
+  @Transform(({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value))
+  @IsString()
+  @MinLength(3, { message: 'Enter the transaction reference of the refund you sent.' })
+  @MaxLength(128)
+  refundReference!: string;
 }

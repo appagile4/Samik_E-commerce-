@@ -1307,7 +1307,7 @@ export class AuthService implements OnModuleInit {
         errorCode: 'PASSWORD_MISMATCH',
       });
     }
-    let payload: { sub: string; purpose: string };
+    let payload: { sub: string; purpose: string; iat: number };
     try {
       payload = await this.jwtService.verifyAsync(dto.resetToken, {
         secret: this.configService.getOrThrow<string>('JWT_ACCESS_SECRET'),
@@ -1330,12 +1330,25 @@ export class AuthService implements OnModuleInit {
       lockedUntil: null,
       tokenInvalidBefore: new Date(),
     };
-    await this.userModel.updateOne(
-      { _id: payload.sub },
+    // A reset moves tokenInvalidBefore past the token's own issue time, so each token works once
+    const result = await this.userModel.updateOne(
+      {
+        _id: payload.sub,
+        $or: [
+          { tokenInvalidBefore: null },
+          { tokenInvalidBefore: { $lte: new Date(payload.iat * 1000) } },
+        ],
+      },
       {
         $set: updateSet,
       },
     );
+    if (!result.matchedCount) {
+      throw new UnauthorizedException({
+        message: 'This password reset has already been used. Please request a new verification code.',
+        errorCode: 'INVALID_RESET_TOKEN',
+      });
+    }
     await this.revokeAllUserSessionsAndSyncCache(payload.sub);
     return { reset: true };
   }

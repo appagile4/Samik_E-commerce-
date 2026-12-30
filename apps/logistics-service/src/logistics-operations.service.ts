@@ -369,6 +369,7 @@ export class LogisticsOperationsService implements OnModuleInit, OnModuleDestroy
       const depositState = await this.syncSecurityDepositStatusFromFinance(
         partner.id,
         partner.vehicleType,
+        partner.securityDepositStatus,
       );
       if (depositState === 'PENDING' || depositState === 'PARTIALLY_PAID') {
         partner.securityDepositStatus = depositState;
@@ -1211,6 +1212,7 @@ export class LogisticsOperationsService implements OnModuleInit, OnModuleDestroy
   private async syncSecurityDepositStatusFromFinance(
     partnerId: string,
     vehicleType: string,
+    lastKnownStatus?: string,
   ): Promise<string> {
     try {
       const financeUrl = this.configService.get<string>(
@@ -1224,7 +1226,8 @@ export class LogisticsOperationsService implements OnModuleInit, OnModuleDestroy
       );
       return res.data?.data?.account?.status || 'NOT_REQUIRED';
     } catch {
-      return 'NOT_REQUIRED';
+      // Finance is unreachable: keep what we last knew instead of waiving the deposit
+      return lastKnownStatus || 'NOT_REQUIRED';
     }
   }
 
@@ -1240,6 +1243,7 @@ export class LogisticsOperationsService implements OnModuleInit, OnModuleDestroy
     return {
       'x-internal-user-context': encoded,
       'x-internal-signature': CryptoSecurityUtil.hmacHash(encoded, secret),
+      'x-internal-service-caller': 'logistics-service',
     };
   }
 }

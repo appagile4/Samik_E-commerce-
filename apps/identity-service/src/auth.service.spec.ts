@@ -89,6 +89,27 @@ describe('AuthService (OTP, Google Linking, Refresh Rotation & Strict RBAC)', ()
     };
   };
 
+  it('accepts a password reset token only once', async () => {
+    const { service, userModel, jwtService, configMap } = createService();
+    (
+      service as unknown as { revokeAllUserSessionsAndSyncCache: jest.Mock }
+    ).revokeAllUserSessionsAndSyncCache = jest.fn();
+    const resetToken = await jwtService.signAsync(
+      { sub: 'u-1', purpose: 'PASSWORD_RESET' },
+      { secret: configMap.JWT_ACCESS_SECRET, expiresIn: '10m' },
+    );
+    const updateOne = jest
+      .fn()
+      .mockResolvedValueOnce({ matchedCount: 1 })
+      .mockResolvedValue({ matchedCount: 0 });
+    (userModel as unknown as { updateOne: jest.Mock }).updateOne = updateOne;
+    const dto = { resetToken, password: 'NewPass@2026', confirmPassword: 'NewPass@2026' };
+
+    await expect(service.resetPassword(dto)).resolves.toEqual({ reset: true });
+    await expect(service.resetPassword(dto)).rejects.toThrow('already been used');
+    expect(updateOne.mock.calls[0][0].$or).toHaveLength(2);
+  });
+
   it('blocks Google auto-linking when existing email account is unverified', async () => {
     const { service, oauthModel, userModel } = createService();
     oauthModel.findOne.mockResolvedValue(null);

@@ -170,4 +170,27 @@ describe('PartnerPortalService (7-Step Onboarding, Masking, Reverse Pickups)', (
       }),
     ).rejects.toThrow(ConflictException);
   });
+
+  it('lets a rejected rider go on duty again after approval', async () => {
+    const partner = {
+      id: 'dp-3',
+      userId: 'u-dp-3',
+      status: DeliveryPartnerStatus.REJECTED,
+      dutyStatus: 'SUSPENDED',
+      save: jest.fn(),
+    };
+    const svc = new PartnerPortalService(
+      { findOne: jest.fn().mockResolvedValue(partner) } as never,
+      { findOne: jest.fn().mockResolvedValue(null) } as never,
+      {} as never,
+      {} as LogisticsService,
+      { publish: jest.fn().mockResolvedValue(true) } as unknown as RabbitmqService,
+      { get: jest.fn(), getOrThrow: jest.fn(() => 'secret') } as unknown as ConfigService,
+    );
+    await svc.adminReviewPartnerOrApplication(adminUser, 'u-dp-3', {
+      status: DeliveryPartnerStatus.APPROVED,
+    });
+    expect(partner.dutyStatus).toBe('OFFLINE');
+    expect(partner.save).toHaveBeenCalled();
+  });
 });

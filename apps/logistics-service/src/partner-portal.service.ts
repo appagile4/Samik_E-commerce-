@@ -626,6 +626,10 @@ export class PartnerPortalService implements OnModuleInit {
         partner.rejectionCategory = null;
         partner.rejectedBy = null;
         partner.rejectedAt = null;
+        // Rejecting or suspending locks duty; approving again has to unlock it
+        if (partner.dutyStatus === DeliveryDutyStatus.SUSPENDED) {
+          partner.dutyStatus = DeliveryDutyStatus.OFFLINE;
+        }
       }
       if (dto.compensationModelType) partner.compensationModelType = dto.compensationModelType;
       if (dto.trainingCompleted !== undefined) partner.trainingCompleted = dto.trainingCompleted;

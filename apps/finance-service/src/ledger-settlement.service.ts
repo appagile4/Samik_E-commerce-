@@ -47,6 +47,12 @@ export interface DoubleEntryLineInput {
 /** Callers that refund automatically, without a person checking the money was returned. */
 const SYSTEM_REFUND_ACTORS = new Set(['order-service', 'system:finance-service']);
 
+/** Refunds the customer has not received yet. */
+const OPEN_REFUND_STATUSES: PaymentStatusType[] = [
+  PaymentStatusType.REFUND_PENDING,
+  PaymentStatusType.FAILED,
+];
+
 @Injectable()
 export class LedgerSettlementService {
   constructor(
@@ -813,9 +819,14 @@ export class LedgerSettlementService {
 
     const payment = await this.prisma.payment.findUnique({ where: { id: dto.paymentId } });
     if (!payment) throw new NotFoundException('Payment not found');
-    const remaining = new Decimal(payment.amount.toString()).minus(
-      payment.refundedAmount.toString(),
-    );
+    // Money already promised in a pending refund must not be refunded a second time
+    const pending = await this.prisma.paymentRefund.aggregate({
+      where: { paymentId: payment.id, status: PaymentStatusType.REFUND_PENDING },
+      _sum: { amount: true },
+    });
+    const remaining = new Decimal(payment.amount.toString())
+      .minus(payment.refundedAmount.toString())
+      .minus(pending._sum.amount?.toString() ?? 0);
     const reqAmt = new Decimal(dto.amount);
     if (reqAmt.gt(remaining)) {
       throw new BadRequestException({
@@ -900,6 +911,105 @@ export class LedgerSettlementService {
       }
 
       return refund;
+    });
+  }
+
+  async listPendingCustomerRefunds() {
+    const refunds = await this.prisma.paymentRefund.findMany({
+      where: { status: { in: OPEN_REFUND_STATUSES } },
+      orderBy: { createdAt: 'asc' },
+      take: 200,
+      include: {
+        payment: {
+          select: {
+            provider: true,
+            providerRef: true,
+            order: {
+              select: {
+                orderNumber: true,
+                addressSnapshot: { select: { fullName: true, phone: true } },
+              },
+            },
+          },
+        },
+      },
+    });
+    return refunds.map((r) => ({
+      id: r.id,
+      orderNumber: r.payment.order.orderNumber,
+      customerName: r.payment.order.addressSnapshot?.fullName ?? null,
+      customerPhone: r.payment.order.addressSnapshot?.phone ?? null,
+      provider: r.payment.provider,
+      paymentReference: r.payment.providerRef,
+      amount: r.amount.toString(),
+      reason: r.reason,
+      status: r.status,
+      gatewayError: r.gatewayError,
+      createdAt: r.createdAt,
+    }));
+  }
+
+  async completePendingCustomerRefund(
+    admin: RequestUserContext,
+    refundId: string,
+    refundReference: string,
+  ) {
+    return this.prisma.runInTransaction(async (tx) => {
+      const refund = await tx.paymentRefund.findUnique({
+        where: { id: refundId },
+        include: { payment: true },
+      });
+      if (!refund) throw new NotFoundException('Refund not found');
+      if (!OPEN_REFUND_STATUSES.includes(refund.status)) {
+        throw new ConflictException('This refund is already completed');
+      }
+      const { payment } = refund;
+      const refunded = new Decimal(payment.refundedAmount.toString()).plus(
+        refund.amount.toString(),
+      );
+      if (refunded.gt(payment.amount.toString())) {
+        throw new BadRequestException({
+          message: 'This payment has already been refunded in full',
+          errorCode: 'REFUND_EXCEEDS_PAID_AMOUNT',
+        });
+      }
+
+      await tx.payment.update({
+        where: { id: payment.id },
+        data: {
+          refundedAmount: new Prisma.Decimal(refunded.toFixed(2)),
+          status: refunded.eq(payment.amount.toString())
+            ? PaymentStatusType.REFUNDED
+            : PaymentStatusType.PARTIALLY_REFUNDED,
+        },
+      });
+      if (refund.suborderId) {
+        await tx.vendorSuborder.updateMany({
+          where: { id: refund.suborderId },
+          data: { status: SuborderStatusType.REFUNDED },
+        });
+      }
+      await tx.auditRecord.create({
+        data: {
+          service: 'finance-service',
+          actorId: admin.userId,
+          actorRole: admin.role,
+          action: 'PAYMENT_REFUND_COMPLETED_MANUALLY',
+          entityType: 'PaymentRefund',
+          entityId: refund.id,
+          afterJson: { amount: refund.amount.toString(), refundReference },
+        },
+      });
+      return tx.paymentRefund.update({
+        where: { id: refund.id },
+        data: {
+          status: PaymentStatusType.REFUNDED,
+          providerRef: refundReference,
+          approvedBy: admin.userId,
+          approvedByRole: admin.role,
+          processedAt: new Date(),
+        },
+      });
     });
   }
 

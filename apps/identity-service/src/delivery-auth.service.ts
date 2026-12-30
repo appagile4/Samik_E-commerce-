@@ -445,7 +445,7 @@ export class DeliveryAuthService {
       });
     }
 
-    let payload: { sub: string; purpose: string; portal?: string };
+    let payload: { sub: string; purpose: string; portal?: string; iat: number };
     try {
       payload = await this.jwtService.verifyAsync(dto.resetToken, {
         secret: this.configService.getOrThrow<string>('JWT_ACCESS_SECRET'),
@@ -475,6 +475,14 @@ export class DeliveryAuthService {
       throw new ForbiddenException({
         message: 'This delivery partner account has been permanently deleted.',
         errorCode: 'ACCOUNT_DELETED',
+      });
+    }
+
+    // Each reset token works once: a reset moves tokenInvalidBefore past the token's issue time
+    if (user.tokenInvalidBefore && user.tokenInvalidBefore.getTime() > payload.iat * 1000) {
+      throw new UnauthorizedException({
+        message: 'This password reset has already been used. Please request a new verification code.',
+        errorCode: 'INVALID_RESET_TOKEN',
       });
     }
 
