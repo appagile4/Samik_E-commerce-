@@ -7,7 +7,6 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
-import axios from 'axios';
 import { Model, Types } from 'mongoose';
 import * as nodemailer from 'nodemailer';
 import { UserRole } from '@app/common';
@@ -168,9 +167,10 @@ export class NotificationDeliveryService implements OnModuleInit, OnModuleDestro
       legacyWebPushReady: false,
       vapidPublicKey: null,
     };
-    const smsToken = this.configService.get<string>('SMS_API_TOKEN', '').trim();
-    const smsConfigured =
-      Boolean(smsToken) && !smsToken.startsWith('example_') && !smsToken.startsWith('your_');
+    const smsConfigured = Boolean(
+      this.configService.get<string>('NESTSMS_API_KEY', '').trim() &&
+        this.configService.get<string>('NESTSMS_OTP_TEMPLATE_ID', '').trim(),
+    );
 
     return {
       inAppReady: true,
@@ -178,7 +178,7 @@ export class NotificationDeliveryService implements OnModuleInit, OnModuleDestro
       push: pushCaps,
       emailConfigured: Boolean(this.mailTransporter),
       smsConfigured,
-      smsProvider: smsConfigured ? 'HTTP_SMS_GATEWAY' : 'UNCONFIGURED',
+      smsProvider: smsConfigured ? 'NESTSMS' : 'UNCONFIGURED',
     };
   }
 
@@ -954,52 +954,12 @@ export class NotificationDeliveryService implements OnModuleInit, OnModuleDestro
     }
 
     if (job.channel === 'SMS') {
-      if (!recipient.phone || recipient.phone.length < 7) {
-        return {
-          status: 'SKIPPED',
-          provider: 'HTTP_SMS_GATEWAY',
-          providerMessageId: null,
-          failureReason: 'Recipient has no valid mobile number',
-        };
-      }
-
-      const token = this.configService.get<string>('SMS_API_TOKEN', '').trim();
-      const apiUrl = this.configService.get<string>(
-        'SMS_API_URL',
-        'https://api.sparrowsms.com/v2/sms/',
-      );
-      const sender = this.configService.get<string>('SMS_SENDER_IDENTITY', 'ShopixoNP');
-
-      if (!token || token.startsWith('example_') || token.startsWith('your_')) {
-        return {
-          status: 'FAILED',
-          provider: 'HTTP_SMS_GATEWAY',
-          providerMessageId: null,
-          failureReason: 'SMS provider credentials (SMS_API_TOKEN) are not configured on backend',
-        };
-      }
-
-      const smsText = `${title}: ${body}`.slice(0, 320);
-      try {
-        const res = await axios.post<{ message_id?: string; id?: string; response_code?: number }>(
-          apiUrl,
-          { token, from: sender, to: recipient.phone, text: smsText },
-          { timeout: 6000 },
-        );
-        return {
-          status: 'PROVIDER_ACCEPTED',
-          provider: 'HTTP_SMS_GATEWAY',
-          providerMessageId: String(res.data?.message_id || res.data?.id || ''),
-          failureReason: null,
-        };
-      } catch (err) {
-        return {
-          status: 'FAILED',
-          provider: 'HTTP_SMS_GATEWAY',
-          providerMessageId: null,
-          failureReason: `SMS gateway error: ${(err as Error).message}`,
-        };
-      }
+      return {
+        status: 'SKIPPED',
+        provider: 'NESTSMS',
+        providerMessageId: null,
+        failureReason: 'SMS is used only for verification codes (NestSMS OTP template)',
+      };
     }
 
     return {
