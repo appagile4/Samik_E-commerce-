@@ -35,6 +35,7 @@ import {
   paginateSlice,
   type PaginationMeta,
 } from '@/components/ui/PaginationBar';
+import { AdminPendingRefundsCard } from '@/components/admin/AdminPendingRefundsCard';
 import { AdminRejectRiderModal } from '@/components/admin/AdminRejectRiderModal';
 import { AdminRiderDetailsModal } from '@/components/admin/AdminRiderDetailsModal';
 import { apiRequest, ApiClientError } from '@/lib/api-client';
@@ -2585,6 +2586,7 @@ export function FinanceAdminSection({ mode }: { mode: 'DUES_COD' | 'PAYOUTS' }) 
           {msg}
         </div>
       )}
+      <AdminPendingRefundsCard />
       <Card>
         <CardHeader title="Vendor Withdrawal Requests" />
         <DataTable
