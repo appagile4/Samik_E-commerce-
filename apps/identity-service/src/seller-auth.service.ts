@@ -7,7 +7,6 @@ import {
   Injectable,
   Logger,
   NotFoundException,
-  UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
@@ -16,6 +15,7 @@ import { randomUUID } from 'crypto';
 import type { Model } from 'mongoose';
 import { CryptoSecurityUtil } from '@app/authentication';
 import {
+  dropExpired,
   Permission,
   ROLE_DEFAULT_PERMISSIONS,
   RequestUserContext,
@@ -34,6 +34,7 @@ import {
   SendSellerEmailOtpDto,
   SendSellerMobileOtpDto,
 } from './dto/seller-auth.dto';
+import { consumeOtp } from './otp-check.util';
 import {
   OtpVerification,
   OtpVerificationDocument,
@@ -500,46 +501,12 @@ export class SellerAuthService {
       });
     }
 
-    if (record.expiresAt <= new Date()) {
-      await this.otpModel.updateOne({ _id: record._id }, { $set: { consumed: true } });
-      throw new BadRequestException({
-        message: 'Your verification code has expired. Please request a new code.',
-        errorCode: 'OTP_EXPIRED',
-      });
-    }
-
-    if (record.attempts >= record.maxAttempts) {
-      await this.otpModel.updateOne({ _id: record._id }, { $set: { consumed: true } });
-      throw new BadRequestException({
-        message: 'Too many incorrect verification attempts. Please request a new code.',
-        errorCode: 'OTP_MAX_ATTEMPTS',
-      });
-    }
-
-    const otpSecret = this.configService.getOrThrow<string>('OTP_HMAC_SECRET');
-    const isValid = CryptoSecurityUtil.verifyHmacHash(
+    await consumeOtp(
+      this.otpModel,
+      record,
       `${params.channel}:${params.target}:${params.purpose}:${params.otp}`,
-      otpSecret,
-      record.otpHash,
+      this.configService.getOrThrow<string>('OTP_HMAC_SECRET'),
     );
-
-    if (!isValid) {
-      const nextAttempts = record.attempts + 1;
-      const remainingAttempts = Math.max(0, record.maxAttempts - nextAttempts);
-      await this.otpModel.updateOne(
-        { _id: record._id },
-        {
-          $inc: { attempts: 1 },
-          ...(nextAttempts >= record.maxAttempts ? { $set: { consumed: true } } : {}),
-        },
-      );
-      throw new UnauthorizedException({
-        message: `Incorrect verification code (${remainingAttempts} ${remainingAttempts === 1 ? 'attempt' : 'attempts'} left).`,
-        errorCode: 'INVALID_OTP',
-      });
-    }
-
-    await this.otpModel.updateOne({ _id: record._id }, { $set: { consumed: true } });
   }
 
   private async enforceOtpRateLimit(
@@ -567,6 +534,7 @@ export class SellerAuthService {
         const now = Date.now();
         const existing = this.fallbackRateCounter.get(key);
         if (!existing || existing.expiresAt <= now) {
+          dropExpired(this.fallbackRateCounter);
           this.fallbackRateCounter.set(key, {
             count: 1,
             expiresAt: now + OTP_RATE_LIMIT_WINDOW_SEC * 1000,

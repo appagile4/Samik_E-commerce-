@@ -21,6 +21,8 @@ export interface ShipmentCodInput {
   storeId: string;
   storeLat: number;
   storeLng: number;
+  /** Already measured by the caller, so the route is not looked up twice. */
+  distance?: { distanceKm: number; source: 'OSRM_ROAD' | 'GEODESIC_FALLBACK' };
   items: Array<{
     categoryId: string;
     unitSellingPrice: number;
@@ -110,10 +112,15 @@ export class CodEligibilityService {
 
     if (
       rules.allowedZones.length > 0 &&
-      deliveryZone &&
-      !rules.allowedZones.map((z) => z.toLowerCase()).includes(deliveryZone.toLowerCase())
+      !rules.allowedZones
+        .map((z) => z.trim().toLowerCase())
+        .includes((deliveryZone ?? '').trim().toLowerCase())
     ) {
-      reasons.push(`Cash on Delivery is not available in delivery zone "${deliveryZone}".`);
+      reasons.push(
+        deliveryZone
+          ? `Cash on Delivery is not available in delivery zone "${deliveryZone}".`
+          : 'Cash on Delivery needs a delivery district. Please choose your delivery address.',
+      );
     }
 
     if (totalPayableWithoutCodFee.gt(new Decimal(rules.maxOrderAmount))) {
@@ -123,12 +130,14 @@ export class CodEligibilityService {
     }
 
     for (const shipment of shipments) {
-      const dist = await this.calculateRoadDistanceKm(
-        shipment.storeLat,
-        shipment.storeLng,
-        customerLat,
-        customerLng,
-      );
+      const dist =
+        shipment.distance ??
+        (await this.calculateRoadDistanceKm(
+          shipment.storeLat,
+          shipment.storeLng,
+          customerLat,
+          customerLng,
+        ));
       shipmentDistances.push({
         vendorId: shipment.vendorId,
         storeId: shipment.storeId,

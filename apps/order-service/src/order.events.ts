@@ -102,6 +102,13 @@ export class OrderEventsConsumer implements OnModuleInit {
             },
           });
           await this.orderService?.commitSuborderStock(suborderId);
+          if (payload.replacementRequestId) {
+            // The rider has the new item; OrderMaintenanceService then books its stock out
+            await this.prisma.replacementExchangeRequest.updateMany({
+              where: { id: String(payload.replacementRequestId), status: 'APPROVED' },
+              data: { status: 'DISPATCHED' },
+            });
+          }
         } else if (eventName === DomainEventName.DELIVERY_COMPLETED) {
           await this.prisma.vendorSuborder.updateMany({
             where: {
@@ -121,6 +128,7 @@ export class OrderEventsConsumer implements OnModuleInit {
       }
     } catch (err) {
       this.logger.warn(`Order event handling error (${eventName}): ${(err as Error).message}`);
+      throw err; // let the queue retry it
     }
   }
 }

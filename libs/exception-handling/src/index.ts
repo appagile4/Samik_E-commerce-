@@ -75,6 +75,15 @@ export class AllExceptionsFilter implements ExceptionFilter {
         message = 'Database constraint error';
         errorCode = 'DATABASE_ERROR';
       }
+    } else if (this.isMongooseError(exception, 'CastError')) {
+      // An id or value in the request that cannot exist, not a fault of ours
+      statusCode = HttpStatus.BAD_REQUEST;
+      message = 'The link or id in this request is not valid.';
+      errorCode = 'INVALID_IDENTIFIER';
+    } else if (this.isMongooseError(exception, 'ValidationError')) {
+      statusCode = HttpStatus.BAD_REQUEST;
+      message = 'Validation failed';
+      errorCode = 'VALIDATION_ERROR';
     } else if (this.isMongoDuplicateError(exception)) {
       statusCode = HttpStatus.CONFLICT;
       message = 'Duplicate resource already exists';
@@ -111,6 +120,11 @@ export class AllExceptionsFilter implements ExceptionFilter {
       typeof (err as { code: unknown }).code === 'string' &&
       (err as { code: string }).code.startsWith('P')
     );
+  }
+
+  private isMongooseError(err: unknown, name: string): boolean {
+    const ctor = (err as { constructor?: { name?: string } } | null)?.constructor;
+    return ctor?.name === name && (err as { name?: string }).name === name;
   }
 
   private isMongoDuplicateError(err: unknown): boolean {

@@ -158,6 +158,20 @@ export class OrderMaintenanceService implements OnModuleInit, OnModuleDestroy {
       LIMIT 200
     `);
 
+    // Replacements hold stock under their own request number
+    const replacements = await this.prisma.$queryRaw<UnsettledStockRow[]>(Prisma.sql`
+      SELECT DISTINCT r."orderId", i."storeId", i."variantId",
+        (p."status"::text IN ('DISPATCHED', 'COMPLETED')) AS "shipped"
+      FROM "InventoryReservation" r
+      JOIN "Inventory" i ON i."id" = r."inventoryId"
+      JOIN "ReplacementExchangeRequest" p ON p."requestNumber" = r."orderId"
+      WHERE r."status"::text = 'RESERVED'
+        AND p."updatedAt" < ${before}
+        AND p."status"::text IN ('DISPATCHED', 'COMPLETED', 'REJECTED', 'CANCELLED')
+      LIMIT 200
+    `);
+    rows.push(...replacements);
+
     const groups = new Map<string, { orderId: string; shipped: boolean; items: UnsettledStockRow[] }>();
     for (const row of rows) {
       const key = `${row.orderId}:${row.shipped}`;

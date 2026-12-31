@@ -75,6 +75,13 @@ export class Coupon {
   @Prop({ default: false })
   firstOrderOnly!: boolean;
 
+  /** How many orders may use the coupon in total; null means no limit. */
+  @Prop({ type: Number, default: null })
+  usageLimit!: number | null;
+
+  @Prop({ type: Number, default: null })
+  perCustomerLimit!: number | null;
+
   @Prop({ required: true })
   startsAt!: Date;
 

@@ -121,6 +121,7 @@ export class LogisticsEventsConsumer implements OnModuleInit {
       }
     } catch (err) {
       this.logger.warn(`Logistics event handling error (${eventName}): ${(err as Error).message}`);
+      throw err; // let the queue retry it
     }
   }
 }

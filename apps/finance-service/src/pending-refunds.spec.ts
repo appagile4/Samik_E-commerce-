@@ -67,12 +67,37 @@ describe('pending customer refunds', () => {
       payment: {
         findUnique: jest
           .fn()
-          .mockResolvedValue({ id: 'p-1', amount: money(500), refundedAmount: money(0) }),
+          .mockResolvedValue({
+            id: 'p-1',
+            status: PaymentStatusType.PAID,
+            amount: money(500),
+            refundedAmount: money(0),
+          }),
       },
     };
     const service = new LedgerSettlementService(prisma as never, {} as never, {} as never);
     await expect(
       service.executeRefundWithThreshold(admin, { paymentId: 'p-1', amount: 1, reason: 'x' }),
     ).rejects.toThrow('exceeds remaining');
+  });
+
+  it('refuses to refund a payment that was never made', async () => {
+    const prisma = {
+      refundApprovalRule: { findMany: jest.fn().mockResolvedValue([]) },
+      paymentRefund: { findUnique: jest.fn().mockResolvedValue(null) },
+      payment: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 'p-1',
+          provider: 'ESEWA',
+          status: PaymentStatusType.PENDING,
+          amount: money(500),
+          refundedAmount: money(0),
+        }),
+      },
+    };
+    const service = new LedgerSettlementService(prisma as never, {} as never, {} as never);
+    await expect(
+      service.executeRefundWithThreshold(admin, { paymentId: 'p-1', amount: 1, reason: 'x' }),
+    ).rejects.toThrow('Only paid');
   });
 });

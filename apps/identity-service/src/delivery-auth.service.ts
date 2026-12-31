@@ -39,6 +39,7 @@ import {
   DeliverySendOtpDto,
   DeliveryVerifyOtpDto,
 } from './dto/delivery-auth.dto';
+import { consumeOtp } from './otp-check.util';
 import {
   OtpVerification,
   OtpVerificationDocument,
@@ -922,46 +923,12 @@ export class DeliveryAuthService {
       });
     }
 
-    if (record.expiresAt <= new Date()) {
-      await this.otpModel.updateOne({ _id: record._id }, { $set: { consumed: true } });
-      throw new BadRequestException({
-        message: 'Your verification code has expired. Please request a new code.',
-        errorCode: 'OTP_EXPIRED',
-      });
-    }
-
-    if (record.attempts >= record.maxAttempts) {
-      await this.otpModel.updateOne({ _id: record._id }, { $set: { consumed: true } });
-      throw new BadRequestException({
-        message: 'Too many incorrect verification attempts. Please request a new code.',
-        errorCode: 'OTP_MAX_ATTEMPTS',
-      });
-    }
-
-    const otpSecret = this.configService.getOrThrow<string>('OTP_HMAC_SECRET');
-    const isValid = CryptoSecurityUtil.verifyHmacHash(
+    await consumeOtp(
+      this.otpModel,
+      record,
       `${params.channel}:${params.target}:${params.purpose}:${params.otp}`,
-      otpSecret,
-      record.otpHash,
+      this.configService.getOrThrow<string>('OTP_HMAC_SECRET'),
     );
-
-    if (!isValid) {
-      const nextAttempts = record.attempts + 1;
-      const remainingAttempts = Math.max(0, record.maxAttempts - nextAttempts);
-      await this.otpModel.updateOne(
-        { _id: record._id },
-        {
-          $inc: { attempts: 1 },
-          ...(nextAttempts >= record.maxAttempts ? { $set: { consumed: true } } : {}),
-        },
-      );
-      throw new UnauthorizedException({
-        message: `Incorrect verification code (${remainingAttempts} ${remainingAttempts === 1 ? 'attempt' : 'attempts'} left).`,
-        errorCode: 'INVALID_OTP',
-      });
-    }
-
-    await this.otpModel.updateOne({ _id: record._id }, { $set: { consumed: true } });
   }
 
   private async getEffectivePermissions(user: UserDocument): Promise<string[]> {

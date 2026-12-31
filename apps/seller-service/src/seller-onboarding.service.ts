@@ -14,6 +14,7 @@ import { Model } from 'mongoose';
 import { CryptoSecurityUtil } from '@app/authentication';
 import { CloudinaryService } from '@app/cloudinary';
 import {
+  resolveDistrictCentre,
   Permission,
   RequestUserContext,
   SELLER_AGREEMENT_VERSION,
@@ -1135,8 +1136,7 @@ export class SellerOnboardingService {
           wardNumber: 1,
           street: businessAddr.addressLine1,
           landmark: businessAddr.landmark || null,
-          latitude: 27.7172,
-          longitude: 85.324,
+          ...resolveDistrictCentre(businessAddr.district, businessAddr.city),
           openingTime: '08:00',
           closingTime: '21:00',
           weeklyClosingDays: [],

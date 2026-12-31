@@ -10,6 +10,7 @@ import { AuthorizationModule, RbacGuard } from '@app/authorization';
 import { UserRole } from '@app/common';
 import { AllExceptionsFilter } from '@app/exception-handling';
 import { createGlobalValidationPipe } from '@app/validation';
+import { CartPricingService } from '../apps/commerce-service/src/cart-pricing.service';
 import { CodEligibilityService } from '../apps/commerce-service/src/cod-eligibility.service';
 import { CommerceController } from '../apps/commerce-service/src/commerce.controller';
 import { CommerceService } from '../apps/commerce-service/src/commerce.service';
@@ -111,6 +112,10 @@ describe('Multi-Vendor Cart & Nepal COD Checkout Quote (E2E)', () => {
       providers: [
         CodEligibilityService,
         CommerceService,
+        {
+          provide: CartPricingService,
+          useValue: { price: jest.fn((items: unknown[]) => Promise.resolve(items)) },
+        },
         {
           provide: getModelToken(Cart.name),
           useValue: {

@@ -105,6 +105,11 @@ export class LogisticsOperationsService implements OnModuleInit, OnModuleDestroy
   private async runDispatchAndHeartbeatWatchdog() {
     try {
       const now = new Date();
+      await this.logisticsService
+        .retryPendingFinanceEvents()
+        .catch((err: unknown) =>
+          this.logger.warn(`Finance retry skipped: ${(err as Error).message}`),
+        );
       // 0. Cancel jobs that exceeded the configured 15-minute maximum assignment deadline
       const timedOutJobs = await this.jobModel
         .find({

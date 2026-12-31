@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
-import { CurrentUser, Public } from '@app/authentication';
+import { CurrentUser, InternalOnly, Public } from '@app/authentication';
 import { AnyPermission, Permissions, Roles } from '@app/authorization';
 import { Permission, RequestUserContext, UserRole } from '@app/common';
 import { CatalogService } from './catalog.service';
@@ -10,6 +10,7 @@ import {
   CreateCategoryDto,
   CreateProductDto,
   CreateVariantDto,
+  InternalPricingDto,
   ModerateProductDto,
   ProductSearchQueryDto,
   UpdateBrandDto,
@@ -105,6 +106,14 @@ export class CatalogController {
   @ApiOperation({ summary: 'Get product detail with dynamic configurable variants' })
   getPublicDetail(@Param('productId') productId: string) {
     return this.catalogService.getPublicProductDetail(productId);
+  }
+
+  @InternalOnly()
+  @Roles(UserRole.SUPER_ADMIN)
+  @Post('products/internal/pricing')
+  @ApiOperation({ summary: 'Internal: current price, tax and seller of cart items' })
+  getPricingInternal(@Body() dto: InternalPricingDto) {
+    return this.catalogService.getPricingInternal(dto.items);
   }
 
   @ApiBearerAuth()

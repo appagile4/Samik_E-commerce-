@@ -15,6 +15,10 @@ import {
   Min,
 } from 'class-validator';
 
+/**
+ * Price, tax, seller and store are looked up on the server. The optional fields are only accepted
+ * because released versions of the apps still send them; their values are ignored.
+ */
 export class AddCartItemDto {
   @ApiProperty()
   @IsString()
@@ -26,62 +30,54 @@ export class AddCartItemDto {
   @IsNotEmpty()
   variantId!: string;
 
-  @ApiProperty()
-  @IsString()
-  @IsNotEmpty()
-  vendorId!: string;
-
-  @ApiProperty()
-  @IsString()
-  @IsNotEmpty()
-  storeId!: string;
-
-  @ApiProperty()
-  @IsString()
-  @IsNotEmpty()
-  categoryId!: string;
-
-  @ApiProperty()
-  @IsString()
-  @IsNotEmpty()
-  productTitle!: string;
-
-  @ApiProperty()
-  @IsString()
-  variantLabel!: string;
-
-  @ApiProperty()
-  @IsString()
-  sku!: string;
-
   @ApiProperty({ minimum: 1 })
   @IsInt()
   @Min(1)
   quantity!: number;
 
-  @ApiProperty()
-  @IsNumber()
-  @Min(0)
-  unitMrp!: number;
-
-  @ApiProperty()
-  @IsNumber()
-  @Min(0)
-  unitSellingPrice!: number;
-
-  @ApiPropertyOptional({ default: 13 })
+  @ApiPropertyOptional({ deprecated: true })
   @IsOptional()
-  @IsNumber()
-  @Min(0)
-  taxRatePct?: number;
+  vendorId?: unknown;
 
-  @ApiProperty({ example: 27.678 })
-  @IsLatitude()
-  storeLat!: number;
+  @ApiPropertyOptional({ deprecated: true })
+  @IsOptional()
+  storeId?: unknown;
 
-  @ApiProperty({ example: 85.312 })
-  @IsLongitude()
-  storeLng!: number;
+  @ApiPropertyOptional({ deprecated: true })
+  @IsOptional()
+  categoryId?: unknown;
+
+  @ApiPropertyOptional({ deprecated: true })
+  @IsOptional()
+  productTitle?: unknown;
+
+  @ApiPropertyOptional({ deprecated: true })
+  @IsOptional()
+  variantLabel?: unknown;
+
+  @ApiPropertyOptional({ deprecated: true })
+  @IsOptional()
+  sku?: unknown;
+
+  @ApiPropertyOptional({ deprecated: true })
+  @IsOptional()
+  unitMrp?: unknown;
+
+  @ApiPropertyOptional({ deprecated: true })
+  @IsOptional()
+  unitSellingPrice?: unknown;
+
+  @ApiPropertyOptional({ deprecated: true })
+  @IsOptional()
+  taxRatePct?: unknown;
+
+  @ApiPropertyOptional({ deprecated: true })
+  @IsOptional()
+  storeLat?: unknown;
+
+  @ApiPropertyOptional({ deprecated: true })
+  @IsOptional()
+  storeLng?: unknown;
 }
 
 export class CheckoutQuoteDto {
@@ -147,8 +143,25 @@ export class CreateCouponDto {
 
   @ApiPropertyOptional()
   @IsOptional()
+  @IsString()
+  categoryId?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
   @IsBoolean()
   firstOrderOnly?: boolean;
+
+  @ApiPropertyOptional({ description: 'Total number of orders that may use this coupon' })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  usageLimit?: number;
+
+  @ApiPropertyOptional({ description: 'Number of orders each customer may use this coupon on' })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  perCustomerLimit?: number;
 
   @ApiProperty()
   @IsDateString()
@@ -195,6 +208,18 @@ export class CreateSellerCouponDto {
   @IsOptional()
   @IsBoolean()
   firstOrderOnly?: boolean;
+
+  @ApiPropertyOptional({ description: 'Total number of orders that may use this coupon' })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  usageLimit?: number;
+
+  @ApiPropertyOptional({ description: 'Number of orders each customer may use this coupon on' })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  perCustomerLimit?: number;
 
   @ApiProperty()
   @IsDateString()

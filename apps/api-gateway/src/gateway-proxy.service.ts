@@ -13,6 +13,15 @@ export interface RouteTarget {
   publicPrefixes?: string[];
 }
 
+/** Anyone may read these, but changing them needs a verified login. */
+const READ_ONLY_PUBLIC_PREFIXES = new Set([
+  '/api/v1/return-policies',
+  '/api/v1/delivery/policies',
+  '/api/v1/policies/published',
+  '/api/v1/payments/gateways/active',
+  '/api/v1/ads/pricing',
+]);
+
 export const GATEWAY_ROUTE_TABLE: RouteTarget[] = [
   {
     prefix: '/api/v1/auth',
@@ -549,7 +558,7 @@ export const GATEWAY_ROUTE_TABLE: RouteTarget[] = [
     envUrlKey: 'ENGAGEMENT_SERVICE_URL',
     defaultUrl: 'http://localhost:3010',
     requiresAuth: true,
-    publicPrefixes: ['/api/v1/notifications/push'],
+    publicPrefixes: ['/api/v1/notifications/push/capabilities'],
   },
   {
     prefix: '/api/v1/reviews',
@@ -617,7 +626,7 @@ export class GatewayProxyService {
     );
   }
 
-  isPublicEndpoint(target: RouteTarget, path: string): boolean {
+  isPublicEndpoint(target: RouteTarget, path: string, method = 'GET'): boolean {
     const protectedAuthPaths = [
       '/api/v1/auth/me',
       '/api/v1/auth/sessions',
@@ -631,7 +640,12 @@ export class GatewayProxyService {
       return false;
     }
     if (!target.requiresAuth) return true;
-    return (target.publicPrefixes ?? []).some((pub) => path === pub || path.startsWith(`${pub}/`));
+    const isRead = method === 'GET' || method === 'HEAD' || method === 'OPTIONS';
+    return (target.publicPrefixes ?? []).some(
+      (pub) =>
+        (path === pub || path.startsWith(`${pub}/`)) &&
+        (isRead || !READ_ONLY_PUBLIC_PREFIXES.has(pub)),
+    );
   }
 
   async forwardRequest(params: {
@@ -698,7 +712,15 @@ export class GatewayProxyService {
 
     try {
       const response = await axios.request(config);
-      this.failureCounters.delete(target.serviceName);
+      // Our own services label every error they raise; a bare 502-504 means the service is unwell
+      const answeredByApp = Boolean(
+        (response.data as { errorCode?: unknown } | null | undefined)?.errorCode,
+      );
+      if ([502, 503, 504].includes(response.status) && !answeredByApp) {
+        this.recordFailure(target.serviceName);
+      } else {
+        this.failureCounters.delete(target.serviceName);
+      }
       const responseHeaders: Record<string, string> = {};
       if (response.headers['content-type']) {
         responseHeaders['content-type'] = String(response.headers['content-type']);
@@ -712,17 +734,19 @@ export class GatewayProxyService {
         headers: responseHeaders,
       };
     } catch (err) {
-      const prev = this.failureCounters.get(target.serviceName) ?? { failures: 0, openUntil: 0 };
-      const failures = prev.failures + 1;
-      const openUntil = failures >= 5 ? Date.now() + 15000 : 0;
-      this.failureCounters.set(target.serviceName, { failures, openUntil });
-
+      this.recordFailure(target.serviceName);
       this.logger.error(`Proxy error to ${target.serviceName}: ${(err as Error).message}`);
       throw new ServiceUnavailableException({
         message: 'Unable to reach this service right now. Please try again shortly.',
         errorCode: 'BAD_GATEWAY',
       });
     }
+  }
+
+  private recordFailure(serviceName: string): void {
+    const failures = (this.failureCounters.get(serviceName)?.failures ?? 0) + 1;
+    const openUntil = failures >= 5 ? Date.now() + 15000 : 0;
+    this.failureCounters.set(serviceName, { failures, openUntil });
   }
 
   async checkAllUpstreams() {

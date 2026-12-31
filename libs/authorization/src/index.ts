@@ -36,8 +36,13 @@ export function getEffectiveUserPermissions(user: RequestUserContext): Set<strin
   if (user.role === UserRole.SUPER_ADMIN) {
     return new Set(Object.values(Permission));
   }
-  const rolePerms = ROLE_DEFAULT_PERMISSIONS[user.role as UserRole] ?? [];
-  return new Set([...rolePerms, ...(user.permissions ?? [])]);
+  const granted = user.permissions ?? [];
+  // Identity already worked out the full list (role settings plus personal grants). Adding the
+  // built-in defaults again would hand back permissions an admin took away.
+  if (granted.length > 0 || user.supportRole || user.bloggerRole) {
+    return new Set(granted);
+  }
+  return new Set(ROLE_DEFAULT_PERMISSIONS[user.role as UserRole] ?? []);
 }
 
 export function hasEffectivePermission(user: RequestUserContext, permission: Permission | string): boolean {

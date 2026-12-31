@@ -101,6 +101,26 @@ describe('SellerAuthService (Dual Independent Email & Mobile OTP Verification)',
           sort: () => Promise.resolve(result),
         });
       }),
+      findOneAndUpdate: jest.fn(
+        async (
+          query: Record<string, unknown>,
+          update: { $set?: Record<string, unknown>; $inc?: Record<string, number> },
+        ) => {
+          const target = otps.find((o) =>
+            Object.entries(query).every(([k, v]) =>
+              v && typeof v === 'object' && '$lt' in v
+                ? Number(o[k]) < Number((v as { $lt: number }).$lt)
+                : o[k] === v,
+            ),
+          );
+          if (!target) return null;
+          Object.assign(target, update.$set);
+          for (const [k, n] of Object.entries(update.$inc ?? {})) {
+            target[k] = Number(target[k]) + n;
+          }
+          return target;
+        },
+      ),
       updateOne: jest.fn(
         async (
           query: Record<string, unknown>,

@@ -110,6 +110,24 @@ export class OrderController {
   }
 
   @Roles(UserRole.VENDOR)
+  @Get('orders/seller/replacements')
+  @ApiOperation({ summary: 'List replacement & exchange requests for the signed-in seller' })
+  sellerReplacements(@CurrentUser() user: RequestUserContext) {
+    return this.returnsReplacements.getVendorReplacements(user);
+  }
+
+  @Roles(UserRole.VENDOR)
+  @Patch('orders/seller/replacements/:replacementId/review')
+  @ApiOperation({ summary: 'Seller: approve, reject or complete a replacement request' })
+  reviewSellerReplacement(
+    @CurrentUser() user: RequestUserContext,
+    @Param('replacementId') replacementId: string,
+    @Body() dto: ReviewReplacementExchangeDto,
+  ) {
+    return this.returnsReplacements.reviewReplacementOrExchange(user, replacementId, dto);
+  }
+
+  @Roles(UserRole.VENDOR)
   @Patch('orders/seller/returns/:returnId/review')
   @ApiOperation({
     summary: 'Seller approve, dispute, reject, or schedule reverse pickup on customer return',
@@ -311,6 +329,17 @@ export class OrderController {
   @ApiOperation({ summary: 'Internal: number of non-cancelled orders of a customer' })
   countCustomerOrdersInternal(@Param('customerId') customerId: string) {
     return this.orderService.countCustomerOrdersInternal(customerId);
+  }
+
+  @InternalOnly()
+  @Roles(UserRole.SUPER_ADMIN)
+  @Get('orders/internal/coupon-usage/:code')
+  @ApiOperation({ summary: 'Internal: non-cancelled orders that used a coupon' })
+  countCouponUsageInternal(
+    @Param('code') code: string,
+    @Query('customerId') customerId: string,
+  ) {
+    return this.orderService.countCouponUsageInternal(code, customerId);
   }
 
   @InternalOnly()

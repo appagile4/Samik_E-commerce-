@@ -6,6 +6,7 @@ import { AnyPermission, Permissions, Roles } from '@app/authorization';
 import { PaymentMethod, Permission, RequestUserContext, UserRole } from '@app/common';
 import { CompensationAdsService } from './compensation-ads.service';
 import {
+  InternalDeliveryEventDto,
   ApproveRefundDto,
   CalculateDeliveryEarningDto,
   CompletePendingRefundDto,
@@ -38,6 +39,7 @@ import {
   VerifyDepositPaymentDto,
   VerifyDepositRefundDto,
 } from './dto/security-deposit.dto';
+import { FinanceEventsConsumer } from './finance.events';
 import { FinanceService } from './finance.service';
 import { LedgerSettlementService } from './ledger-settlement.service';
 import { PolicyGovernanceService } from './policy-governance.service';
@@ -54,6 +56,7 @@ export class FinanceController {
     private readonly compensationAds: CompensationAdsService,
     private readonly policyGovernance: PolicyGovernanceService,
     private readonly securityDeposit: SecurityDepositService,
+    private readonly financeEvents: FinanceEventsConsumer,
   ) {}
 
   // ============================================================================
@@ -151,7 +154,7 @@ export class FinanceController {
   @Permissions(Permission.REFUNDS_APPROVE)
   @Post('payments/refunds/approve')
   approveRefund(@CurrentUser() admin: RequestUserContext, @Body() dto: ApproveRefundDto) {
-    return this.financeService.approveRefund(admin, dto);
+    return this.ledgerSettlement.executeRefundWithThreshold(admin, dto);
   }
 
   @ApiBearerAuth()
@@ -887,6 +890,13 @@ export class FinanceController {
   }
 
   @ApiBearerAuth()
+  @InternalOnly()
+  @Roles(UserRole.SUPER_ADMIN)
+  @Post('finance/internal/delivery-events')
+  handleDeliveryEventInternal(@Body() dto: InternalDeliveryEventDto) {
+    return this.financeEvents.handleDeliveryEventDirect(dto);
+  }
+
   @InternalOnly()
   @Post('finance/internal/delivery-deposit/sync')
   internalSyncPartnerDeposit(

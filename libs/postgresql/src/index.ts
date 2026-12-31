@@ -6,7 +6,7 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
   private readonly logger = new Logger(PrismaService.name);
 
   constructor() {
-    const rawUrl = process.env.DATABASE_URL;
+    const rawUrl = process.env.DATABASE_URL || process.env.POSTGRESQL_DATABASE_URL;
     let effectiveUrl = rawUrl;
     if (rawUrl && /^postgres(ql)?:\/\//i.test(rawUrl)) {
       const extras: string[] = [];

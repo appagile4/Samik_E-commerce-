@@ -39,6 +39,14 @@ export const envValidationSchema = Joi.object({
 
   MONGODB_URI: Joi.string().required(),
   POSTGRESQL_DATABASE_URL: Joi.string().required(),
+  /** Used instead of POSTGRESQL_DATABASE_URL by the running services when set. */
+  DATABASE_URL: Joi.string().allow('').default(''),
+  /** Direct (not pooled) address, needed by Prisma migrations only. */
+  DIRECT_URL: Joi.string().allow('').default(''),
+  /** API docs are off in production unless this is true. */
+  ENABLE_API_DOCS: Joi.boolean().default(false),
+  /** Lets /metrics be read through nginx with "Authorization: Bearer <token>". */
+  METRICS_TOKEN: Joi.string().allow('').default(''),
 
   REDIS_HOST: Joi.string().default('localhost'),
   REDIS_PORT: Joi.number().port().default(6379),

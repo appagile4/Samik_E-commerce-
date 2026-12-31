@@ -791,7 +791,7 @@ export class PayuPaymentAdapter implements IPaymentProviderAdapter {
 
   async verify(
     providerRef: string,
-    _amount: string,
+    amount: string,
     payload?: Record<string, unknown>,
   ): Promise<PaymentVerificationResult> {
     const { key, salt } = this.assertConfigured();
@@ -801,6 +801,7 @@ export class PayuPaymentAdapter implements IPaymentProviderAdapter {
     const expected = createHash('sha512').update(expectedInput).digest('hex');
     const verified =
       status.toLowerCase() === 'success' &&
+      Math.round(Number(payload?.amount) * 100) === Math.round(Number(amount) * 100) &&
       Boolean(incomingHash) &&
       expected.length === incomingHash.length &&
       timingSafeEqual(Buffer.from(expected), Buffer.from(incomingHash));

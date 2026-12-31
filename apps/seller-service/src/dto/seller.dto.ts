@@ -1,4 +1,4 @@
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional, OmitType } from '@nestjs/swagger';
 import {
   IsArray,
   IsBoolean,
@@ -12,6 +12,7 @@ import {
   IsString,
   Max,
   Min,
+  ValidateIf,
 } from 'class-validator';
 import { NEPAL_DEFAULTS } from '@app/common';
 import { IsNepalPan, IsNepalPhone } from '@app/validation';
@@ -208,7 +209,20 @@ export class ReviewVendorApplicationDto {
   reason?: string;
 }
 
-export class CreateStoreBranchDto extends WizardStep3ShopLocationDto {
+export class CreateStoreBranchDto extends OmitType(WizardStep3ShopLocationDto, [
+  'latitude',
+  'longitude',
+] as const) {
+  @ApiPropertyOptional({ description: 'Left out: the centre of the district is used' })
+  @ValidateIf((o: CreateStoreBranchDto) => o.latitude !== undefined || o.longitude !== undefined)
+  @IsLatitude()
+  latitude?: number;
+
+  @ApiPropertyOptional()
+  @ValidateIf((o: CreateStoreBranchDto) => o.latitude !== undefined || o.longitude !== undefined)
+  @IsLongitude()
+  longitude?: number;
+
   @ApiPropertyOptional({ default: false })
   @IsOptional()
   @IsBoolean()
@@ -267,4 +281,14 @@ export class UpdateSellerStoreDto {
   @IsOptional()
   @IsBoolean()
   codAllowed?: boolean;
+
+  @ApiPropertyOptional({ description: 'Exact shop position; send together with longitude' })
+  @ValidateIf((o: UpdateSellerStoreDto) => o.latitude !== undefined || o.longitude !== undefined)
+  @IsLatitude()
+  latitude?: number;
+
+  @ApiPropertyOptional({ description: 'Exact shop position; send together with latitude' })
+  @ValidateIf((o: UpdateSellerStoreDto) => o.latitude !== undefined || o.longitude !== undefined)
+  @IsLongitude()
+  longitude?: number;
 }

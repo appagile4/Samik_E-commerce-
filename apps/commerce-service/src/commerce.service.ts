@@ -12,16 +12,21 @@ import { InjectModel } from '@nestjs/mongoose';
 import axios from 'axios';
 import Decimal from 'decimal.js';
 import type { Model } from 'mongoose';
-import { CryptoSecurityUtil } from '@app/authentication';
+import { buildServiceHeaders } from '@app/authentication';
 import { assertVendorTenantIsolation } from '@app/authorization';
 import {
+  allocateOrderPayable,
   NEPAL_DEFAULTS,
   PaymentMethod,
   RequestUserContext,
   roundMoney,
-  UserRole,
 } from '@app/common';
-import { CodEligibilityService, CodRulesConfig } from './cod-eligibility.service';
+import { CartPricingService, type PricedCartItem } from './cart-pricing.service';
+import {
+  CodEligibilityService,
+  CodRulesConfig,
+  type ShipmentCodInput,
+} from './cod-eligibility.service';
 import {
   AddCartItemDto,
   CheckoutQuoteDto,
@@ -41,6 +46,21 @@ import {
   WishlistDocument,
 } from './schemas/commerce.schemas';
 
+const NEPAL_DEFAULT_VAT_PERCENT = 13;
+
+/** A seller's coupon only covers that seller's items, a category coupon only that category. */
+function couponCoversItem(
+  coupon: Pick<Coupon, 'vendorId' | 'categoryId'>,
+  item: PricedCartItem,
+): boolean {
+  if (coupon.vendorId && coupon.vendorId !== item.vendorId) return false;
+  return (
+    !coupon.categoryId ||
+    coupon.categoryId === item.categoryId ||
+    coupon.categoryId === item.subcategoryId
+  );
+}
+
 @Injectable()
 export class CommerceService {
   private readonly logger = new Logger(CommerceService.name);
@@ -52,6 +72,7 @@ export class CommerceService {
     @InjectModel(PlatformSettings.name)
     private readonly settingsModel: Model<PlatformSettingsDocument>,
     private readonly codService: CodEligibilityService,
+    private readonly cartPricing: CartPricingService,
     private readonly configService: ConfigService,
   ) {}
 
@@ -97,8 +118,26 @@ export class CommerceService {
 
   async getCartGroupedByVendor(customerId: string) {
     const cartDoc = await this.cartModel.findOne({ customerId }).lean();
-    const cartItems: Cart['items'] = cartDoc?.items ?? [];
-    const appliedCouponCode = cartDoc?.appliedCouponCode ?? null;
+    const storedItems: Cart['items'] = cartDoc?.items ?? [];
+    // Showing the cart must still work while prices cannot be checked; checkout insists on them
+    const cartItems = await this.priceItems(storedItems).catch(() => storedItems);
+    return this.groupByVendor(customerId, cartItems, cartDoc?.appliedCouponCode ?? null);
+  }
+
+  private async priceItems(items: Cart['items']): Promise<PricedCartItem[]> {
+    if (items.length === 0) return [];
+    const settings = await this.getSettings();
+    return this.cartPricing.price(
+      items,
+      Number(settings.checkout?.defaultVatPercent ?? NEPAL_DEFAULT_VAT_PERCENT),
+    );
+  }
+
+  private groupByVendor(
+    customerId: string,
+    cartItems: PricedCartItem[],
+    appliedCouponCode: string | null,
+  ) {
 
     const vendorGroupsMap = new Map<
       string,
@@ -107,7 +146,7 @@ export class CommerceService {
         storeId: string;
         storeLat: number;
         storeLng: number;
-        items: Cart['items'];
+        items: PricedCartItem[];
       }
     >();
 
@@ -139,13 +178,21 @@ export class CommerceService {
     if (!cart) {
       cart = await this.cartModel.create({ customerId, items: [] });
     }
-    const idx = cart.items.findIndex(
-      (i) => i.variantId === dto.variantId && i.storeId === dto.storeId,
-    );
+    const idx = cart.items.findIndex((i) => i.variantId === dto.variantId);
+    const quantity = dto.quantity + (idx >= 0 ? cart.items[idx].quantity : 0);
+    const [priced] = await this.priceItems([
+      { productId: dto.productId, variantId: dto.variantId, quantity } as Cart['items'][number],
+    ]);
+    if (priced.unavailable) {
+      throw new ConflictException({
+        message: 'This product is not available right now.',
+        errorCode: 'ITEM_UNAVAILABLE',
+      });
+    }
     if (idx >= 0) {
-      cart.items[idx].quantity += dto.quantity;
+      cart.items[idx] = priced;
     } else {
-      cart.items.push({ ...dto, taxRatePct: dto.taxRatePct ?? 13 });
+      cart.items.push(priced);
     }
     cart.markModified('items');
     await cart.save();
@@ -332,6 +379,8 @@ export class CommerceService {
       vendorId: user.vendorId,
       categoryId: dto.categoryId ?? null,
       firstOrderOnly: dto.firstOrderOnly ?? false,
+      usageLimit: dto.usageLimit ?? null,
+      perCustomerLimit: dto.perCustomerLimit ?? null,
       startsAt,
       expiresAt,
       isActive: true,
@@ -347,33 +396,17 @@ export class CommerceService {
     return coupon;
   }
 
-  private async hasPreviousOrder(customerId: string): Promise<boolean> {
+  private async askOrderService<T>(path: string): Promise<T> {
     const orderUrl = this.configService.get<string>('ORDER_SERVICE_URL', 'http://localhost:3006');
-    const ctx: RequestUserContext = {
-      userId: 'commerce-service',
-      email: 'commerce@shopixo.internal',
-      role: UserRole.SUPER_ADMIN,
-      permissions: [],
-    };
-    const encoded = Buffer.from(JSON.stringify(ctx), 'utf8').toString('base64');
-    const secret = this.configService.getOrThrow<string>('INTERNAL_SERVICE_SECRET');
     try {
-      const res = await axios.get<{ data?: { count?: number } }>(
-        `${orderUrl}/orders/internal/customer/${encodeURIComponent(customerId)}/order-count`,
-        {
-          headers: {
-            'x-internal-user-context': encoded,
-            'x-internal-signature': CryptoSecurityUtil.hmacHash(encoded, secret),
-            'x-internal-service-caller': 'commerce-service',
-          },
-          timeout: 5000,
-        },
-      );
-      const count = res.data?.data?.count;
-      if (typeof count !== 'number') throw new Error('unexpected order count response');
-      return count > 0;
+      const res = await axios.get<{ data?: T }>(`${orderUrl}${path}`, {
+        headers: buildServiceHeaders(this.configService, 'commerce-service'),
+        timeout: 5000,
+      });
+      if (!res.data?.data) throw new Error('unexpected order-service response');
+      return res.data.data;
     } catch (err) {
-      this.logger.warn(`First-order check failed: ${(err as Error).message}`);
+      this.logger.warn(`Coupon check failed: ${(err as Error).message}`);
       throw new ServiceUnavailableException({
         message: 'We could not check this coupon right now. Please try again in a moment.',
         errorCode: 'COUPON_CHECK_UNAVAILABLE',
@@ -381,14 +414,52 @@ export class CommerceService {
     }
   }
 
+  private async hasPreviousOrder(customerId: string): Promise<boolean> {
+    const { count } = await this.askOrderService<{ count: number }>(
+      `/orders/internal/customer/${encodeURIComponent(customerId)}/order-count`,
+    );
+    return count > 0;
+  }
+
+  private async assertCouponUsesLeft(coupon: Coupon, customerId: string): Promise<void> {
+    if (!coupon.usageLimit && !coupon.perCustomerLimit) return;
+    const used = await this.askOrderService<{ total: number; byCustomer: number }>(
+      `/orders/internal/coupon-usage/${encodeURIComponent(coupon.code)}?customerId=${encodeURIComponent(customerId)}`,
+    );
+    if (coupon.usageLimit && used.total >= coupon.usageLimit) {
+      throw new BadRequestException({
+        message: `Coupon "${coupon.code}" has been fully used`,
+        errorCode: 'COUPON_USAGE_LIMIT_REACHED',
+      });
+    }
+    if (coupon.perCustomerLimit && used.byCustomer >= coupon.perCustomerLimit) {
+      throw new BadRequestException({
+        message: `You have already used coupon "${coupon.code}"`,
+        errorCode: 'COUPON_CUSTOMER_LIMIT_REACHED',
+      });
+    }
+  }
+
   async calculateCheckoutQuote(customerId: string, dto: CheckoutQuoteDto) {
-    const grouped = await this.getCartGroupedByVendor(customerId);
-    if (grouped.vendorGroups.length === 0) {
+    const cartDoc = await this.cartModel.findOne({ customerId }).lean();
+    if (!cartDoc?.items?.length) {
       throw new BadRequestException({
         message: 'Cart is empty',
         errorCode: 'EMPTY_CART',
       });
     }
+    // Prices come from the catalog at this moment, never from the saved cart
+    const pricedItems = await this.priceItems(cartDoc.items);
+    const unavailable = pricedItems.filter((i) => i.unavailable);
+    if (unavailable.length > 0) {
+      throw new ConflictException({
+        message: `No longer available: ${unavailable
+          .map((i) => i.productTitle || 'an item')
+          .join(', ')}. Please remove it from your cart to continue.`,
+        errorCode: 'CART_ITEM_UNAVAILABLE',
+      });
+    }
+    const grouped = this.groupByVendor(customerId, pricedItems, cartDoc.appliedCouponCode ?? null);
 
     const settings = await this.getSettings();
     const checkoutCfg = settings.checkout;
@@ -402,7 +473,8 @@ export class CommerceService {
     );
     const platformServiceFee = new Decimal(checkoutCfg.platformServiceFee ?? 15);
 
-    const suborderBreakdowns: Array<Record<string, unknown>> = [];
+    const suborderBreakdowns: Array<Record<string, unknown> & { items: PricedCartItem[] }> = [];
+    const shipments: ShipmentCodInput[] = [];
 
     for (const group of grouped.vendorGroups) {
       const dist = await this.codService.calculateRoadDistanceKm(
@@ -411,6 +483,8 @@ export class CommerceService {
         dto.customerLat,
         dto.customerLng,
       );
+
+      shipments.push({ ...group, distance: dist });
 
       let groupSub = new Decimal(0);
       let groupTax = new Decimal(0);
@@ -447,6 +521,7 @@ export class CommerceService {
 
     let couponDiscount = new Decimal(0);
     let discountFundingType: string | null = null;
+    let couponLimits: { usageLimit: number | null; perCustomerLimit: number | null } | null = null;
     const code = (dto.couponCode || grouped.appliedCouponCode || '').trim().toUpperCase();
     if (code) {
       const now = new Date();
@@ -462,9 +537,24 @@ export class CommerceService {
           errorCode: 'INVALID_COUPON',
         });
       }
-      if (productSubtotal.lt(new Decimal(coupon.minCartAmount))) {
+      const discountable = grouped.vendorGroups.map((group) =>
+        group.items
+          .filter((item) => couponCoversItem(coupon, item))
+          .reduce(
+            (sum, item) => sum.plus(new Decimal(item.unitSellingPrice).mul(item.quantity)),
+            new Decimal(0),
+          ),
+      );
+      const discountableTotal = discountable.reduce((a, b) => a.plus(b), new Decimal(0));
+      if (discountableTotal.lte(0)) {
         throw new BadRequestException({
-          message: `Minimum cart amount NPR ${coupon.minCartAmount} required for coupon "${code}"`,
+          message: `Coupon "${code}" does not apply to the items in your cart`,
+          errorCode: 'COUPON_NOT_APPLICABLE',
+        });
+      }
+      if (discountableTotal.lt(new Decimal(coupon.minCartAmount))) {
+        throw new BadRequestException({
+          message: `Minimum amount NPR ${coupon.minCartAmount} of eligible items required for coupon "${code}"`,
           errorCode: 'COUPON_MIN_CART_NOT_MET',
         });
       }
@@ -474,14 +564,24 @@ export class CommerceService {
           errorCode: 'COUPON_FIRST_ORDER_ONLY',
         });
       }
+      await this.assertCouponUsesLeft(coupon, customerId);
+      couponLimits = {
+        usageLimit: coupon.usageLimit ?? null,
+        perCustomerLimit: coupon.perCustomerLimit ?? null,
+      };
       couponDiscount =
         coupon.discountType === 'PERCENTAGE'
-          ? productSubtotal.mul(coupon.value).div(100)
+          ? discountableTotal.mul(coupon.value).div(100)
           : new Decimal(coupon.value);
       if (coupon.maxDiscountAmount !== null && coupon.maxDiscountAmount !== undefined) {
         couponDiscount = Decimal.min(couponDiscount, new Decimal(coupon.maxDiscountAmount));
       }
-      couponDiscount = Decimal.min(couponDiscount, productSubtotal);
+      couponDiscount = Decimal.min(couponDiscount, discountableTotal).toDecimalPlaces(2);
+      // Each seller only carries the discount on their own items
+      const shares = allocateOrderPayable(couponDiscount, discountable);
+      suborderBreakdowns.forEach((sub, idx) => {
+        sub.couponDiscount = shares[idx];
+      });
       discountFundingType = coupon.fundingType;
     }
 
@@ -498,7 +598,7 @@ export class CommerceService {
       customerLng: dto.customerLng,
       deliveryZone: dto.deliveryZone,
       totalPayableWithoutCodFee: totalWithoutCodFee,
-      shipments: grouped.vendorGroups,
+      shipments,
       rules: settings.cod,
     });
 
@@ -538,15 +638,10 @@ export class CommerceService {
             PaymentMethod.ESEWA,
             PaymentMethod.KHALTI,
             PaymentMethod.FONEPAY,
-            PaymentMethod.RAZORPAY,
             PaymentMethod.COD,
           ]
-        : [
-            PaymentMethod.ESEWA,
-            PaymentMethod.KHALTI,
-            PaymentMethod.FONEPAY,
-            PaymentMethod.RAZORPAY,
-          ],
+        : [PaymentMethod.ESEWA, PaymentMethod.KHALTI, PaymentMethod.FONEPAY],
+      couponLimits,
       suborders: suborderBreakdowns,
     };
   }

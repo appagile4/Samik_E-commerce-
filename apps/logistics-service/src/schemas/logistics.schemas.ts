@@ -554,8 +554,20 @@ export class DeliveryJob {
 
   @Prop({ type: String, default: null })
   dispatchUniqueKey!: string | null;
+
+  /** Delivery result that finance has not received yet; retried until it has. */
+  @Prop({ type: Object, default: null })
+  pendingFinanceEvent!: {
+    eventId: string;
+    eventName: string;
+    payload: Record<string, unknown>;
+  } | null;
 }
 export const DeliveryJobSchema = SchemaFactory.createForClass(DeliveryJob);
+DeliveryJobSchema.index(
+  { 'pendingFinanceEvent.eventId': 1 },
+  { partialFilterExpression: { 'pendingFinanceEvent.eventId': { $exists: true } } },
+);
 DeliveryJobSchema.index({ dispatchUniqueKey: 1 }, { unique: true, sparse: true });
 
 export type WarehouseDocument = HydratedDocument<Warehouse>;

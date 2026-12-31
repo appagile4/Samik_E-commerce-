@@ -5,13 +5,14 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Prisma, ReturnStatusType, SuborderStatusType } from '@prisma/client';
 import axios from 'axios';
 import { randomUUID } from 'crypto';
 import Decimal from 'decimal.js';
-import { CryptoSecurityUtil } from '@app/authentication';
+import { buildServiceHeaders, CryptoSecurityUtil, lookupStores } from '@app/authentication';
 import { assertResourceOwnership, assertVendorTenantIsolation } from '@app/authorization';
 import { RequestUserContext, UserRole } from '@app/common';
 import { DomainEventName } from '@app/event-contracts';
@@ -339,6 +340,32 @@ export class ReturnsReplacementsService {
     return { returnRequest: created, replacementRequest: replacementRecord };
   }
 
+  async getVendorReplacements(user: RequestUserContext) {
+    if (!user.vendorId) throw new ForbiddenException('Seller identity required');
+    const requests = await this.prisma.replacementExchangeRequest.findMany({
+      where: { vendorId: user.vendorId },
+      orderBy: { createdAt: 'desc' },
+      take: 100,
+    });
+    const suborders = await this.prisma.vendorSuborder.findMany({
+      where: { id: { in: [...new Set(requests.map((r) => r.originalSuborderId))] } },
+      select: { id: true, suborderNumber: true, items: true },
+    });
+    const byId = new Map(suborders.map((s) => [s.id, s]));
+    return requests.map((request) => {
+      const suborder = byId.get(request.originalSuborderId);
+      const item =
+        suborder?.items.find((i) => i.id === request.originalOrderItemId) ??
+        suborder?.items.find((i) => i.variantId === request.originalVariantId);
+      return {
+        ...request,
+        suborderNumber: suborder?.suborderNumber ?? null,
+        productTitle: item?.productTitle ?? null,
+        variantLabel: item?.variantLabel ?? null,
+      };
+    });
+  }
+
   async getMyReturnsAndReplacements(customerId: string) {
     const [returns, replacements] = await Promise.all([
       this.prisma.returnRequest.findMany({
@@ -398,6 +425,7 @@ export class ReturnsReplacementsService {
           'http://localhost:3009',
         );
         const addr = (existing.pickupAddressJson as Record<string, unknown> | null) || {};
+        const store = await this.findStore(existing.suborder.storeId);
         const revRes = await axios.post<{ data?: { id?: string; _id?: string } }>(
           `${logisticsUrl}/logistics/reverse-pickup`,
           {
@@ -413,6 +441,8 @@ export class ReturnsReplacementsService {
               addr.longitude ?? existing.suborder.order.addressSnapshot?.longitude ?? 85.324,
             ),
             distanceKm: Number(existing.suborder.distanceKm || 3),
+            dropLat: store?.latitude,
+            dropLng: store?.longitude,
           },
           { headers: this.buildInternalHeaders(actor), timeout: 6000 },
         );
@@ -658,7 +688,6 @@ export class ReturnsReplacementsService {
 
     const origUnitPrice = new Decimal(origItem.unitSellingPrice.toString());
     let targetUnitPrice = origUnitPrice;
-    let stockReserved = false;
 
     if (dto.requestType === 'EXCHANGE' && dto.targetVariantId !== dto.originalVariantId) {
       try {
@@ -685,32 +714,25 @@ export class ReturnsReplacementsService {
     const diff = totalTarget.minus(totalOrig);
     const adjustmentDirection = diff.gt(0) ? 'CUSTOMER_PAY' : diff.lt(0) ? 'REFUND_DIFF' : 'NONE';
 
-    try {
-      const inventoryUrl = this.configService.get<string>(
-        'INVENTORY_SERVICE_URL',
-        'http://localhost:3007',
-      );
-      await axios.post(
-        `${inventoryUrl}/inventory/reserve`,
-        {
-          orderId: `REP-${randomUUID().slice(0, 8)}`,
-          items: [
-            { storeId: suborder.storeId, variantId: dto.targetVariantId, quantity: dto.quantity },
-          ],
-          ttlSeconds: 86400,
-        },
-        { headers: this.buildInternalHeaders(user), timeout: 6000 },
-      );
-      stockReserved = true;
-    } catch {
-      stockReserved = false;
-    }
+    // The stock is held under the request's own number, so it can be found and settled later
+    const requestNumber = `REP-${Date.now().toString(36).toUpperCase()}-${randomUUID().slice(0, 4).toUpperCase()}`;
+    const stockReserved = await this.reserveReplacementStock(
+      requestNumber,
+      suborder.storeId,
+      dto.targetVariantId,
+      dto.quantity,
+    )
+      .then(() => true)
+      .catch((err: unknown) => {
+        this.logger.warn(`No stock held for ${requestNumber}: ${(err as Error).message}`);
+        return false; // the seller is asked again on approval
+      });
 
     const record = await this.prisma.runInTransaction(async (tx) => {
       await assertReturnable(tx);
       return tx.replacementExchangeRequest.create({
         data: {
-          requestNumber: `REP-${Date.now().toString(36).toUpperCase()}-${randomUUID().slice(0, 4).toUpperCase()}`,
+          requestNumber,
           requestType: dto.requestType,
           returnRequestId: dto.returnRequestId ?? null,
           originalOrderId: suborder.orderId,
@@ -730,6 +752,11 @@ export class ReturnsReplacementsService {
           reason: dto.reason,
         },
       });
+    }).catch(async (err: unknown) => {
+      if (stockReserved) {
+        await this.settleReplacementStock('release', requestNumber, 'REPLACEMENT_NOT_CREATED');
+      }
+      throw err;
     });
 
     await this.rabbitmq.publish(
@@ -744,6 +771,114 @@ export class ReturnsReplacementsService {
     );
 
     return record;
+  }
+
+  private async reserveReplacementStock(
+    requestNumber: string,
+    storeId: string,
+    variantId: string,
+    quantity: number,
+  ): Promise<void> {
+    await axios.post(
+      `${this.inventoryUrl()}/inventory/reserve`,
+      { orderId: requestNumber, items: [{ storeId, variantId, quantity }], ttlSeconds: 86400 },
+      { headers: buildServiceHeaders(this.configService, 'order-service'), timeout: 6000 },
+    );
+  }
+
+  /** A failed call is only logged: OrderMaintenanceService retries it from the request status. */
+  private async settleReplacementStock(
+    action: 'commit' | 'release',
+    requestNumber: string,
+    reason?: string,
+  ): Promise<void> {
+    await axios
+      .post(
+        `${this.inventoryUrl()}/inventory/reservations/${requestNumber}/${action}`,
+        reason ? { reason } : {},
+        { headers: buildServiceHeaders(this.configService, 'order-service'), timeout: 6000 },
+      )
+      .catch((err: unknown) =>
+        this.logger.warn(`Stock ${action} failed for ${requestNumber}: ${(err as Error).message}`),
+      );
+  }
+
+  private inventoryUrl(): string {
+    return this.configService.get<string>('INVENTORY_SERVICE_URL', 'http://localhost:3007');
+  }
+
+  /** Used when nothing could be held while the request was created. */
+  private async holdStockForApproval(rec: {
+    id: string;
+    requestNumber: string;
+    targetVariantId: string;
+    quantity: number;
+    originalSuborderId: string;
+  }): Promise<void> {
+    const suborder = await this.prisma.vendorSuborder.findUnique({
+      where: { id: rec.originalSuborderId },
+      select: { storeId: true },
+    });
+    if (!suborder) throw new NotFoundException('Suborder not found');
+    // Whoever flips the flag reserves, so two reviewers cannot hold the stock twice
+    const claimed = await this.prisma.replacementExchangeRequest.updateMany({
+      where: { id: rec.id, stockReserved: false },
+      data: { stockReserved: true },
+    });
+    if (claimed.count === 0) return;
+    try {
+      await this.reserveReplacementStock(
+        rec.requestNumber,
+        suborder.storeId,
+        rec.targetVariantId,
+        rec.quantity,
+      );
+    } catch (err) {
+      await this.prisma.replacementExchangeRequest.updateMany({
+        where: { id: rec.id },
+        data: { stockReserved: false },
+      });
+      if (axios.isAxiosError(err) && err.response?.status === 409) {
+        throw new ConflictException({
+          message: 'Not enough stock of the replacement item. Please add stock and try again.',
+          errorCode: 'INSUFFICIENT_STOCK',
+        });
+      }
+      throw new ServiceUnavailableException({
+        message: 'Stock could not be checked right now. Please try again in a moment.',
+        errorCode: 'STOCK_CHECK_UNAVAILABLE',
+      });
+    }
+  }
+
+  private async findStore(storeId: string) {
+    return lookupStores(this.configService, [storeId])
+      .then((stores) => stores.get(storeId))
+      .catch(() => undefined);
+  }
+
+  /** Repeating this is safe: logistics keeps one delivery per replacement request. */
+  private async requestReplacementDelivery(payload: Record<string, unknown>): Promise<void> {
+    const published = await this.rabbitmq
+      .publish(DomainEventName.REPLACEMENT_DISPATCH_REQUESTED, payload, {
+        producer: 'order-service',
+      })
+      .catch(() => false);
+    if (published) return;
+    const logisticsUrl = this.configService.get<string>(
+      'LOGISTICS_SERVICE_URL',
+      'http://localhost:3009',
+    );
+    await axios
+      .post(`${logisticsUrl}/logistics/replacement-dispatch`, payload, {
+        headers: buildServiceHeaders(this.configService, 'order-service'),
+        timeout: 8000,
+      })
+      .catch((err: unknown) =>
+        this.logger.error(
+          `Replacement ${String(payload.replacementRequestId)} has no delivery yet: ${(err as Error).message}`,
+        ),
+      );
   }
 
   async reviewReplacementOrExchange(
@@ -765,6 +900,10 @@ export class ReturnsReplacementsService {
     if (rec.status === 'REJECTED' || rec.status === 'COMPLETED') {
       throw new ConflictException(`Request already ${rec.status}`);
     }
+    if (rec.status === 'DISPATCHED' && dto.decision !== 'COMPLETED') {
+      throw new ConflictException('Request already DISPATCHED');
+    }
+    if (dto.decision !== 'REJECTED' && !rec.stockReserved) await this.holdStockForApproval(rec);
     const updated = await this.prisma.replacementExchangeRequest.update({
       where: { id: replacementId },
       data: {
@@ -774,6 +913,12 @@ export class ReturnsReplacementsService {
       },
     });
 
+    if (dto.decision === 'REJECTED') {
+      await this.settleReplacementStock('release', rec.requestNumber, 'REPLACEMENT_REJECTED');
+    } else if (dto.decision !== 'APPROVED') {
+      await this.settleReplacementStock('commit', rec.requestNumber);
+    }
+
     if (dto.decision === 'APPROVED' || dto.decision === 'DISPATCHED') {
       const suborder = await this.prisma.vendorSuborder.findUnique({
         where: { id: rec.originalSuborderId },
@@ -781,28 +926,23 @@ export class ReturnsReplacementsService {
       });
       if (suborder) {
         const snap = suborder.order.addressSnapshot;
-        await this.rabbitmq
-          .publish(
-            DomainEventName.REPLACEMENT_DISPATCH_REQUESTED,
-            {
-              replacementRequestId: updated.id,
-              orderId: suborder.orderId,
-              suborderId: suborder.id,
-              vendorId: suborder.vendorId,
-              storeId: suborder.storeId,
-              pickupLat: 27.7172,
-              pickupLng: 85.324,
-              dropLat: Number(snap?.latitude ?? 27.705),
-              dropLng: Number(snap?.longitude ?? 85.318),
-              distanceKm: Number(suborder.distanceKm || 3),
-              collectOldItemFirst: true,
-              dropAddress: snap ? `${snap.street}, ${snap.municipality}, ${snap.district}` : null,
-              customerName: snap?.fullName || null,
-              customerPhone: snap?.phone || null,
-            },
-            { producer: 'order-service' },
-          )
-          .catch(() => undefined);
+        const store = await this.findStore(suborder.storeId);
+        await this.requestReplacementDelivery({
+          replacementRequestId: updated.id,
+          orderId: suborder.orderId,
+          suborderId: suborder.id,
+          vendorId: suborder.vendorId,
+          storeId: suborder.storeId,
+          pickupLat: store?.latitude ?? 27.7172,
+          pickupLng: store?.longitude ?? 85.324,
+          dropLat: Number(snap?.latitude ?? 27.705),
+          dropLng: Number(snap?.longitude ?? 85.318),
+          distanceKm: Number(suborder.distanceKm || 3),
+          collectOldItemFirst: true,
+          dropAddress: snap ? `${snap.street}, ${snap.municipality}, ${snap.district}` : undefined,
+          customerName: snap?.fullName || undefined,
+          customerPhone: snap?.phone || undefined,
+        });
       }
     }
 

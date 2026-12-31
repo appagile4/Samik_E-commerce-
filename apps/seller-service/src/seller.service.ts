@@ -7,10 +7,10 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
 import { randomUUID } from 'crypto';
-import type { Model } from 'mongoose';
+import { isValidObjectId, type Model } from 'mongoose';
 import { CryptoSecurityUtil } from '@app/authentication';
 import { CloudinaryService } from '@app/cloudinary';
-import { PaginationQueryDto, VendorApplicationStatus } from '@app/common';
+import { PaginationQueryDto, VendorApplicationStatus, resolveDistrictCentre } from '@app/common';
 import { DomainEventName } from '@app/event-contracts';
 import { RabbitmqService } from '@app/rabbitmq';
 import {
@@ -342,6 +342,9 @@ export class SellerService {
     return this.storeModel.create({
       vendorId: vendor.id,
       ...dto,
+      ...(dto.latitude !== undefined && dto.longitude !== undefined
+        ? { latitude: dto.latitude, longitude: dto.longitude }
+        : resolveDistrictCentre(dto.district, dto.municipality)),
       slug: `${slugBase}-${randomUUID().slice(0, 6)}`,
       isActive: true,
     });
@@ -394,6 +397,10 @@ export class SellerService {
     if (dto.landmark !== undefined) updateSet.landmark = dto.landmark;
     if (dto.street !== undefined) updateSet.street = dto.street;
     if (dto.isActive !== undefined) updateSet.isActive = dto.isActive;
+    if (dto.latitude !== undefined) {
+      updateSet.latitude = dto.latitude;
+      updateSet.longitude = dto.longitude;
+    }
 
     const updatedStore = await this.storeModel
       .findOneAndUpdate(storeFilter, { $set: updateSet }, { new: true })
@@ -402,6 +409,21 @@ export class SellerService {
       throw new NotFoundException('Seller store not found');
     }
     return { vendor, store: updatedStore };
+  }
+
+  async lookupStoresInternal(ids: string[]) {
+    const validIds = [...new Set(ids)].filter((id) => isValidObjectId(id)).slice(0, 500);
+    const stores = await this.storeModel
+      .find({ _id: { $in: validIds } })
+      .select('vendorId latitude longitude isActive')
+      .lean();
+    return stores.map((s) => ({
+      storeId: String(s._id),
+      vendorId: s.vendorId,
+      latitude: s.latitude,
+      longitude: s.longitude,
+      isActive: s.isActive,
+    }));
   }
 
   async listPublicStores(query: PaginationQueryDto & { province?: string; search?: string }) {

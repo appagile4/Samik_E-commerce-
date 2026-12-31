@@ -16,6 +16,7 @@ import { RequestUserContext } from '@app/common';
 import { CryptoSecurityUtil } from './crypto-security.util';
 
 export * from './crypto-security.util';
+export * from './internal-client';
 
 export const IS_PUBLIC_KEY = 'isPublic';
 export const Public = () => SetMetadata(IS_PUBLIC_KEY, true);
@@ -34,6 +35,11 @@ export const CurrentUser = createParamDecorator(
     return data ? user?.[data] : user;
   },
 );
+
+/** True for a normal login token, false for single-purpose ones such as a password reset. */
+export function isLoginToken(payload: { purpose?: unknown; role?: unknown }): boolean {
+  return payload.purpose === undefined && typeof payload.role === 'string' && payload.role !== '';
+}
 
 @Injectable()
 export class JwtAuthGuard implements CanActivate {
@@ -75,6 +81,8 @@ export class JwtAuthGuard implements CanActivate {
         const payload = await this.jwtService.verifyAsync<
           RequestUserContext & { sub?: string; iat?: number }
         >(token, { secret: this.configService.getOrThrow<string>('JWT_ACCESS_SECRET') });
+        // Password reset and sign-up tokens share the secret but are not logins
+        if (!isLoginToken(payload)) throw new Error('not an access token');
         req.user = {
           userId: payload.userId || payload.sub || '',
           email: payload.email,

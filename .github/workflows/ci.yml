@@ -2,13 +2,17 @@ name: Shopixo Backend CI
 
 on:
   push:
-    branches: [main, develop]
+    branches: [main, develop, main_backend]
   pull_request:
-    branches: [main, develop]
+    branches: [main, develop, main_backend]
 
 jobs:
   verify:
     runs-on: ubuntu-latest
+    env:
+      # Prisma only checks that these are set; nothing connects to a database here
+      POSTGRESQL_DATABASE_URL: postgresql://ci:ci@localhost:5432/ci
+      DIRECT_URL: postgresql://ci:ci@localhost:5432/ci
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -22,3 +26,5 @@ jobs:
       - run: npm run lint
       - run: npm run build:all
       - run: npm test
+      - run: npm run test:e2e
+      - run: npm run test:security

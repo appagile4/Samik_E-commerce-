@@ -4,9 +4,11 @@ import {
   IsArray,
   IsBoolean,
   IsEnum,
+  IsIn,
   IsInt,
   IsNotEmpty,
   IsNumber,
+  IsObject,
   IsOptional,
   IsString,
   MaxLength,
@@ -15,6 +17,19 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { PaymentMethod } from '@app/common';
+import { DomainEventName } from '@app/event-contracts';
+
+export class InternalDeliveryEventDto {
+  @IsString()
+  @IsNotEmpty()
+  eventId!: string;
+
+  @IsIn([DomainEventName.DELIVERY_COMPLETED, DomainEventName.DELIVERY_FAILED])
+  eventName!: DomainEventName;
+
+  @IsObject()
+  payload!: Record<string, unknown>;
+}
 
 export class InitiatePaymentDto {
   @ApiProperty()

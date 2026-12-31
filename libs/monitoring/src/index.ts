@@ -4,13 +4,15 @@ import {
   Global,
   Injectable,
   Module,
+  NotFoundException,
   OnModuleInit,
+  Req,
   Res,
   SetMetadata,
 } from '@nestjs/common';
 import * as Sentry from '@sentry/node';
 import * as client from 'prom-client';
-import type { Response } from 'express';
+import type { Request, Response } from 'express';
 
 @Injectable()
 export class MetricsService implements OnModuleInit {
@@ -71,7 +73,13 @@ export class MonitoringController {
 
   @SetMetadata('isPublic', true)
   @Get('metrics')
-  async metrics(@Res() res: Response) {
+  async metrics(@Req() req: Request, @Res() res: Response) {
+    // Prometheus calls the service directly; anything that came through nginx needs the token
+    const token = process.env.METRICS_TOKEN;
+    const allowed =
+      !req.headers['x-forwarded-for'] ||
+      Boolean(token && req.headers.authorization === `Bearer ${token}`);
+    if (process.env.NODE_ENV === 'production' && !allowed) throw new NotFoundException();
     res.setHeader('Content-Type', this.metricsService.getContentType());
     res.send(await this.metricsService.getMetrics());
   }

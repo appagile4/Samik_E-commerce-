@@ -1,5 +1,6 @@
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional, OmitType, PartialType } from '@nestjs/swagger';
 import {
+  ArrayMaxSize,
   IsArray,
   IsBoolean,
   IsEnum,
@@ -14,7 +15,9 @@ import {
   Min,
   MinLength,
   ValidateIf,
+  ValidateNested,
 } from 'class-validator';
+import { Type } from 'class-transformer';
 import { PaginationQueryDto } from '@app/common';
 
 export class CreateCategoryDto {
@@ -362,6 +365,29 @@ export class CreateVariantDto {
   @Min(1, { message: 'Weight must be at least 1 gram.' })
   weightGrams?: number;
 }
+
+export class InternalPricingItemDto {
+  @IsString()
+  @IsNotEmpty()
+  productId!: string;
+
+  @IsString()
+  @IsNotEmpty()
+  variantId!: string;
+}
+
+export class InternalPricingDto {
+  @IsArray()
+  @ArrayMaxSize(500)
+  @ValidateNested({ each: true })
+  @Type(() => InternalPricingItemDto)
+  items!: InternalPricingItemDto[];
+}
+
+/** Only the fields a seller may edit; the rest of the request is ignored. */
+export class UpdateProductDto extends PartialType(
+  OmitType(CreateProductDto, ['storeId'] as const),
+) {}
 
 export class ProductSearchQueryDto extends PaginationQueryDto {
   @ApiPropertyOptional()

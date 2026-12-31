@@ -1,6 +1,6 @@
 import { Body, Controller, Get, Param, Patch, Post, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
-import { CurrentUser, Public } from '@app/authentication';
+import { CurrentUser, InternalOnly, Public } from '@app/authentication';
 import { Permissions, Roles } from '@app/authorization';
 import {
   PaginationQueryDto,
@@ -124,6 +124,14 @@ export class SellerController {
   @ApiOperation({ summary: 'Operational seller overview and store details' })
   sellerDashboard(@CurrentUser() user: RequestUserContext) {
     return this.sellerService.getMyVendorDashboardOverview(user.userId);
+  }
+
+  @InternalOnly()
+  @Roles(UserRole.SUPER_ADMIN)
+  @Get('stores/internal/lookup')
+  @ApiOperation({ summary: 'Internal: owner, location and status of stores' })
+  lookupStoresInternal(@Query('ids') ids = '') {
+    return this.sellerService.lookupStoresInternal(ids.split(','));
   }
 
   @ApiBearerAuth()

@@ -11,7 +11,7 @@ import {
 import { InjectModel } from '@nestjs/mongoose';
 import type { Model } from 'mongoose';
 import { hasEffectivePermission } from '@app/authorization';
-import { Permission, RequestUserContext, UserRole } from '@app/common';
+import { escapeRegex, Permission, RequestUserContext, UserRole } from '@app/common';
 import { DomainEventName } from '@app/event-contracts';
 import { SupportAuditNotifyService } from '../support/support-audit-notify.service';
 import {
@@ -237,7 +237,7 @@ export class BlogWorkspaceService implements OnModuleInit, OnModuleDestroy {
       filter.categorySlug = query.categorySlug.toLowerCase();
     }
     if (query.search?.trim()) {
-      const rx = new RegExp(query.search.trim(), 'i');
+      const rx = new RegExp(escapeRegex(query.search.trim()), 'i');
       filter.$or = [{ title: rx }, { slug: rx }, { tags: rx }];
     }
 
@@ -821,7 +821,7 @@ export class BlogWorkspaceService implements OnModuleInit, OnModuleDestroy {
     if (query.categorySlug?.trim()) filter.categorySlug = query.categorySlug.trim().toLowerCase();
     if (query.tag?.trim()) filter.tags = query.tag.trim().toLowerCase();
     if (query.search?.trim()) {
-      const rx = new RegExp(query.search.trim(), 'i');
+      const rx = new RegExp(escapeRegex(query.search.trim()), 'i');
       filter.$or = [
         { title: rx },
         { shortDescription: rx },

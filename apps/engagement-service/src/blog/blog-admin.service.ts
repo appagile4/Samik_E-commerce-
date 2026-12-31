@@ -9,6 +9,7 @@ import {
 import { InjectModel } from '@nestjs/mongoose';
 import type { Model } from 'mongoose';
 import {
+  escapeRegex,
   BLOGGER_ROLE_DEFAULT_PERMISSIONS,
   BloggerRoleType,
   Permission,
@@ -291,7 +292,7 @@ export class BlogAdminService implements OnModuleInit {
     if (query.role && query.role !== 'ALL') filter.bloggerRole = query.role;
     if (query.status && query.status !== 'ALL') filter.accountStatus = query.status;
     if (query.search?.trim()) {
-      const rx = new RegExp(query.search.trim(), 'i');
+      const rx = new RegExp(escapeRegex(query.search.trim()), 'i');
       filter.$or = [{ fullName: rx }, { email: rx }, { username: rx }, { bloggerId: rx }];
     }
     const list = await this.bloggerModel.find(filter).sort({ createdAt: -1 }).lean();
@@ -572,7 +573,7 @@ export class BlogAdminService implements OnModuleInit {
       filter.authorUserId = query.authorUserId;
     }
     if (query.search?.trim()) {
-      const rx = new RegExp(query.search.trim(), 'i');
+      const rx = new RegExp(escapeRegex(query.search.trim()), 'i');
       filter.$or = [{ title: rx }, { slug: rx }, { authorName: rx }];
     }
 

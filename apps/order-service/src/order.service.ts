@@ -20,7 +20,7 @@ import {
 import axios from 'axios';
 import { randomUUID } from 'crypto';
 import Decimal from 'decimal.js';
-import { CryptoSecurityUtil } from '@app/authentication';
+import { CryptoSecurityUtil, lookupStores } from '@app/authentication';
 import { assertResourceOwnership, assertVendorTenantIsolation } from '@app/authorization';
 import {
   allocateOrderPayable,
@@ -30,7 +30,7 @@ import {
   resolveSuborderPayables,
   UserRole,
 } from '@app/common';
-import { DomainEventName } from '@app/event-contracts';
+import { DomainEventName, type OrderCreatedPayload } from '@app/event-contracts';
 import { PrismaService } from '@app/postgresql';
 import { createOutboxEventId, RabbitmqService } from '@app/rabbitmq';
 import {
@@ -108,9 +108,11 @@ interface CommerceQuoteResponse {
       codEligible: boolean;
       userMessage: string | null;
     };
+    couponLimits?: { usageLimit: number | null; perCustomerLimit: number | null } | null;
     suborders: Array<{
       vendorId: string;
       storeId: string;
+      couponDiscount?: string;
       distanceKm: number;
       subtotalAmount: string;
       deliveryFee: string;
@@ -336,6 +338,7 @@ export class OrderService {
           .plus(sub.deliveryFee)
           .plus(sub.packagingFee)
           .plus(sub.taxAmount)
+          .minus(sub.couponDiscount ?? 0)
           .toFixed(2),
       ),
     );
@@ -345,6 +348,12 @@ export class OrderService {
     try {
       // 3. Persist Parent Order + Vendor Suborders + Address Snapshot + Outbox in 1 ACID tx
       createdOrder = await this.prisma.runInTransaction(async (tx) => {
+        await this.assertCouponUsesLeft(
+          tx,
+          quote.breakdown.couponCode,
+          user.userId,
+          quote.couponLimits,
+        );
         const isCod = dto.paymentMethod === 'COD';
         const initialSubStatus = isCod
           ? SuborderStatusType.PLACED
@@ -464,13 +473,7 @@ export class OrderService {
             aggregateType: 'Order',
             aggregateId: order.id,
             eventName: DomainEventName.ORDER_CREATED,
-            payload: {
-              orderId: order.id,
-              orderNumber: order.orderNumber,
-              customerId: user.userId,
-              paymentMethod: dto.paymentMethod,
-              totalAmount: quote.breakdown.finalPayableAmount,
-            },
+            payload: this.orderCreatedPayload(order) as unknown as Prisma.InputJsonValue,
           },
         });
 
@@ -489,17 +492,37 @@ export class OrderService {
 
     const published = await this.rabbitmq.publish(
       DomainEventName.ORDER_CREATED,
-      {
-        orderId: createdOrder.id,
-        orderNumber: createdOrder.orderNumber,
-        customerId: user.userId,
-        totalAmount: quote.breakdown.finalPayableAmount,
-      },
+      this.orderCreatedPayload(createdOrder),
       { producer: 'order-service', eventId: createdEventId },
     );
     if (published) await this.markOutboxPublished(createdEventId);
 
     return createdOrder;
+  }
+
+  private orderCreatedPayload(order: {
+    id: string;
+    orderNumber: string;
+    customerId: string;
+    paymentMethod: string;
+    finalPayableAmount: Prisma.Decimal;
+    currency: string;
+    suborders: Array<{ id: string; vendorId: string; storeId: string; payableAmount: Prisma.Decimal }>;
+  }): OrderCreatedPayload {
+    return {
+      orderId: order.id,
+      orderNumber: order.orderNumber,
+      customerId: order.customerId,
+      paymentMethod: order.paymentMethod,
+      totalAmount: order.finalPayableAmount.toFixed(2),
+      currency: order.currency,
+      suborders: order.suborders.map((s) => ({
+        suborderId: s.id,
+        vendorId: s.vendorId,
+        storeId: s.storeId,
+        payableAmount: s.payableAmount.toFixed(2),
+      })),
+    };
   }
 
   async getMyOrders(customerId: string) {
@@ -630,7 +653,13 @@ export class OrderService {
 
     const payable = resolveSuborderPayables(suborder.order).get(suborder.id) ?? '0.00';
     const snap = suborder.order.addressSnapshot;
+    const store = await lookupStores(this.configService, [suborder.storeId])
+      .then((stores) => stores.get(suborder.storeId))
+      .catch(() => undefined);
     const dispatchPayload = {
+      // logistics-service looks the shop up itself when it only gets these defaults
+      pickupLat: store?.latitude ?? 27.7172,
+      pickupLng: store?.longitude ?? 85.324,
       orderId: suborder.orderId,
       suborderId: suborder.id,
       vendorId: suborder.vendorId,
@@ -732,8 +761,8 @@ export class OrderService {
               customerId: dispatchPayload.customerId,
               preparationStatus: dispatchPayload.preparationStatus,
               productIds: dispatchPayload.productIds,
-              pickupLat: 27.7172,
-              pickupLng: 85.324,
+              pickupLat: dispatchPayload.pickupLat,
+              pickupLng: dispatchPayload.pickupLng,
               dropLat: dispatchPayload.dropLat,
               dropLng: dispatchPayload.dropLng,
               distanceKm: dispatchPayload.distanceKm,
@@ -1023,6 +1052,43 @@ export class OrderService {
       where: { customerId, status: { not: OrderStatusType.CANCELLED } },
     });
     return { customerId, count };
+  }
+
+  async countCouponUsageInternal(code: string, customerId: string) {
+    return this.countCouponUsage(this.prisma, code, customerId);
+  }
+
+  private async countCouponUsage(
+    db: Pick<Prisma.TransactionClient, 'order'>,
+    code: string,
+    customerId: string,
+  ): Promise<{ total: number; byCustomer: number }> {
+    const where = { couponCode: code, status: { not: OrderStatusType.CANCELLED } };
+    const [total, byCustomer] = await Promise.all([
+      db.order.count({ where }),
+      db.order.count({ where: { ...where, customerId } }),
+    ]);
+    return { total, byCustomer };
+  }
+
+  /** Runs inside the order transaction, so two orders at once cannot both take the last use. */
+  private async assertCouponUsesLeft(
+    tx: Prisma.TransactionClient,
+    code: string | null,
+    customerId: string,
+    limits?: { usageLimit: number | null; perCustomerLimit: number | null } | null,
+  ): Promise<void> {
+    if (!code || (!limits?.usageLimit && !limits?.perCustomerLimit)) return;
+    const used = await this.countCouponUsage(tx, code, customerId);
+    if (
+      (limits.usageLimit && used.total >= limits.usageLimit) ||
+      (limits.perCustomerLimit && used.byCustomer >= limits.perCustomerLimit)
+    ) {
+      throw new ConflictException({
+        message: `Coupon "${code}" can no longer be used`,
+        errorCode: 'COUPON_USAGE_LIMIT_REACHED',
+      });
+    }
   }
 
   async cancelOrder(user: RequestUserContext, orderId: string, dto: CancelOrderDto) {

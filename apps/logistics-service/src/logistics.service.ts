@@ -10,6 +10,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
 import axios from 'axios';
+import { randomUUID } from 'crypto';
 import { Types, type Model } from 'mongoose';
 import { CryptoSecurityUtil } from '@app/authentication';
 import {
@@ -216,14 +217,66 @@ export class LogisticsService {
     };
   }
 
-  private async publishOrFallbackEvent(
+  /** Seller settlement and rider pay depend on this event, so it is kept until finance has it. */
+  private async sendToFinance(
+    deliveryId: string,
+    event: { eventId: string; eventName: string; payload: Record<string, unknown> },
+  ): Promise<boolean> {
+    const financeUrl = this.getConfigString('FINANCE_SERVICE_URL', 'http://localhost:3008');
+    let delivered = true;
+    try {
+      await axios.post(`${financeUrl}/finance/internal/delivery-events`, event, {
+        headers: this.buildInternalHeaders(),
+        timeout: 8000,
+      });
+    } catch (err) {
+      delivered = false;
+      this.logger.warn(
+        `Finance did not take ${event.eventName} for delivery ${deliveryId}, will retry: ${(err as Error).message}`,
+      );
+    }
+    await this.jobModel
+      .updateOne({ _id: deliveryId }, { $set: { pendingFinanceEvent: delivered ? null : event } })
+      .catch((err: unknown) =>
+        this.logger.error(
+          `Could not record finance state of delivery ${deliveryId}: ${(err as Error).message}`,
+        ),
+      );
+    return delivered;
+  }
+
+  /** Called by the watchdog. */
+  async retryPendingFinanceEvents(): Promise<void> {
+    const jobs = await this.jobModel
+      .find({ 'pendingFinanceEvent.eventId': { $exists: true } })
+      .select('pendingFinanceEvent')
+      .sort({ updatedAt: 1 })
+      .limit(20)
+      .lean();
+    for (const job of jobs) {
+      if (job.pendingFinanceEvent) {
+        await this.sendToFinance(String(job._id), job.pendingFinanceEvent);
+      }
+    }
+  }
+
+  async publishOrFallbackEvent(
     eventName: DomainEventName,
     payload: Record<string, unknown>,
   ): Promise<void> {
+    // Same id on both routes, so a message that arrives twice is counted once
+    const eventId = randomUUID();
     const published = await this.rabbitmq
-      .publish(eventName, payload, { producer: 'logistics-service' })
+      .publish(eventName, payload, { producer: 'logistics-service', eventId })
       .catch(() => false);
     if (published) return;
+
+    if (
+      eventName === DomainEventName.DELIVERY_COMPLETED ||
+      eventName === DomainEventName.DELIVERY_FAILED
+    ) {
+      await this.sendToFinance(String(payload.deliveryId), { eventId, eventName, payload });
+    }
 
     const engagementEvents = new Set<DomainEventName>([
       DomainEventName.DELIVERY_ASSIGNMENT_REQUESTED,
@@ -1126,6 +1179,7 @@ export class LogisticsService {
       await this.publishOrFallbackEvent(DomainEventName.DELIVERY_PICKED_UP, {
         deliveryId: job.id,
         jobType: job.jobType || 'FORWARD',
+        replacementRequestId: job.replacementRequestId ?? null,
         returnRequestId: job.returnRequestId ?? null,
         orderId: job.orderId,
         suborderId: job.suborderId,
@@ -1437,6 +1491,7 @@ export class LogisticsService {
       deliveryId: job.id,
       deliveryNumber: `DLV-${job.id.slice(-6).toUpperCase()}`,
       jobType: job.jobType || 'FORWARD',
+      replacementRequestId: job.replacementRequestId ?? null,
       orderId: job.orderId,
       suborderId: job.suborderId,
       vendorId: job.vendorId,

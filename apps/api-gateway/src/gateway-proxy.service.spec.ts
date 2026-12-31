@@ -38,4 +38,11 @@ describe('GatewayProxyService', () => {
     expect(webhookTarget?.serviceName).toBe('finance-service');
     expect(service.isPublicEndpoint(webhookTarget!, '/api/v1/payments/webhooks/ESEWA')).toBe(true);
   });
+
+  it('lets visitors read return policies but not write them', () => {
+    const path = '/api/v1/return-policies';
+    const target = service.resolveTarget(path)!;
+    expect(service.isPublicEndpoint(target, path, 'GET')).toBe(true);
+    expect(service.isPublicEndpoint(target, path, 'POST')).toBe(false);
+  });
 });

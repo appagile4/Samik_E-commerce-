@@ -9,9 +9,11 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
+import { plainToInstance } from 'class-transformer';
+import { validateSync } from 'class-validator';
 import { randomUUID } from 'crypto';
-import type { Model } from 'mongoose';
-import { CryptoSecurityUtil } from '@app/authentication';
+import { isValidObjectId, type Model } from 'mongoose';
+import { CryptoSecurityUtil, lookupStores } from '@app/authentication';
 import { assertVendorTenantIsolation } from '@app/authorization';
 import { Permission, RequestUserContext, UserRole } from '@app/common';
 import { DomainEventName } from '@app/event-contracts';
@@ -27,6 +29,7 @@ import {
   ProductSearchQueryDto,
   UpdateBrandDto,
   UpdateCategoryDto,
+  UpdateProductDto,
 } from './dto/catalog.dto';
 import {
   Brand,
@@ -38,6 +41,58 @@ import {
   ProductVariant,
   ProductVariantDocument,
 } from './schemas/catalog.schemas';
+
+const EDITABLE_PRODUCT_FIELDS = [
+  'name',
+  'sku',
+  'barcode',
+  'description',
+  'shortDescription',
+  'categoryId',
+  'subcategoryId',
+  'brandId',
+  'specifications',
+  'tags',
+  'mainImageUrl',
+  'galleryImageUrls',
+  'videoUrl',
+  'basePrice',
+  'discountPrice',
+  'taxClassification',
+  'minPurchaseQty',
+  'maxPurchaseQty',
+  'vendorActive',
+  'isPublished',
+  'seoTitle',
+  'seoDescription',
+] as const;
+
+/** These may be cleared with null; every other field must keep a value. */
+const CLEARABLE_PRODUCT_FIELDS = new Set<string>([
+  'barcode',
+  'subcategoryId',
+  'brandId',
+  'videoUrl',
+  'discountPrice',
+  'seoTitle',
+  'seoDescription',
+]);
+
+export interface CatalogPricingRow {
+  productId: string;
+  variantId: string;
+  available: boolean;
+  vendorId?: string;
+  storeId?: string;
+  categoryId?: string;
+  subcategoryId?: string | null;
+  productTitle?: string;
+  variantLabel?: string;
+  sku?: string;
+  unitMrp?: number;
+  unitSellingPrice?: number;
+  taxClassification?: string;
+}
 
 @Injectable()
 export class CatalogService {
@@ -319,6 +374,16 @@ export class CatalogService {
     return { deleted: true, brandId };
   }
 
+  private async assertStoreBelongsToVendor(storeId: string, vendorId: string): Promise<void> {
+    const store = (await lookupStores(this.configService, [storeId])).get(storeId);
+    if (!store || store.vendorId !== vendorId) {
+      throw new ForbiddenException({
+        message: 'Please choose one of your own stores for this product.',
+        errorCode: 'STORE_NOT_OWNED',
+      });
+    }
+  }
+
   async createProduct(user: RequestUserContext, dto: CreateProductDto) {
     if (!user.vendorId) {
       throw new ForbiddenException({
@@ -326,6 +391,8 @@ export class CatalogService {
         errorCode: 'VENDOR_APPROVAL_REQUIRED',
       });
     }
+
+    await this.assertStoreBelongsToVendor(dto.storeId, user.vendorId);
 
     const normalizedSku = dto.sku.trim().toUpperCase();
     if (
@@ -422,35 +489,26 @@ export class CatalogService {
     assertVendorTenantIsolation(user, product.vendorId, false);
 
     // Prevent privilege escalation: sellers can never self-approve or reassign vendor ownership
-    const allowedFields = [
-      'name',
-      'sku',
-      'barcode',
-      'description',
-      'shortDescription',
-      'categoryId',
-      'subcategoryId',
-      'brandId',
-      'specifications',
-      'tags',
-      'mainImageUrl',
-      'galleryImageUrls',
-      'videoUrl',
-      'basePrice',
-      'discountPrice',
-      'taxClassification',
-      'minPurchaseQty',
-      'maxPurchaseQty',
-      'vendorActive',
-      'isPublished',
-      'seoTitle',
-      'seoDescription',
-    ] as const;
-
-    for (const field of allowedFields) {
-      if (dto[field] !== undefined) {
-        (product as unknown as Record<string, unknown>)[field] = dto[field];
+    const changes = this.validateProductChanges(dto);
+    const nextSku = changes.sku as string | undefined;
+    if (nextSku && nextSku !== product.sku) {
+      const [usedByProduct, usedByVariant] = await Promise.all([
+        this.productModel.exists({ sku: nextSku, _id: { $ne: product._id } }),
+        this.variantModel.exists({ sku: nextSku, productId: { $ne: product.id } }),
+      ]);
+      if (usedByProduct || usedByVariant) {
+        throw new ConflictException({
+          message: `SKU "${nextSku}" is already in use. Please enter a unique SKU.`,
+          errorCode: 'DUPLICATE_SKU',
+        });
       }
+    }
+    Object.assign(product, changes);
+
+    if (Number(product.maxPurchaseQty) < Number(product.minPurchaseQty)) {
+      throw new BadRequestException(
+        'Maximum order quantity cannot be less than minimum purchase quantity.',
+      );
     }
 
     if (
@@ -472,6 +530,30 @@ export class CatalogService {
     await product.save();
     await this.redis.invalidatePrefix('catalog:').catch(() => undefined);
     return product;
+  }
+
+  private validateProductChanges(dto: Record<string, unknown>): Record<string, unknown> {
+    const picked: Record<string, unknown> = {};
+    for (const field of EDITABLE_PRODUCT_FIELDS) {
+      if (dto[field] !== undefined) picked[field] = dto[field];
+    }
+    const errors = Object.keys(picked)
+      .filter((field) => picked[field] === null && !CLEARABLE_PRODUCT_FIELDS.has(field))
+      .map((field) => ({ field, constraints: [`${field} cannot be empty`] }));
+    const instance = plainToInstance(UpdateProductDto, picked);
+    for (const err of validateSync(instance)) {
+      errors.push({ field: err.property, constraints: Object.values(err.constraints ?? {}) });
+    }
+    if (errors.length > 0) {
+      throw new BadRequestException({
+        message: errors[0].constraints[0] || 'Validation failed',
+        errorCode: 'VALIDATION_ERROR',
+        errors,
+      });
+    }
+    if (typeof picked.sku === 'string') picked.sku = picked.sku.trim().toUpperCase();
+    if (typeof picked.name === 'string') picked.name = picked.name.trim();
+    return picked;
   }
 
   async moderateProduct(
@@ -669,6 +751,53 @@ export class CatalogService {
     const payload = { product, variants };
     await this.redis.setJson(cacheKey, payload, 120).catch(() => undefined);
     return payload;
+  }
+
+  /** The only prices an order may be based on. Read from the database, never from the cache. */
+  async getPricingInternal(
+    items: Array<{ productId: string; variantId: string }>,
+  ): Promise<CatalogPricingRow[]> {
+    const productIds = [...new Set(items.map((i) => i.productId).filter((id) => isValidObjectId(id)))];
+    const [products, variants] = await Promise.all([
+      this.productModel
+        .find({
+          _id: { $in: productIds },
+          isPublished: true,
+          approvalStatus: 'APPROVED',
+          vendorActive: true,
+        })
+        .lean(),
+      this.variantModel.find({ productId: { $in: productIds } }).lean(),
+    ]);
+    const productById = new Map(products.map((p) => [String(p._id), p]));
+
+    return items.map(({ productId, variantId }) => {
+      const product = productById.get(productId);
+      const ownVariants = variants.filter((v) => v.productId === productId && v.status === 'ACTIVE');
+      const variant = ownVariants.find((v) => String(v._id) === variantId);
+      // A product without variants is sold under its own id
+      const soldAsProduct = ownVariants.length === 0 && variantId === productId;
+      if (!product || (!variant && !soldAsProduct) || variant?.isAvailable === false) {
+        return { productId, variantId, available: false, productTitle: product?.name };
+      }
+      return {
+        productId,
+        variantId,
+        available: true,
+        vendorId: product.vendorId,
+        storeId: product.storeId,
+        categoryId: product.categoryId,
+        subcategoryId: product.subcategoryId ?? null,
+        productTitle: product.name,
+        variantLabel: variant?.variantName ?? 'Standard',
+        sku: variant?.sku ?? product.sku,
+        unitMrp: variant?.originalPrice ?? product.basePrice,
+        unitSellingPrice: variant
+          ? (variant.discountPrice ?? variant.sellingPrice)
+          : (product.discountPrice ?? product.basePrice),
+        taxClassification: product.taxClassification,
+      };
+    });
   }
 
   async listProductsAdmin(query: {

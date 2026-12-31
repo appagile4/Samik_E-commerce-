@@ -5,6 +5,7 @@ import { DomainEventName } from '@app/event-contracts';
 import { PrismaService } from '@app/postgresql';
 import { RabbitmqService } from '@app/rabbitmq';
 import { CompensationAdsService } from './compensation-ads.service';
+import type { InternalDeliveryEventDto } from './dto/finance.dto';
 import { LedgerSettlementService } from './ledger-settlement.service';
 
 @Injectable()
@@ -32,20 +33,29 @@ export class FinanceEventsConsumer implements OnModuleInit {
         async (event) => {
           await this.handleDomainEvent(event.eventId, event.eventName, event.payload);
         },
-        async (eventId) => {
-          const exists = await this.prisma.auditRecord.findFirst({
-            where: {
-              service: 'finance-service',
-              action: 'RABBIT_EVENT_CONSUMED',
-              entityId: eventId,
-            },
-          });
-          return Boolean(exists);
-        },
+        (eventId) => this.isAlreadyHandled(eventId),
       )
       .catch((err) =>
         this.logger.warn(`Finance event subscriber deferred: ${(err as Error).message}`),
       );
+  }
+
+  private async isAlreadyHandled(eventId: string): Promise<boolean> {
+    const exists = await this.prisma.auditRecord.findFirst({
+      where: {
+        service: 'finance-service',
+        action: 'RABBIT_EVENT_CONSUMED',
+        entityId: eventId,
+      },
+    });
+    return Boolean(exists);
+  }
+
+  /** Delivery events sent directly by logistics-service while RabbitMQ is down. */
+  async handleDeliveryEventDirect(dto: InternalDeliveryEventDto) {
+    if (await this.isAlreadyHandled(dto.eventId)) return { duplicate: true };
+    await this.handleDomainEvent(dto.eventId, dto.eventName, dto.payload);
+    return { processed: true };
   }
 
   async handleDomainEvent(
@@ -53,6 +63,9 @@ export class FinanceEventsConsumer implements OnModuleInit {
     eventName: DomainEventName,
     payload: Record<string, unknown>,
   ) {
+    // One failing part must not stop the others; the event is then retried, and every part
+    // skips what it already recorded
+    const problems: string[] = [];
     try {
       if (
         eventName === DomainEventName.PAYMENT_SUCCESS ||
@@ -115,11 +128,7 @@ export class FinanceEventsConsumer implements OnModuleInit {
 
           await this.ledgerSettlement
             .scheduleSettlementForSuborder(suborderId, 3)
-            .catch((e) =>
-              this.logger.warn(
-                `Settlement schedule deferred for ${suborderId}: ${(e as Error).message}`,
-              ),
-            );
+            .catch((e) => problems.push(`settlement: ${(e as Error).message}`));
         }
 
         if (partnerId && deliveryId && suborderId) {
@@ -140,11 +149,7 @@ export class FinanceEventsConsumer implements OnModuleInit {
               partnerRating: payload.partnerRating ? Number(payload.partnerRating) : undefined,
               completedAt: payload.completedAt ? new Date(String(payload.completedAt)) : new Date(),
             })
-            .catch((e) =>
-              this.logger.warn(
-                `Compensation record skipped for delivery ${deliveryId}: ${(e as Error).message}`,
-              ),
-            );
+            .catch((e) => problems.push(`rider pay: ${(e as Error).message}`));
         }
 
         if (jobType === 'FORWARD' && suborderId && codCollectedAmount > 0 && partnerId) {
@@ -186,11 +191,11 @@ export class FinanceEventsConsumer implements OnModuleInit {
         const partnerId = String(payload.deliveryPartnerId || payload.partnerId || '');
         const zone = payload.zone ? String(payload.zone) : undefined;
         if (partnerId) {
-          await this.compensationAds
-            .recordPartnerFailureForIncentives(partnerId, zone)
-            .catch(() => undefined);
+          await this.compensationAds.recordPartnerFailureForIncentives(partnerId, zone);
         }
       }
+
+      if (problems.length > 0) throw new Error(problems.join('; '));
 
       await this.prisma.auditRecord.create({
         data: {
@@ -207,6 +212,7 @@ export class FinanceEventsConsumer implements OnModuleInit {
       this.logger.error(
         `Failed processing event ${eventName} (${eventId}): ${(err as Error).message}`,
       );
+      throw err;
     }
   }
 }

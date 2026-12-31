@@ -8,6 +8,7 @@ import { AppConfigModule } from '@app/config';
 import { createStructuredLoggerModule } from '@app/logging';
 import { MongodbModule } from '@app/mongodb';
 import { MonitoringModule } from '@app/monitoring';
+import { CartPricingService } from './cart-pricing.service';
 import { CodEligibilityService } from './cod-eligibility.service';
 import { CommerceController } from './commerce.controller';
 import { CommerceService } from './commerce.service';
@@ -41,6 +42,7 @@ const CommerceHealthController = createServiceHealthController('commerce-service
   ],
   controllers: [CommerceHealthController, CommerceController],
   providers: [
+    CartPricingService,
     CodEligibilityService,
     CommerceService,
     { provide: APP_GUARD, useClass: JwtAuthGuard },

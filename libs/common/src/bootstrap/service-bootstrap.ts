@@ -79,6 +79,16 @@ export async function configureHttpService(
   app.useGlobalFilters(new AllExceptionsFilter());
   app.useGlobalInterceptors(new ResponseTransformInterceptor());
 
+  // The docs list every endpoint, so production only shows them when asked to
+  if (!isProduction || process.env.ENABLE_API_DOCS === 'true') setupApiDocs(app, options);
+
+  const port = Number(process.env[options.portEnvKey] || options.defaultPort);
+  await app.listen(port);
+  logger.log(`${options.serviceName} listening on port ${port}`);
+  return port;
+}
+
+function setupApiDocs(app: INestApplication, options: BootstrapOptions): void {
   const swaggerConfig = new DocumentBuilder()
     .setTitle(`Shopixo Nepal - ${options.serviceName}`)
     .setDescription(options.description)
@@ -87,9 +97,4 @@ export async function configureHttpService(
     .build();
   const document = SwaggerModule.createDocument(app, swaggerConfig);
   SwaggerModule.setup('docs', app, document);
-
-  const port = Number(process.env[options.portEnvKey] || options.defaultPort);
-  await app.listen(port);
-  logger.log(`${options.serviceName} listening on port ${port}`);
-  return port;
 }

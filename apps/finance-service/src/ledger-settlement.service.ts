@@ -819,6 +819,20 @@ export class LedgerSettlementService {
 
     const payment = await this.prisma.payment.findUnique({ where: { id: dto.paymentId } });
     if (!payment) throw new NotFoundException('Payment not found');
+    // Cash orders have no online payment record to check; the money was collected on delivery
+    const wasPaid =
+      payment.provider === PaymentMethodType.COD
+        ? (await this.prisma.vendorSuborder.count({
+            where: { orderId: payment.orderId, deliveredAt: { not: null } },
+          })) > 0
+        : payment.status === PaymentStatusType.PAID ||
+          payment.status === PaymentStatusType.PARTIALLY_REFUNDED;
+    if (!wasPaid) {
+      throw new BadRequestException({
+        message: 'Only paid or partially refunded payments can be refunded',
+        errorCode: 'PAYMENT_NOT_REFUNDABLE',
+      });
+    }
     // Money already promised in a pending refund must not be refunded a second time
     const pending = await this.prisma.paymentRefund.aggregate({
       where: { paymentId: payment.id, status: PaymentStatusType.REFUND_PENDING },

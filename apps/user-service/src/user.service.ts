@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import type { Model } from 'mongoose';
+import { isValidObjectId, type Model } from 'mongoose';
 import { PaginationQueryDto, resolveDeliveryAddressDefaults } from '@app/common';
 import { CreateAddressDto, UpsertProfileDto } from './dto/user.dto';
 import {
@@ -22,12 +22,19 @@ export class UserService {
   async getOrCreateProfile(userId: string, email: string) {
     const existing = await this.profileModel.findOne({ userId }).lean();
     if (existing) return existing;
-    const created = await this.profileModel.create({
-      userId,
-      email: email.toLowerCase(),
-      fullName: email.split('@')[0],
+    const create = () =>
+      this.profileModel
+        .findOneAndUpdate(
+          { userId },
+          { $setOnInsert: { email: email.toLowerCase(), fullName: email.split('@')[0] } },
+          { upsert: true, new: true, setDefaultsOnInsert: true },
+        )
+        .lean();
+    // Two first requests at once can still collide on the unique user id; the second then finds it
+    return create().catch((err: { code?: number }) => {
+      if (err.code === 11000) return create();
+      throw err;
     });
-    return created.toObject();
   }
 
   async updateProfile(userId: string, email: string, dto: UpsertProfileDto) {
@@ -105,9 +112,7 @@ export class UserService {
   }
 
   async updateAddress(userId: string, addressId: string, dto: Partial<CreateAddressDto>) {
-    if (dto.isDefault) {
-      await this.addressModel.updateMany({ userId }, { $set: { isDefault: false } });
-    }
+    if (!isValidObjectId(addressId)) throw new NotFoundException('Address not found');
     const patch: Record<string, unknown> = { ...dto };
     if (dto.label || dto.addressType) {
       patch.label = resolveDeliveryAddressDefaults({
@@ -124,10 +129,18 @@ export class UserService {
       { new: true },
     );
     if (!updated) throw new NotFoundException('Address not found');
+    // Only now, so a failed update never leaves the customer without a default address
+    if (dto.isDefault) {
+      await this.addressModel.updateMany(
+        { userId, _id: { $ne: updated._id } },
+        { $set: { isDefault: false } },
+      );
+    }
     return updated;
   }
 
   async deleteAddress(userId: string, addressId: string) {
+    if (!isValidObjectId(addressId)) throw new NotFoundException('Address not found');
     const deleted = await this.addressModel.findOneAndDelete({ _id: addressId, userId });
     if (!deleted) throw new NotFoundException('Address not found');
     return { deleted: true, addressId };

@@ -101,7 +101,7 @@ export class PartnerPortalService implements OnModuleInit {
       const idVal = String(dto.identityInfo.idNumber || dto.identityInfo.citizenshipNumber || '');
       app.identityInfoEncrypted = {
         ...app.identityInfoEncrypted,
-        idType: dto.identityInfo.idType || 'CITIZENSHIP',
+        idType: dto.identityInfo.idType || app.identityInfoEncrypted?.idType || 'CITIZENSHIP',
         maskedIdNumber: idVal
           ? this.maskSensitiveTail(idVal)
           : app.identityInfoEncrypted?.maskedIdNumber,
@@ -118,18 +118,31 @@ export class PartnerPortalService implements OnModuleInit {
         this.configService.get<string>('ENCRYPTION_KEY') ||
         this.configService.get<string>('JWT_REFRESH_SECRET') ||
         'shopixo-dev-encryption-fallback-key32';
+      const savedBank = (app.bankInfoEncrypted ?? {}) as Record<string, unknown>;
+      // A blank field means "not changed": the form never gets the full account number back
+      const details = {
+        accountHolderName: dto.bankInfo.accountHolderName || savedBank.accountHolderName || '',
+        bankName: dto.bankInfo.bankName || savedBank.bankName || '',
+        ifscCode: dto.bankInfo.ifscCode || dto.bankInfo.branchCode || savedBank.ifscCode || '',
+        upiId: dto.bankInfo.upiId || savedBank.upiId || null,
+      };
+      const bankChanged =
+        Boolean(acct) ||
+        (Object.keys(details) as Array<keyof typeof details>).some(
+          (key) => (details[key] || '') !== (savedBank[key] || ''),
+        );
       app.bankInfoEncrypted = {
-        accountHolderName: dto.bankInfo.accountHolderName || '',
-        bankName: dto.bankInfo.bankName || '',
+        ...details,
         maskedAccountNumber: acct
           ? this.maskSensitiveTail(acct)
           : app.bankInfoEncrypted?.maskedAccountNumber || '',
         encryptedAccountNumber: acct
           ? CryptoSecurityUtil.encryptSensitive(acct, encKey)
           : app.bankInfoEncrypted?.encryptedAccountNumber || null,
-        ifscCode: dto.bankInfo.ifscCode || dto.bankInfo.branchCode || '',
-        upiId: dto.bankInfo.upiId || null,
-        verificationStatus: 'PENDING_VERIFICATION',
+        verificationStatus:
+          !bankChanged && savedBank.verificationStatus
+            ? savedBank.verificationStatus
+            : 'PENDING_VERIFICATION',
       };
     }
     if (dto.workPreferences) {
@@ -1234,19 +1247,15 @@ export class PartnerPortalService implements OnModuleInit {
       },
     );
 
-    await this.rabbitmq.publish(
-      DomainEventName.DELIVERY_FAILED,
-      {
-        deliveryId: job.id,
-        suborderId: job.suborderId,
-        orderId: job.orderId,
-        partnerId: partner.id,
-        deliveryPartnerId: partner.id,
-        zone: job.zoneName || job.zoneId || null,
-        reason: job.failureReason,
-      },
-      { producer: 'logistics-service' },
-    );
+    await this.logisticsService.publishOrFallbackEvent(DomainEventName.DELIVERY_FAILED, {
+      deliveryId: job.id,
+      suborderId: job.suborderId,
+      orderId: job.orderId,
+      partnerId: partner.id,
+      deliveryPartnerId: partner.id,
+      zone: job.zoneName || job.zoneId || null,
+      reason: job.failureReason,
+    });
 
     return job;
   }

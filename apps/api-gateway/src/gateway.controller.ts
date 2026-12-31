@@ -7,6 +7,7 @@ import {
   Optional,
   Req,
   Res,
+  ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -14,7 +15,7 @@ import { JwtService } from '@nestjs/jwt';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import axios, { type Method } from 'axios';
 import type { Request, Response } from 'express';
-import { CryptoSecurityUtil, Public } from '@app/authentication';
+import { CryptoSecurityUtil, isLoginToken, Public } from '@app/authentication';
 import { Permission, RequestUserContext, UserRole } from '@app/common';
 import { RedisService } from '@app/redis';
 import { GATEWAY_ROUTE_TABLE, GatewayProxyService } from './gateway-proxy.service';
@@ -231,7 +232,11 @@ export class GatewayController {
       }
     }
 
-    return user;
+    // Neither Redis nor identity could confirm the session; a blocked user must not slip through
+    throw new ServiceUnavailableException({
+      message: 'We could not verify your session right now. Please try again in a moment.',
+      errorCode: 'SESSION_CHECK_UNAVAILABLE',
+    });
   }
 
   @Public()
@@ -242,11 +247,7 @@ export class GatewayController {
 
     // Never allow external clients to hit internal microservice endpoints through gateway
     if (
-      path.startsWith('/api/v1/auth/internal') ||
-      path.startsWith('/api/v1/notifications/internal') ||
-      path.startsWith('/api/v1/delivery-partners/internal') ||
-      path.startsWith('/api/v1/deliveries/internal') ||
-      path.startsWith('/api/v1/finance/internal')
+      /^\/api\/v1\/[^/]+\/internal(\/|$)/i.test(path)
     ) {
       throw new ForbiddenException({
         message: 'This action cannot be accessed directly.',
@@ -264,7 +265,7 @@ export class GatewayController {
 
     let user: RequestUserContext | undefined;
     const authHeader = req.headers.authorization;
-    const isPublic = this.proxyService.isPublicEndpoint(target, path);
+    const isPublic = this.proxyService.isPublicEndpoint(target, path, req.method);
 
     if (authHeader?.startsWith('Bearer ')) {
       const token = authHeader.slice(7).trim();
@@ -272,6 +273,7 @@ export class GatewayController {
         const decoded = await this.jwtService.verifyAsync<
           RequestUserContext & { sub?: string; iat?: number }
         >(token, { secret: this.configService.getOrThrow<string>('JWT_ACCESS_SECRET') });
+        if (!isLoginToken(decoded)) throw new Error('not an access token');
         user = {
           userId: decoded.userId || decoded.sub || '',
           email: decoded.email,

@@ -18,6 +18,8 @@ import { randomBytes, randomUUID } from 'crypto';
 import type { Model } from 'mongoose';
 import { CryptoSecurityUtil } from '@app/authentication';
 import {
+  dropExpired,
+  escapeRegex,
   AuthPortal,
   buildPortalAccessDeniedMessage,
   isRoleAllowedForPortal,
@@ -52,6 +54,7 @@ import {
   SetupPasswordDto,
   VerifyOtpDto,
 } from './dto/auth.dto';
+import { consumeOtp } from './otp-check.util';
 import {
   AccountActivationToken,
   AccountActivationTokenDocument,
@@ -331,38 +334,12 @@ export class AuthService implements OnModuleInit {
       });
     }
 
-    if (record.expiresAt <= new Date()) {
-      await this.otpModel.updateOne({ _id: record._id }, { $set: { consumed: true } });
-      throw new BadRequestException({
-        message: 'Your verification code has expired. Please request a new code.',
-        errorCode: 'OTP_EXPIRED',
-      });
-    }
-
-    if (record.attempts >= record.maxAttempts) {
-      await this.otpModel.updateOne({ _id: record._id }, { $set: { consumed: true } });
-      throw new BadRequestException({
-        message: 'Too many incorrect verification attempts. Please request a new code.',
-        errorCode: 'OTP_MAX_ATTEMPTS',
-      });
-    }
-
-    const otpSecret = this.configService.getOrThrow<string>('OTP_HMAC_SECRET');
-    const isValid = CryptoSecurityUtil.verifyHmacHash(
+    await consumeOtp(
+      this.otpModel,
+      record,
       `${email}:${dto.purpose}:${dto.otp}`,
-      otpSecret,
-      record.otpHash,
+      this.configService.getOrThrow<string>('OTP_HMAC_SECRET'),
     );
-
-    if (!isValid) {
-      await this.otpModel.updateOne({ _id: record._id }, { $inc: { attempts: 1 } });
-      throw new UnauthorizedException({
-        message: 'The verification code you entered is incorrect. Please try again.',
-        errorCode: 'INVALID_OTP',
-      });
-    }
-
-    await this.otpModel.updateOne({ _id: record._id }, { $set: { consumed: true } });
 
     if (dto.purpose === 'PASSWORD_RESET') {
       const user = await this.userModel.findOne({ email });
@@ -862,13 +839,11 @@ export class AuthService implements OnModuleInit {
 
       const exchangeCode = randomUUID();
       if (this.redis) {
-        await this.redis.setJson(`oauth:exchange:${exchangeCode}`, session, 60).catch(() => {
-          this.oauthExchangeFallback.set(exchangeCode, {
-            session,
-            expiresAt: Date.now() + 60_000,
-          });
-        });
+        await this.redis
+          .setJson(`oauth:exchange:${exchangeCode}`, session, 60)
+          .catch(() => undefined);
       }
+      dropExpired(this.oauthExchangeFallback);
       this.oauthExchangeFallback.set(exchangeCode, {
         session,
         expiresAt: Date.now() + 60_000,
@@ -1664,7 +1639,7 @@ export class AuthService implements OnModuleInit {
     const filter: Record<string, unknown> = {};
     if (role && role !== 'ALL') filter.role = role;
     if (search?.trim()) {
-      const regex = new RegExp(search.trim(), 'i');
+      const regex = new RegExp(escapeRegex(search.trim()), 'i');
       filter.$or = [{ email: regex }, { fullName: regex }, { phone: regex }];
     }
     return this.userModel

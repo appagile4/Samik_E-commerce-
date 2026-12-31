@@ -19,7 +19,7 @@ import {
   SuborderStatusType,
   WithdrawalStatusType,
 } from '@prisma/client';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import Decimal from 'decimal.js';
 import { assertVendorTenantIsolation } from '@app/authorization';
 import {
@@ -34,7 +34,6 @@ import { PrismaService } from '@app/postgresql';
 import { createOutboxEventId, RabbitmqService } from '@app/rabbitmq';
 import { DeliveryFareEngine, DistanceSlabRule, FareRuleSnapshot } from './delivery-fare.engine';
 import {
-  ApproveRefundDto,
   CalculateDeliveryEarningDto,
   InitiatePaymentDto,
   RequestWithdrawalDto,
@@ -71,6 +70,23 @@ const CANCELLED_SUBORDER_STATUSES: SuborderStatusType[] = [
 interface GatewayProof {
   providerRef: string;
   rawResponse: Record<string, unknown>;
+}
+
+/** Our payment reference, wherever the given gateway puts it in its message. */
+function webhookReference(payload: Record<string, unknown>): string {
+  const nested = payload as {
+    payload?: { payment?: { entity?: { order_id?: unknown } } };
+    data?: { order?: { order_id?: unknown } };
+  };
+  return String(
+    payload.transaction_uuid || // eSewa
+      payload.pidx || // Khalti
+      payload.PRN || // Fonepay
+      payload.txnid || // PayU
+      nested.payload?.payment?.entity?.order_id || // Razorpay
+      nested.data?.order?.order_id || // Cashfree
+      '',
+  );
 }
 
 @Injectable()
@@ -369,13 +385,14 @@ export class FinanceService {
       });
     }
 
-    const eventKey = `${provider}:${String(payload.transaction_uuid || payload.pidx || payload.PRN || randomUUID())}`;
+    const providerRef = webhookReference(payload);
+    // Without a reference the same message still gets the same key, so a repeat is recognised
+    const eventKey = `${provider}:${providerRef || createHash('sha256').update(JSON.stringify(payload)).digest('hex')}`;
     const existingWebhook = await this.prisma.paymentWebhook.findUnique({ where: { eventKey } });
     if (existingWebhook?.processed) {
       return { duplicate: true, eventKey };
     }
 
-    const providerRef = String(payload.transaction_uuid || payload.pidx || payload.PRN || '');
     const payment = providerRef
       ? await this.prisma.payment.findFirst({
           where: { OR: [{ id: providerRef }, { providerRef }] },
@@ -560,73 +577,6 @@ export class FinanceService {
     }
   }
 
-  async approveRefund(admin: RequestUserContext, dto: ApproveRefundDto) {
-    const idempotencyKey = dto.idempotencyKey || randomUUID();
-    const existing = await this.prisma.paymentRefund.findUnique({ where: { idempotencyKey } });
-    if (existing) return existing;
-
-    return this.prisma.runInTransaction(async (tx) => {
-      const payment = await tx.payment.findUnique({ where: { id: dto.paymentId } });
-      if (!payment) throw new NotFoundException('Payment not found');
-      if (
-        payment.status !== PaymentStatusType.PAID &&
-        payment.status !== PaymentStatusType.PARTIALLY_REFUNDED
-      ) {
-        throw new BadRequestException('Only paid or partially refunded payments can be refunded');
-      }
-
-      const remaining = new Decimal(payment.amount.toString()).minus(
-        payment.refundedAmount.toString(),
-      );
-      const reqAmt = new Decimal(dto.amount);
-      if (reqAmt.gt(remaining)) {
-        throw new BadRequestException({
-          message: `Refund amount NPR ${reqAmt.toFixed(2)} exceeds refundable remaining balance NPR ${remaining.toFixed(2)}`,
-          errorCode: 'REFUND_EXCEEDS_PAID_AMOUNT',
-        });
-      }
-
-      const newRefunded = new Decimal(payment.refundedAmount.toString()).plus(reqAmt);
-      const newStatus = newRefunded.eq(payment.amount.toString())
-        ? PaymentStatusType.REFUNDED
-        : PaymentStatusType.PARTIALLY_REFUNDED;
-
-      const refund = await tx.paymentRefund.create({
-        data: {
-          paymentId: payment.id,
-          suborderId: dto.suborderId,
-          amount: new Prisma.Decimal(reqAmt.toFixed(2)),
-          reason: dto.reason,
-          status: PaymentStatusType.REFUNDED,
-          approvedBy: admin.userId,
-          idempotencyKey,
-          processedAt: new Date(),
-        },
-      });
-
-      await tx.payment.update({
-        where: { id: payment.id },
-        data: {
-          refundedAmount: new Prisma.Decimal(newRefunded.toFixed(2)),
-          status: newStatus,
-        },
-      });
-
-      await tx.auditRecord.create({
-        data: {
-          service: 'finance-service',
-          actorId: admin.userId,
-          actorRole: admin.role,
-          action: 'PAYMENT_REFUND_APPROVED',
-          entityType: 'PaymentRefund',
-          entityId: refund.id,
-          afterJson: { amount: reqAmt.toFixed(2), suborderId: dto.suborderId },
-        },
-      });
-
-      return refund;
-    });
-  }
 
   async upsertCommission(admin: RequestUserContext, dto: UpsertCommissionDto) {
     return this.prisma.commissionConfig.create({

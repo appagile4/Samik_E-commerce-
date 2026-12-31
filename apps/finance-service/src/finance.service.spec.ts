@@ -1,5 +1,5 @@
-import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
-import { PaymentStatusType, Prisma, WithdrawalStatusType } from '@prisma/client';
+import { ConflictException, ForbiddenException } from '@nestjs/common';
+import { WithdrawalStatusType } from '@prisma/client';
 import { PaymentMethod, RequestUserContext, UserRole } from '@app/common';
 import { PrismaService } from '@app/postgresql';
 import { RabbitmqService } from '@app/rabbitmq';
@@ -39,35 +39,6 @@ describe('FinanceService (Idempotency, Refunds & Duplicate Payout Prevention)', 
 
     const dup = await service.handleWebhook(PaymentMethod.ESEWA, { transaction_uuid: 'tx-1' });
     expect(dup).toEqual({ duplicate: true, eventKey: 'ESEWA:tx-1' });
-  });
-
-  it('prevents excessive refund amount beyond remaining paid balance', async () => {
-    const tx = {
-      paymentRefund: { findUnique: jest.fn().mockResolvedValue(null) },
-      payment: {
-        findUnique: jest.fn().mockResolvedValue({
-          id: 'pay-1',
-          status: PaymentStatusType.PAID,
-          amount: new Prisma.Decimal('1000.00'),
-          refundedAmount: new Prisma.Decimal('400.00'),
-        }),
-      },
-    };
-    const prisma = {
-      paymentRefund: { findUnique: jest.fn().mockResolvedValue(null) },
-      runInTransaction: jest.fn((fn: (c: typeof tx) => Promise<unknown>) => fn(tx)),
-    } as unknown as PrismaService;
-
-    const service = new FinanceService(
-      prisma,
-      { publish: jest.fn() } as unknown as RabbitmqService,
-      {} as PaymentAdapterRegistry,
-      new DeliveryFareEngine(),
-    );
-
-    await expect(
-      service.approveRefund(admin, { paymentId: 'pay-1', amount: 700, reason: 'Damaged item' }),
-    ).rejects.toThrow(BadRequestException);
   });
 
   it('prevents duplicate payout execution on already PAID vendor withdrawal', async () => {

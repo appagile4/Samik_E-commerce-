@@ -9,6 +9,7 @@ import {
 import { InjectModel } from '@nestjs/mongoose';
 import type { Model } from 'mongoose';
 import {
+  escapeRegex,
   normalizeSupportDepartmentCode,
   Permission,
   RequestUserContext,
@@ -814,7 +815,7 @@ export class SupportAdminService implements OnModuleInit {
       filter.accountStatus = query.status;
     }
     if (query.search?.trim()) {
-      const rx = new RegExp(query.search.trim(), 'i');
+      const rx = new RegExp(escapeRegex(query.search.trim()), 'i');
       filter.$or = [{ fullName: rx }, { email: rx }, { employeeId: rx }];
     }
 
@@ -1298,7 +1299,7 @@ export class SupportAdminService implements OnModuleInit {
       filter.category = query.category.toUpperCase();
     }
     if (query.search?.trim()) {
-      const rx = new RegExp(query.search.trim(), 'i');
+      const rx = new RegExp(escapeRegex(query.search.trim()), 'i');
       filter.$or = [
         { ticketNumber: rx },
         { subject: rx },

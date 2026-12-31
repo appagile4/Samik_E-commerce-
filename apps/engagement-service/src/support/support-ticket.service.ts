@@ -12,6 +12,7 @@ import { randomBytes } from 'crypto';
 import { type Model, Types } from 'mongoose';
 import { hasEffectivePermission } from '@app/authorization';
 import {
+  escapeRegex,
   isSupportPortalRole,
   normalizeSupportDepartmentCode,
   Permission,
@@ -583,7 +584,7 @@ export class SupportTicketService implements OnModuleInit, OnModuleDestroy {
     if (query.priority && query.priority !== 'ALL') filter.priority = query.priority;
     if (query.category && query.category !== 'ALL') filter.category = query.category.toUpperCase();
     if (query.search?.trim()) {
-      const rx = new RegExp(query.search.trim(), 'i');
+      const rx = new RegExp(escapeRegex(query.search.trim()), 'i');
       filter.$and = [
         ...(Array.isArray(filter.$and) ? filter.$and : []),
         { $or: [{ ticketNumber: rx }, { subject: rx }, { requesterId: rx }, { orderId: rx }] },
