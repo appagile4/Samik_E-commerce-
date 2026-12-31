@@ -116,6 +116,7 @@ export class PlatformSettings {
     default: {
       baseDeliveryFee: 60,
       perKmDeliveryFee: 12,
+      maxDeliveryFee: 200,
       packagingFee: 10,
       platformServiceFee: 15,
       defaultVatPercent: 13,

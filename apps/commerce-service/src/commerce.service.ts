@@ -499,8 +499,23 @@ export class CommerceService {
         groupTax = groupTax.plus(lineTax);
       }
 
-      const groupDeliveryFee = new Decimal(checkoutCfg.baseDeliveryFee ?? 60).plus(
-        new Decimal(dist.distanceKm).mul(checkoutCfg.perKmDeliveryFee ?? 12),
+      // No limit unless maxDeliveryDistanceKm is set in the checkout settings
+      const maxDistanceKm = Number(checkoutCfg.maxDeliveryDistanceKm ?? 0);
+      if (maxDistanceKm > 0 && dist.distanceKm > maxDistanceKm) {
+        throw new BadRequestException({
+          message: `Sorry, this shop is too far to deliver to your address: ${group.items
+            .map((i) => i.productTitle || 'an item')
+            .join(', ')}. Shops deliver up to ${maxDistanceKm} km.`,
+          errorCode: 'DELIVERY_TOO_FAR',
+        });
+      }
+
+      // Settings saved before this limit existed do not have it, so it falls back to NPR 200
+      const groupDeliveryFee = Decimal.min(
+        new Decimal(checkoutCfg.baseDeliveryFee ?? 60).plus(
+          new Decimal(dist.distanceKm).mul(checkoutCfg.perKmDeliveryFee ?? 12),
+        ),
+        checkoutCfg.maxDeliveryFee ?? 200,
       );
       totalDeliveryFee = totalDeliveryFee.plus(groupDeliveryFee);
       productSubtotal = productSubtotal.plus(groupSub);

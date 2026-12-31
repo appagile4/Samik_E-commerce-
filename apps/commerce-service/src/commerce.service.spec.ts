@@ -29,7 +29,15 @@ const catalog: Record<string, Record<string, unknown>> = {
   'v-2': { vendorId: 'B', storeId: 'st-B', categoryId: 'shoes', unitSellingPrice: 500 },
 };
 
-function build(options: { coupon?: Record<string, unknown>; used?: object; gone?: string } = {}) {
+function build(
+  options: {
+    coupon?: Record<string, unknown>;
+    used?: object;
+    gone?: string;
+    distanceKm?: number;
+    checkout?: Record<string, number>;
+  } = {},
+) {
   const tampered = (variantId: string) => ({
     productId: `p-${variantId}`,
     variantId,
@@ -87,13 +95,17 @@ function build(options: { coupon?: Record<string, unknown>; used?: object; gone?
   const cod = new CodEligibilityService(config as never);
   jest
     .spyOn(cod, 'calculateRoadDistanceKm')
-    .mockResolvedValue({ distanceKm: 1, source: 'GEODESIC_FALLBACK' });
+    .mockResolvedValue({ distanceKm: options.distanceKm ?? 1, source: 'GEODESIC_FALLBACK' });
   const service = new CommerceService(
     { findOne: () => cartQuery } as never,
     {} as never,
     { findOne: () => Object.assign(Promise.resolve(coupon), { lean: () => coupon }) } as never,
     {
-      findOne: () => Promise.resolve({ checkout: { defaultVatPercent: 13 }, cod: codRules }),
+      findOne: () =>
+        Promise.resolve({
+          checkout: { defaultVatPercent: 13, ...options.checkout },
+          cod: codRules,
+        }),
     } as never,
     cod,
     new CartPricingService(config as never),
@@ -125,6 +137,26 @@ describe('CommerceService prices and coupons', () => {
     await expect(
       build({ gone: 'v-2' }).service.calculateCheckoutQuote(user, spot),
     ).rejects.toMatchObject({ response: { errorCode: 'CART_ITEM_UNAVAILABLE' } });
+  });
+
+  it.each([
+    [1, '72.00'],
+    [11.5, '198.00'],
+    [376, '200.00'],
+  ])('charges each shop at most NPR 200 for delivery (%p km)', async (distanceKm, fee) => {
+    const quote = await build({ distanceKm }).service.calculateCheckoutQuote(user, spot);
+    expect(quote.suborders.map((s) => s.deliveryFee)).toEqual([fee, fee]);
+    expect(quote.breakdown.deliveryFee).toBe((Number(fee) * 2).toFixed(2));
+  });
+
+  it('refuses shops beyond the distance limit, when one is set', async () => {
+    const checkout = { maxDeliveryDistanceKm: 50 };
+    await expect(
+      build({ distanceKm: 50.1, checkout }).service.calculateCheckoutQuote(user, spot),
+    ).rejects.toMatchObject({ response: { errorCode: 'DELIVERY_TOO_FAR' } });
+    await expect(
+      build({ distanceKm: 50, checkout }).service.calculateCheckoutQuote(user, spot),
+    ).resolves.toBeDefined();
   });
 
   const withCoupon = { ...(spot as object), couponCode: 'SAVE' } as never;
