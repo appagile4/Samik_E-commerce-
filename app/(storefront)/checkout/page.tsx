@@ -405,7 +405,9 @@ function CheckoutPageContent() {
                     onRetry={() => void quoteQuery.refetch()}
                   />
                   {quoteQuery.error instanceof ApiClientError &&
-                    quoteQuery.error.errorCode === 'CART_ITEM_UNAVAILABLE' && (
+                    ['CART_ITEM_UNAVAILABLE', 'DELIVERY_TOO_FAR'].includes(
+                      quoteQuery.error.errorCode,
+                    ) && (
                       <Button
                         type="button"
                         variant="outline"
