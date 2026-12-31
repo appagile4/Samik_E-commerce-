@@ -179,13 +179,13 @@ describe('Multi-Vendor Cart & Nepal COD Checkout Quote (E2E)', () => {
       { secret: 'test-jwt-access-secret-min-32-characters' },
     );
 
-    // Banepa (~25 km from Kathmandu) with COD selected -> 400 COD_NOT_ELIGIBLE
+    // Bhaktapur (beyond 10 km, inside the 25 km delivery limit) with COD selected -> 400 COD_NOT_ELIGIBLE
     const codDenied = await request(app.getHttpServer())
       .post('/checkout/quote')
       .set('Authorization', `Bearer ${token}`)
       .send({
-        customerLat: 27.633,
-        customerLng: 85.527,
+        customerLat: 27.671,
+        customerLng: 85.44,
         paymentMethod: 'COD',
       })
       .expect(400);
@@ -196,8 +196,8 @@ describe('Multi-Vendor Cart & Nepal COD Checkout Quote (E2E)', () => {
       .post('/checkout/quote')
       .set('Authorization', `Bearer ${token}`)
       .send({
-        customerLat: 27.633,
-        customerLng: 85.527,
+        customerLat: 27.671,
+        customerLng: 85.44,
         paymentMethod: 'ESEWA',
       })
       .expect(201);

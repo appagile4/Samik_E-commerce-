@@ -13,9 +13,20 @@ import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { randomUUID } from 'crypto';
 import { isValidObjectId, type Model } from 'mongoose';
-import { CryptoSecurityUtil, lookupStores } from '@app/authentication';
+import {
+  CryptoSecurityUtil,
+  listStoreLocations,
+  lookupStores,
+  type StoreLookupRow,
+} from '@app/authentication';
 import { assertVendorTenantIsolation } from '@app/authorization';
-import { Permission, RequestUserContext, UserRole } from '@app/common';
+import {
+  NEPAL_DEFAULTS,
+  Permission,
+  RequestUserContext,
+  UserRole,
+  isWithinDeliveryRange,
+} from '@app/common';
 import { DomainEventName } from '@app/event-contracts';
 import { RabbitmqService } from '@app/rabbitmq';
 import { RedisService } from '@app/redis';
@@ -25,6 +36,7 @@ import {
   CreateCategoryDto,
   CreateProductDto,
   CreateVariantDto,
+  CustomerPositionQueryDto,
   ModerateProductDto,
   ProductSearchQueryDto,
   UpdateBrandDto,
@@ -666,6 +678,37 @@ export class CatalogService {
     }
   }
 
+  private storeLocations: { at: number; rows: StoreLookupRow[] } | null = null;
+
+  /**
+   * Stores that deliver to the customer, or null when everything may be shown: no position was
+   * sent, no limit is set, or the stores could not be read (checkout still refuses far ones).
+   */
+  async findNearbyStoreIds(position: CustomerPositionQueryDto): Promise<string[] | null> {
+    const maxKm = Number(
+      this.configService?.get(
+        'MAX_DELIVERY_DISTANCE_KM',
+        NEPAL_DEFAULTS.DEFAULT_MAX_DELIVERY_DISTANCE_KM,
+      ) ?? 0,
+    );
+    if (position.lat === undefined || position.lng === undefined || !(maxKm > 0)) return null;
+    if (!this.storeLocations || Date.now() - this.storeLocations.at > 60_000) {
+      try {
+        this.storeLocations = {
+          at: Date.now(),
+          rows: await listStoreLocations(this.configService),
+        };
+      } catch (err) {
+        this.logger.warn(`Store positions not refreshed: ${(err as Error).message}`);
+        if (!this.storeLocations) return null;
+      }
+    }
+    const customer = { latitude: position.lat, longitude: position.lng };
+    return this.storeLocations.rows
+      .filter((store) => isWithinDeliveryRange(store, customer, maxKm))
+      .map((store) => store.storeId);
+  }
+
   async searchPublicProducts(query: ProductSearchQueryDto) {
     const andConditions: Record<string, unknown>[] = [
       {
@@ -704,6 +747,9 @@ export class CatalogService {
       });
     }
 
+    const nearby = await this.findNearbyStoreIds(query);
+    if (nearby) andConditions.push({ storeId: { $in: nearby } });
+
     const filter = { $and: andConditions };
 
     const sortMap: Record<string, Record<string, 1 | -1>> = {
@@ -730,6 +776,16 @@ export class CatalogService {
         totalPages: Math.ceil(total / query.limit) || 1,
       },
     };
+  }
+
+  /** Product detail; with a position it also says whether the shop delivers there. */
+  async getPublicProductDetailFor(productId: string, position: CustomerPositionQueryDto) {
+    const [detail, nearby] = await Promise.all([
+      this.getPublicProductDetail(productId),
+      this.findNearbyStoreIds(position),
+    ]);
+    const { storeId } = detail.product as { storeId: string };
+    return { ...detail, deliverable: !nearby || nearby.includes(storeId) };
   }
 
   async getPublicProductDetail(productId: string) {

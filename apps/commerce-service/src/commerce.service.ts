@@ -17,6 +17,7 @@ import { assertVendorTenantIsolation } from '@app/authorization';
 import {
   allocateOrderPayable,
   NEPAL_DEFAULTS,
+  isWithinDeliveryRange,
   PaymentMethod,
   RequestUserContext,
   roundMoney,
@@ -476,6 +477,10 @@ export class CommerceService {
     const suborderBreakdowns: Array<Record<string, unknown> & { items: PricedCartItem[] }> = [];
     const shipments: ShipmentCodInput[] = [];
 
+    const maxDistanceKm = Number(
+      this.configService.get('MAX_DELIVERY_DISTANCE_KM', NEPAL_DEFAULTS.DEFAULT_MAX_DELIVERY_DISTANCE_KM),
+    );
+
     for (const group of grouped.vendorGroups) {
       const dist = await this.codService.calculateRoadDistanceKm(
         group.storeLat,
@@ -499,9 +504,12 @@ export class CommerceService {
         groupTax = groupTax.plus(lineTax);
       }
 
-      // No limit unless maxDeliveryDistanceKm is set in the checkout settings
-      const maxDistanceKm = Number(checkoutCfg.maxDeliveryDistanceKm ?? 0);
-      if (maxDistanceKm > 0 && dist.distanceKm > maxDistanceKm) {
+      const inRange = isWithinDeliveryRange(
+        { latitude: group.storeLat, longitude: group.storeLng },
+        { latitude: dto.customerLat, longitude: dto.customerLng },
+        maxDistanceKm,
+      );
+      if (!inRange) {
         throw new BadRequestException({
           message: `Sorry, this shop is too far to deliver to your address: ${group.items
             .map((i) => i.productTitle || 'an item')

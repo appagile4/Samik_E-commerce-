@@ -4,8 +4,10 @@ import { CurrentUser, Public } from '@app/authentication';
 import { Roles } from '@app/authorization';
 import { RequestUserContext, UserRole } from '@app/common';
 import { BannerService } from './banner.service';
+import { CatalogService } from './catalog.service';
 import {
   BannerQueryDto,
+  PublicBannerQueryDto,
   BannerRequestsAdminQueryDto,
   CreateBannerDto,
   CreateBannerListingRequestDto,
@@ -20,13 +22,17 @@ import {
 @ApiTags('Marketplace Banners & Banner Payments')
 @Controller('catalog')
 export class BannerController {
-  constructor(private readonly bannerService: BannerService) {}
+  constructor(
+    private readonly bannerService: BannerService,
+    private readonly catalogService: CatalogService,
+  ) {}
 
   @Public()
   @Get('public/banners')
   @ApiOperation({ summary: 'List active customer banners (Website/App Home & Deals) with featured products' })
-  listPublicBanners(@Query() query: BannerQueryDto) {
-    return this.bannerService.listPublicBanners(query);
+  async listPublicBanners(@Query() query: PublicBannerQueryDto) {
+    const nearby = await this.catalogService.findNearbyStoreIds(query);
+    return this.bannerService.listPublicBanners(query, nearby);
   }
 
   @Public()

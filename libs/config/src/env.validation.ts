@@ -98,6 +98,7 @@ export const envValidationSchema = Joi.object({
   FONEPAY_SECRET_KEY: Joi.string().allow('').default(''),
   FONEPAY_BASE_URL: Joi.string().allow('').default(''),
 
+  MAX_DELIVERY_DISTANCE_KM: Joi.number().min(0).default(25),
   DEFAULT_COD_ENABLED: Joi.boolean().default(true),
   DEFAULT_COD_MAX_DISTANCE_KM: Joi.number().positive().default(10),
   DEFAULT_COD_MAX_ORDER_AMOUNT: Joi.number().positive().default(5000),

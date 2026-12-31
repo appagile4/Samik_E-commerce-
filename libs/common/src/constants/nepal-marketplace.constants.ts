@@ -4,6 +4,8 @@ export const NEPAL_DEFAULTS = {
   CURRENCY: 'NPR',
   TIMEZONE: 'Asia/Kathmandu',
   CALLING_CODE: '+977',
+  /** Shops farther than this from the customer are not shown and cannot be ordered from */
+  DEFAULT_MAX_DELIVERY_DISTANCE_KM: 25,
   DEFAULT_COD_MAX_DISTANCE_KM: 10,
   DEFAULT_COD_MAX_ORDER_AMOUNT: 5000,
   DEFAULT_COD_MAX_ITEM_AMOUNT: 5000,

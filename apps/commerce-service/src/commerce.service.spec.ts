@@ -35,7 +35,6 @@ function build(
     used?: object;
     gone?: string;
     distanceKm?: number;
-    checkout?: Record<string, number>;
   } = {},
 ) {
   const tampered = (variantId: string) => ({
@@ -103,7 +102,7 @@ function build(
     {
       findOne: () =>
         Promise.resolve({
-          checkout: { defaultVatPercent: 13, ...options.checkout },
+          checkout: { defaultVatPercent: 13 },
           cod: codRules,
         }),
     } as never,
@@ -149,14 +148,13 @@ describe('CommerceService prices and coupons', () => {
     expect(quote.breakdown.deliveryFee).toBe((Number(fee) * 2).toFixed(2));
   });
 
-  it('refuses shops beyond the distance limit, when one is set', async () => {
-    const checkout = { maxDeliveryDistanceKm: 50 };
-    await expect(
-      build({ distanceKm: 50.1, checkout }).service.calculateCheckoutQuote(user, spot),
-    ).rejects.toMatchObject({ response: { errorCode: 'DELIVERY_TOO_FAR' } });
-    await expect(
-      build({ distanceKm: 50, checkout }).service.calculateCheckoutQuote(user, spot),
-    ).resolves.toBeDefined();
+  it('refuses shops beyond the delivery distance limit', async () => {
+    const pokhara = { ...(spot as object), customerLat: 28.21, customerLng: 83.99 } as never;
+    await expect(build().service.calculateCheckoutQuote(user, pokhara)).rejects.toMatchObject({
+      response: { errorCode: 'DELIVERY_TOO_FAR' },
+    });
+    const bhaktapur = { ...(spot as object), customerLat: 27.67, customerLng: 85.43 } as never;
+    await expect(build().service.calculateCheckoutQuote(user, bhaktapur)).resolves.toBeDefined();
   });
 
   const withCoupon = { ...(spot as object), couponCode: 'SAVE' } as never;

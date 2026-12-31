@@ -299,6 +299,7 @@ export class BannerService implements OnModuleInit {
   private async hydrateBanners(
     banners: Record<string, unknown>[],
     publicOnlyProducts: boolean,
+    nearbyStoreIds: string[] | null = null,
   ) {
     const productIds = new Set<string>();
     for (const b of banners) {
@@ -316,6 +317,7 @@ export class BannerService implements OnModuleInit {
         prodFilter.vendorActive = true;
         prodFilter.approvalStatus = 'APPROVED';
       }
+      if (nearbyStoreIds) prodFilter.storeId = { $in: nearbyStoreIds };
       const docs = await this.productModel.find(prodFilter).lean();
       for (const doc of docs) {
         productMap.set(String(doc._id), doc as unknown as Record<string, unknown>);
@@ -334,7 +336,8 @@ export class BannerService implements OnModuleInit {
     });
   }
 
-  async listPublicBanners(query: BannerQueryDto) {
+  /** With `nearbyStoreIds`, banners only feature products those stores sell. */
+  async listPublicBanners(query: BannerQueryDto, nearbyStoreIds: string[] | null = null) {
     if (query.platform) {
       await this.ensureDefaultBannersForPlatform(query.platform);
     } else {
@@ -352,7 +355,11 @@ export class BannerService implements OnModuleInit {
       .find(filter)
       .sort({ displayOrder: 1, createdAt: 1 })
       .lean();
-    return this.hydrateBanners(list as unknown as Record<string, unknown>[], true);
+    return this.hydrateBanners(
+      list as unknown as Record<string, unknown>[],
+      true,
+      nearbyStoreIds,
+    );
   }
 
   async listAdminBanners(query: BannerQueryDto) {

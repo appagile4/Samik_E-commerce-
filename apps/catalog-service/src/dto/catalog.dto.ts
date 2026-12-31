@@ -1,4 +1,10 @@
-import { ApiProperty, ApiPropertyOptional, OmitType, PartialType } from '@nestjs/swagger';
+import {
+  ApiProperty,
+  ApiPropertyOptional,
+  IntersectionType,
+  OmitType,
+  PartialType,
+} from '@nestjs/swagger';
 import {
   ArrayMaxSize,
   IsArray,
@@ -11,6 +17,7 @@ import {
   IsOptional,
   IsString,
   Matches,
+  Max,
   MaxLength,
   Min,
   MinLength,
@@ -389,7 +396,27 @@ export class UpdateProductDto extends PartialType(
   OmitType(CreateProductDto, ['storeId'] as const),
 ) {}
 
-export class ProductSearchQueryDto extends PaginationQueryDto {
+/** Where the customer is. Sent together, or not at all. */
+export class CustomerPositionQueryDto {
+  @ApiPropertyOptional({ example: 27.72 })
+  @ValidateIf((o: CustomerPositionQueryDto) => o.lat !== undefined || o.lng !== undefined)
+  @IsNumber()
+  @Min(-90)
+  @Max(90)
+  lat?: number;
+
+  @ApiPropertyOptional({ example: 85.32 })
+  @ValidateIf((o: CustomerPositionQueryDto) => o.lat !== undefined || o.lng !== undefined)
+  @IsNumber()
+  @Min(-180)
+  @Max(180)
+  lng?: number;
+}
+
+export class ProductSearchQueryDto extends IntersectionType(
+  PaginationQueryDto,
+  CustomerPositionQueryDto,
+) {
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()

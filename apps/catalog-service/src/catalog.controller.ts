@@ -10,6 +10,7 @@ import {
   CreateCategoryDto,
   CreateProductDto,
   CreateVariantDto,
+  CustomerPositionQueryDto,
   InternalPricingDto,
   ModerateProductDto,
   ProductSearchQueryDto,
@@ -104,8 +105,11 @@ export class CatalogController {
   @Public()
   @Get('products/public/:productId')
   @ApiOperation({ summary: 'Get product detail with dynamic configurable variants' })
-  getPublicDetail(@Param('productId') productId: string) {
-    return this.catalogService.getPublicProductDetail(productId);
+  getPublicDetail(
+    @Param('productId') productId: string,
+    @Query() position: CustomerPositionQueryDto,
+  ) {
+    return this.catalogService.getPublicProductDetailFor(productId, position);
   }
 
   @InternalOnly()

@@ -176,3 +176,23 @@ export function resolveDeliveryAddressDefaults(input: SimplifiedAddressInput) {
     deliveryInstructions: rawInstructions || generatedInstructions || undefined,
   };
 }
+
+/** Rough road distance: the straight line plus a quarter for bends. */
+export function estimatedRoadKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  return haversineDistanceKm(lat1, lon1, lat2, lon2) * 1.25;
+}
+
+/**
+ * Whether a shop delivers to this point. The product list and the checkout both use this, so a
+ * product shown as nearby can also be ordered. A limit of 0 means no limit.
+ */
+export function isWithinDeliveryRange(
+  store: { latitude: number; longitude: number },
+  customer: { latitude: number; longitude: number },
+  maxKm: number,
+): boolean {
+  if (!(maxKm > 0)) return true;
+  return (
+    estimatedRoadKm(store.latitude, store.longitude, customer.latitude, customer.longitude) <= maxKm
+  );
+}

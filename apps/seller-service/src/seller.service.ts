@@ -426,6 +426,20 @@ export class SellerService {
     }));
   }
 
+  async listStoreLocationsInternal() {
+    const stores = await this.storeModel
+      .find({ isActive: true })
+      .select('vendorId latitude longitude isActive')
+      .lean();
+    return stores.map((s) => ({
+      storeId: String(s._id),
+      vendorId: s.vendorId,
+      latitude: s.latitude,
+      longitude: s.longitude,
+      isActive: s.isActive,
+    }));
+  }
+
   async listPublicStores(query: PaginationQueryDto & { province?: string; search?: string }) {
     const activeVendors = await this.vendorModel
       .find({ isApproved: true, isActive: true, isSuspended: false })

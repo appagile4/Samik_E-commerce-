@@ -34,28 +34,42 @@ export interface StoreLookupRow {
   isActive: boolean;
 }
 
-/** Asks seller-service who owns the given stores and where they are. */
-export async function lookupStores(
+async function fetchStores(
   configService: ConfigService | undefined,
-  storeIds: string[],
-): Promise<Map<string, StoreLookupRow>> {
+  path: string,
+  params: Record<string, string> = {},
+): Promise<StoreLookupRow[]> {
   if (!configService) throw new ServiceUnavailableException('Store lookup is not configured');
   const sellerUrl = configService.get<string>('SELLER_SERVICE_URL', 'http://localhost:3003');
   try {
     const res = await axios.get<{ data?: StoreLookupRow[] }>(
-      `${sellerUrl}/stores/internal/lookup`,
-      {
-        params: { ids: [...new Set(storeIds)].join(',') },
-        headers: buildServiceHeaders(configService, 'store-lookup'),
-        timeout: 5000,
-      },
+      `${sellerUrl}/stores/internal/${path}`,
+      { params, headers: buildServiceHeaders(configService, 'store-lookup'), timeout: 5000 },
     );
     if (!Array.isArray(res.data?.data)) throw new Error('unexpected store lookup response');
-    return new Map(res.data.data.map((s) => [s.storeId, s]));
+    return res.data.data;
   } catch {
     throw new ServiceUnavailableException({
       message: 'We could not check the store right now. Please try again in a moment.',
       errorCode: 'STORE_CHECK_UNAVAILABLE',
     });
   }
+}
+
+/** Asks seller-service who owns the given stores and where they are. */
+export async function lookupStores(
+  configService: ConfigService | undefined,
+  storeIds: string[],
+): Promise<Map<string, StoreLookupRow>> {
+  const stores = await fetchStores(configService, 'lookup', {
+    ids: [...new Set(storeIds)].join(','),
+  });
+  return new Map(stores.map((s) => [s.storeId, s]));
+}
+
+/** Position of every open store. */
+export function listStoreLocations(
+  configService: ConfigService | undefined,
+): Promise<StoreLookupRow[]> {
+  return fetchStores(configService, 'locations');
 }

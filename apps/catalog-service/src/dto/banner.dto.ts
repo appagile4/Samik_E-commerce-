@@ -1,4 +1,9 @@
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import {
+  ApiProperty,
+  ApiPropertyOptional,
+  IntersectionType,
+} from '@nestjs/swagger';
+import { CustomerPositionQueryDto } from './catalog.dto';
 import {
   IsArray,
   IsBoolean,
@@ -23,6 +28,11 @@ export class BannerQueryDto {
   @IsEnum(['HOME_TOP', 'DEALS_BANNER'])
   placement?: 'HOME_TOP' | 'DEALS_BANNER';
 }
+
+export class PublicBannerQueryDto extends IntersectionType(
+  BannerQueryDto,
+  CustomerPositionQueryDto,
+) {}
 
 export class CreateBannerDto {
   @ApiProperty({ enum: ['WEBSITE', 'APP'] })

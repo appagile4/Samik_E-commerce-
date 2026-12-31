@@ -128,6 +128,14 @@ export class SellerController {
 
   @InternalOnly()
   @Roles(UserRole.SUPER_ADMIN)
+  @Get('stores/internal/locations')
+  @ApiOperation({ summary: 'Internal: position of every open store' })
+  listStoreLocationsInternal() {
+    return this.sellerService.listStoreLocationsInternal();
+  }
+
+  @InternalOnly()
+  @Roles(UserRole.SUPER_ADMIN)
   @Get('stores/internal/lookup')
   @ApiOperation({ summary: 'Internal: owner, location and status of stores' })
   lookupStoresInternal(@Query('ids') ids = '') {
