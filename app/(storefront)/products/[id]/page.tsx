@@ -23,6 +23,7 @@ import { ImageUploadField } from '@/components/ui/ImageUploadField';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { apiRequest, ApiClientError } from '@/lib/api-client';
 import type { ProductItem, ProductVariantItem } from '@/lib/types';
+import { isCustomerRole } from '@/lib/rbac';
 import { formatNpr } from '@/lib/utils';
 
 function ProductDetailContent({ params }: { params: Promise<{ id: string }> }) {
@@ -191,6 +192,10 @@ function ProductDetailContent({ params }: { params: Promise<{ id: string }> }) {
     if (!product) return;
     if (!user) {
       router.push('/auth');
+      return;
+    }
+    if (!isCustomerRole(user.role)) {
+      setFeedback({ type: 'err', text: 'Please sign in with a customer account to shop.' });
       return;
     }
     setAdding(true);
@@ -393,11 +398,29 @@ function ProductDetailContent({ params }: { params: Promise<{ id: string }> }) {
               size="lg"
               onClick={async () => {
                 if (!user) return router.push('/auth');
-                await apiRequest('/wishlist/items', {
-                  method: 'POST',
-                  body: JSON.stringify({ productId: product._id, variantId: selectedVariant?._id }),
-                });
-                setFeedback({ type: 'ok', text: 'Saved to Wishlist.' });
+                if (!isCustomerRole(user.role)) {
+                  setFeedback({
+                    type: 'err',
+                    text: 'Please sign in with a customer account to save items.',
+                  });
+                  return;
+                }
+                try {
+                  await apiRequest('/wishlist/items', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                      productId: product._id,
+                      variantId: selectedVariant?._id,
+                    }),
+                  });
+                  await queryClient.invalidateQueries({ queryKey: ['customer-wishlist'] });
+                  setFeedback({ type: 'ok', text: 'Saved to Wishlist.' });
+                } catch (err) {
+                  setFeedback({
+                    type: 'err',
+                    text: err instanceof ApiClientError ? err.message : 'Unable to save this item',
+                  });
+                }
               }}
             >
               <Heart className="h-4 w-4" />

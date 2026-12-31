@@ -31,11 +31,14 @@ import {
 
 export function RequesterSupportDesk({
   audience,
+  initialTicketId = null,
 }: {
   audience: 'CUSTOMER' | 'SELLER' | 'DELIVERY';
+  /** Ticket opened from a notification link */
+  initialTicketId?: string | null;
 }) {
   const [kbSearch, setKbSearch] = useState('');
-  const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null);
+  const [selectedTicketId, setSelectedTicketId] = useState<string | null>(initialTicketId);
   const [subject, setSubject] = useState('');
   const [category, setCategory] = useState(
     audience === 'SELLER'

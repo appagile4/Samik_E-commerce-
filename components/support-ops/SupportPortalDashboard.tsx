@@ -37,7 +37,7 @@ import { useAppContext } from '@/components/providers/AppProviders';
 import { Badge } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { Card, CardBody, CardHeader } from '@/components/ui/Card';
-import { formatUserFriendlyErrorMessage } from '@/lib/api-client';
+import { downloadCsvReport, formatUserFriendlyErrorMessage } from '@/lib/api-client';
 import {
   extractSupportApiError as extractSupportError,
   type SupportKnowledgeBaseItem,
@@ -674,21 +674,10 @@ export function SupportPortalDashboard({
 
   const handleExportCsv = async () => {
     try {
-      const tokens = window.localStorage.getItem('shopixo_auth_tokens');
-      const parsed = tokens ? (JSON.parse(tokens) as { accessToken?: string }) : null;
-      const base = process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:3000/api/v1';
-      const res = await fetch(`${base}/support-ops/portal/reports/export`, {
-        headers: parsed?.accessToken ? { Authorization: `Bearer ${parsed.accessToken}` } : {},
-      });
-      if (!res.ok) throw new Error('Export unauthorized or unavailable');
-      const csv = await res.text();
-      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `shopixo-${departmentCode.toLowerCase()}-report.csv`;
-      a.click();
-      URL.revokeObjectURL(url);
+      await downloadCsvReport(
+        '/support-ops/portal/reports/export',
+        `samik-${departmentCode.toLowerCase()}-report.csv`,
+      );
     } catch (err) {
       notify(err instanceof Error ? err.message : 'CSV export failed', 'error');
     }

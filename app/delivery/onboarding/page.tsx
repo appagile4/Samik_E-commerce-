@@ -34,6 +34,12 @@ const STEPS = [
   { step: 7, title: 'Policies & Final Submit' },
 ];
 
+interface KycDocument {
+  docType: string;
+  cloudinaryPublicId: string;
+  originalFileName: string;
+}
+
 function DeliveryOnboardingWizardContent() {
   const { user } = useAppContext();
   const profileQuery = useGetMyDeliveryProfileQuery(undefined, { skip: !user });
@@ -50,6 +56,13 @@ function DeliveryOnboardingWizardContent() {
   const savedP = (savedApp.personalInfo || {}) as Record<string, string>;
   const savedL = (savedApp.locationInfo || {}) as Record<string, string>;
   const savedV = (savedApp.vehicleInfo || {}) as Record<string, string>;
+  const savedId = (savedApp.identityInfoEncrypted || {}) as Record<string, string | null>;
+  const savedBank = (savedApp.bankInfoEncrypted || {}) as Record<string, string | null>;
+  const savedWork = (savedApp.workPreferences || {}) as {
+    workType?: 'FULL_TIME' | 'PART_TIME';
+    preferredZones?: string[];
+    maxDistanceKm?: number;
+  };
 
   const step =
     userStep ??
@@ -68,12 +81,13 @@ function DeliveryOnboardingWizardContent() {
   const [dobState, setDateOfBirth] = useState<string | null>(null);
   const [emNameState, setEmergencyName] = useState<string | null>(null);
   const [emPhoneState, setEmergencyPhone] = useState<string | null>(null);
-  const [emergencyRelation, setEmergencyRelation] = useState('Family');
+  const [emRelationState, setEmergencyRelation] = useState<string | null>(null);
 
   const fullName = fullNameState ?? savedP.fullName ?? '';
   const mobile = mobileState ?? savedP.mobile ?? '+97798';
   const dateOfBirth = dobState ?? savedP.dateOfBirth ?? '';
   const emergencyName = emNameState ?? savedP.emergencyName ?? '';
+  const emergencyRelation = emRelationState ?? savedP.emergencyRelation ?? 'Family';
   const emergencyPhone = emPhoneState ?? savedP.emergencyPhone ?? '+97798';
 
   // Step 2
@@ -96,22 +110,38 @@ function DeliveryOnboardingWizardContent() {
   const registrationNumber = regState ?? savedV.registrationNumber ?? '';
 
   // Step 4
-  const [idType, setIdType] = useState('CITIZENSHIP');
+  const [idTypeState, setIdType] = useState<string | null>(null);
   const [idNumber, setIdNumber] = useState('');
-  const [drivingLicenseNumber, setDrivingLicenseNumber] = useState('');
-  const [documents, setDocuments] = useState<Array<{ docType: string; cloudinaryPublicId: string; originalFileName: string }>>([]);
+  const [licenseState, setDrivingLicenseNumber] = useState<string | null>(null);
+  const [newDocuments, setNewDocuments] = useState<KycDocument[]>([]);
+  const idType = idTypeState ?? savedId.idType ?? 'CITIZENSHIP';
+  const drivingLicenseNumber = licenseState ?? savedId.drivingLicenseNumber ?? '';
+  const documents = [
+    ...((savedApp.documents || []) as KycDocument[]).filter(
+      (d) => !newDocuments.some((n) => n.docType === d.docType),
+    ),
+    ...newDocuments,
+  ];
 
   // Step 5
-  const [accountHolderName, setAccountHolderName] = useState('');
-  const [bankName, setBankName] = useState('');
+  const [holderState, setAccountHolderName] = useState<string | null>(null);
+  const [bankState, setBankName] = useState<string | null>(null);
   const [accountNumber, setAccountNumber] = useState('');
-  const [ifscCode, setIfscCode] = useState('');
-  const [upiId, setUpiId] = useState('');
+  const [ifscState, setIfscCode] = useState<string | null>(null);
+  const [upiState, setUpiId] = useState<string | null>(null);
+  const accountHolderName = holderState ?? savedBank.accountHolderName ?? '';
+  const bankName = bankState ?? savedBank.bankName ?? '';
+  const ifscCode = ifscState ?? savedBank.ifscCode ?? '';
+  const upiId = upiState ?? savedBank.upiId ?? '';
 
   // Step 6
-  const [workType, setWorkType] = useState<'FULL_TIME' | 'PART_TIME'>('FULL_TIME');
-  const [preferredZonesText, setPreferredZonesText] = useState('Kathmandu, Lalitpur');
-  const [maxDistanceKm, setMaxDistanceKm] = useState(15);
+  const [workTypeState, setWorkType] = useState<'FULL_TIME' | 'PART_TIME' | null>(null);
+  const [zonesState, setPreferredZonesText] = useState<string | null>(null);
+  const [distanceState, setMaxDistanceKm] = useState<number | null>(null);
+  const workType = workTypeState ?? savedWork.workType ?? 'FULL_TIME';
+  const preferredZonesText =
+    zonesState ?? savedWork.preferredZones?.join(', ') ?? 'Kathmandu, Lalitpur';
+  const maxDistanceKm = distanceState ?? savedWork.maxDistanceKm ?? 15;
 
   // Step 7
   const [agreedTerms, setAgreedTerms] = useState(false);
@@ -149,7 +179,7 @@ function DeliveryOnboardingWizardContent() {
       if (!refId) {
         throw new Error('Unable to process the uploaded document. Please try again.');
       }
-      setDocuments((prev) => [
+      setNewDocuments((prev) => [
         ...prev.filter((d) => d.docType !== docType),
         { docType, cloudinaryPublicId: refId, originalFileName: file.name },
       ]);
@@ -166,10 +196,12 @@ function DeliveryOnboardingWizardContent() {
 
   const handleSaveCurrentStep = async (submitFinal = false) => {
     setFeedback(null);
+    // Each step saves only its own fields; the final submit sends everything
+    const sends = (n: number) => submitFinal || step === n;
     try {
       await saveStep({
         step,
-        personalInfo: {
+        personalInfo: !sends(1) ? undefined : {
           fullName: fullName || user?.fullName,
           mobile: mobile || user?.phone,
           dateOfBirth,
@@ -177,11 +209,11 @@ function DeliveryOnboardingWizardContent() {
           emergencyPhone,
           emergencyRelation,
         },
-        locationInfo: { province, district, municipality, currentAddress, permanentAddress },
-        vehicleInfo: { vehicleType, registrationNumber },
-        identityInfo: { idType, idNumber, drivingLicenseNumber },
-        bankInfo: { accountHolderName, bankName, accountNumber, ifscCode, upiId },
-        workPreferences: {
+        locationInfo: !sends(2) ? undefined : { province, district, municipality, currentAddress, permanentAddress },
+        vehicleInfo: !sends(3) ? undefined : { vehicleType, registrationNumber },
+        identityInfo: !sends(4) ? undefined : { idType, idNumber, drivingLicenseNumber },
+        bankInfo: !sends(5) ? undefined : { accountHolderName, bankName, accountNumber, ifscCode, upiId },
+        workPreferences: !sends(6) ? undefined : {
           workType,
           preferredZones: preferredZonesText
             .split(',')
@@ -189,7 +221,7 @@ function DeliveryOnboardingWizardContent() {
             .filter(Boolean),
           maxDistanceKm,
         },
-        documents,
+        documents: sends(4) ? newDocuments : [],
         acceptedPolicies: agreedTerms
           ? [
               { policyType: 'DELIVERY_PARTNER_AGREEMENT', version: '2026.1' },
@@ -427,7 +459,7 @@ function DeliveryOnboardingWizardContent() {
                       <option value="PASSPORT">Passport</option>
                     </select>
                   </div>
-                  <Input label="Gov ID Number" value={idNumber} onChange={(e) => setIdNumber(e.target.value)} />
+                  <Input label="Gov ID Number" placeholder={savedId.maskedIdNumber ? `Saved: ${savedId.maskedIdNumber}` : undefined} value={idNumber} onChange={(e) => setIdNumber(e.target.value)} />
                   <Input label="Driving License Number" value={drivingLicenseNumber} onChange={(e) => setDrivingLicenseNumber(e.target.value)} />
                 </div>
 
@@ -465,7 +497,7 @@ function DeliveryOnboardingWizardContent() {
               <div className="grid gap-4 sm:grid-cols-2">
                 <Input label="Account Holder Name" value={accountHolderName} onChange={(e) => setAccountHolderName(e.target.value)} />
                 <Input label="Bank Name" value={bankName} onChange={(e) => setBankName(e.target.value)} />
-                <Input label="Bank Account Number (Stored Masked)" value={accountNumber} onChange={(e) => setAccountNumber(e.target.value)} />
+                <Input label="Bank Account Number (Stored Masked)" placeholder={savedBank.maskedAccountNumber ? `Saved: ${savedBank.maskedAccountNumber}` : undefined} value={accountNumber} onChange={(e) => setAccountNumber(e.target.value)} />
                 <Input label="Branch / SWIFT / IFSC Code" value={ifscCode} onChange={(e) => setIfscCode(e.target.value)} />
                 <Input label="UPI / Wallet Payout Handle (Optional)" value={upiId} onChange={(e) => setUpiId(e.target.value)} />
               </div>

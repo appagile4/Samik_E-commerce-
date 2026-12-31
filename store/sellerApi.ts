@@ -382,6 +382,24 @@ export interface SellerReturnRecord {
   };
 }
 
+export interface SellerReplacementRecord {
+  id: string;
+  requestNumber: string;
+  requestType: string;
+  suborderNumber: string | null;
+  productTitle: string | null;
+  variantLabel: string | null;
+  originalVariantId: string;
+  targetVariantId: string;
+  quantity: number;
+  reason: string;
+  status: string;
+  priceDifference: string | number;
+  adjustmentDirection: string;
+  reviewNote?: string | null;
+  updatedAt: string;
+}
+
 export interface SellerShipmentRecord {
   _id: string;
   suborderId: string;
@@ -668,6 +686,8 @@ export const sellerApi = createApi({
         storeImages?: string[];
         landmark?: string;
         street?: string;
+        latitude?: number;
+        longitude?: number;
         isActive?: boolean;
         codAllowed?: boolean;
       }
@@ -838,6 +858,26 @@ export const sellerApi = createApi({
         body,
       }),
       invalidatesTags: ['SellerReturns', 'SellerOrders', 'SellerAnalytics'],
+    }),
+
+    getSellerReplacements: builder.query<SellerReplacementRecord[], void>({
+      query: () => '/orders/seller/replacements',
+      providesTags: ['SellerReturns'],
+    }),
+    reviewSellerReplacement: builder.mutation<
+      SellerReplacementRecord,
+      {
+        replacementId: string;
+        decision: 'APPROVED' | 'REJECTED' | 'COMPLETED';
+        reviewNote: string;
+      }
+    >({
+      query: ({ replacementId, ...body }) => ({
+        url: `/orders/seller/replacements/${replacementId}/review`,
+        method: 'PATCH',
+        body,
+      }),
+      invalidatesTags: ['SellerReturns', 'SellerInventory'],
     }),
 
     getSellerShipments: builder.query<SellerShipmentRecord[], string | void>({
@@ -1082,6 +1122,8 @@ export const {
   useGetSellerAnalyticsQuery,
   useGetSellerReturnsQuery,
   useReviewSellerReturnMutation,
+  useGetSellerReplacementsQuery,
+  useReviewSellerReplacementMutation,
   useGetSellerShipmentsQuery,
   useVerifySellerPickupOtpMutation,
   useGetSellerPackingSettingsQuery,

@@ -76,10 +76,13 @@ function CustomerAuthContent() {
   const [password, setPassword] = useState('');
 
   // OTP flow state
-  const [otpStep, setOtpStep] = useState<'REQUEST' | 'VERIFY' | 'COMPLETE_REG'>('REQUEST');
+  const [otpStep, setOtpStep] = useState<
+    'REQUEST' | 'VERIFY' | 'COMPLETE_REG' | 'NEW_PASSWORD'
+  >('REQUEST');
   const [otpCode, setOtpCode] = useState('');
   const [resendSeconds, setResendSeconds] = useState(0);
   const [registrationToken, setRegistrationToken] = useState('');
+  const [resetToken, setResetToken] = useState('');
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('+977');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -117,6 +120,78 @@ function CustomerAuthContent() {
     [clearSession],
   );
 
+  const openEmailTab = (tab: 'PASSWORD' | 'OTP' | 'FORGOT') => {
+    if (tab !== emailTab && (tab === 'FORGOT' || emailTab === 'FORGOT')) {
+      setOtpStep('REQUEST');
+      setOtpCode('');
+      setResendSeconds(0);
+      setPassword('');
+      setConfirmPassword('');
+      setInfoMsg(null);
+    }
+    setEmailTab(tab);
+    setErrorMsg(null);
+  };
+
+  const handleVerifyResetCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoading(true);
+    setErrorMsg(null);
+    try {
+      const res = await apiRequest<{ resetToken?: string }>('/auth/email/otp/verify', {
+        method: 'POST',
+        skipAuth: true,
+        body: JSON.stringify({
+          email: email.trim(),
+          otp: otpCode.trim(),
+          purpose: 'PASSWORD_RESET',
+        }),
+      });
+      if (!res.resetToken) {
+        setErrorMsg('Verification could not be completed. Please request a new code.');
+        return;
+      }
+      setResetToken(res.resetToken);
+      setOtpStep('NEW_PASSWORD');
+      setInfoMsg('Code verified. Please choose a new password.');
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiClientError ? err.message : 'The verification code is incorrect or expired.',
+      );
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,64}$/.test(password)) {
+      setErrorMsg(
+        'Password must be 8–64 characters and include uppercase, lowercase, a number, and a special character.',
+      );
+      return;
+    }
+    if (password !== confirmPassword) {
+      setErrorMsg('Password and confirmation password do not match.');
+      return;
+    }
+    setLoading(true);
+    setErrorMsg(null);
+    try {
+      await apiRequest('/auth/password/reset', {
+        method: 'POST',
+        skipAuth: true,
+        body: JSON.stringify({ resetToken, password, confirmPassword }),
+      });
+      openEmailTab('PASSWORD');
+      setInfoMsg('Your password has been changed. Please sign in with the new password.');
+    } catch (err) {
+      setErrorMsg(err instanceof ApiClientError ? err.message : 'Unable to reset your password.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handlePasswordLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
@@ -146,7 +221,9 @@ function CustomerAuthContent() {
     setErrorMsg(null);
     setInfoMsg(null);
     try {
-      await apiRequest<{ message?: string }>('/auth/email/otp/request', {
+      const path =
+        purpose === 'PASSWORD_RESET' ? '/auth/password/forgot' : '/auth/email/otp/request';
+      await apiRequest<{ message?: string }>(path, {
         method: 'POST',
         skipAuth: true,
         body: JSON.stringify({ email, purpose }),
@@ -473,10 +550,7 @@ function CustomerAuthContent() {
                 <div className="flex rounded-md border border-[var(--border-hairline)] p-0.5">
                   <button
                     type="button"
-                    onClick={() => {
-                      setEmailTab('PASSWORD');
-                      setErrorMsg(null);
-                    }}
+                    onClick={() => openEmailTab('PASSWORD')}
                     className={`rounded px-3 py-1.5 text-xs font-semibold ${
                       emailTab === 'PASSWORD'
                         ? 'bg-[var(--ink-primary)] text-white'
@@ -487,10 +561,7 @@ function CustomerAuthContent() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      setEmailTab('OTP');
-                      setErrorMsg(null);
-                    }}
+                    onClick={() => openEmailTab('OTP')}
                     className={`rounded px-3 py-1.5 text-xs font-semibold ${
                       emailTab === 'OTP'
                         ? 'bg-[var(--ink-primary)] text-white'
@@ -528,7 +599,14 @@ function CustomerAuthContent() {
                     placeholder="Enter your password"
                     required
                   />
-                  <div className="flex justify-end">
+                  <div className="flex justify-between gap-3">
+                    <button
+                      type="button"
+                      onClick={() => openEmailTab('FORGOT')}
+                      className="text-xs font-medium text-[var(--brand-crimson)] hover:underline"
+                    >
+                      Forgot password?
+                    </button>
                     <button
                       type="button"
                       onClick={() => {
@@ -543,6 +621,85 @@ function CustomerAuthContent() {
                   <Button type="submit" variant="accent" fullWidth loading={loading}>
                     <KeyRound className="h-4 w-4" />
                     Sign In with Password
+                  </Button>
+                </form>
+              )}
+
+              {emailTab === 'FORGOT' && otpStep === 'REQUEST' && (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void handleRequestOtp('PASSWORD_RESET');
+                  }}
+                  className="space-y-3.5"
+                >
+                  <p className="text-xs text-[var(--ink-secondary)]">
+                    Enter your account email and we will send a code to set a new password.
+                  </p>
+                  <Input
+                    label="Email Address"
+                    type="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="you@example.com.np"
+                    required
+                  />
+                  <Button type="submit" fullWidth loading={loading}>
+                    Send Reset Code
+                  </Button>
+                </form>
+              )}
+
+              {emailTab === 'FORGOT' && otpStep === 'VERIFY' && (
+                <form onSubmit={handleVerifyResetCode} className="space-y-3.5">
+                  <Input
+                    label="6-Digit Reset Code"
+                    inputMode="numeric"
+                    value={otpCode}
+                    onChange={(e) => setOtpCode(e.target.value)}
+                    maxLength={6}
+                    placeholder="123456"
+                    required
+                  />
+                  <div className="flex justify-end text-xs">
+                    <button
+                      type="button"
+                      disabled={resendSeconds > 0 || loading}
+                      onClick={() => void handleRequestOtp('PASSWORD_RESET')}
+                      className="font-semibold text-[var(--brand-crimson)] disabled:opacity-40"
+                    >
+                      {resendSeconds > 0 ? `Resend available in ${resendSeconds}s` : 'Resend code'}
+                    </button>
+                  </div>
+                  <Button type="submit" fullWidth loading={loading}>
+                    Verify Code
+                  </Button>
+                </form>
+              )}
+
+              {emailTab === 'FORGOT' && otpStep === 'NEW_PASSWORD' && (
+                <form onSubmit={handleResetPassword} className="space-y-3.5">
+                  <Input
+                    label="New Password"
+                    type="password"
+                    enablePasswordToggle
+                    autoComplete="new-password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    hint="8–64 characters with uppercase, lowercase, a number and a special character."
+                    required
+                  />
+                  <Input
+                    label="Confirm New Password"
+                    type="password"
+                    enablePasswordToggle
+                    autoComplete="new-password"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    required
+                  />
+                  <Button type="submit" fullWidth loading={loading}>
+                    Save New Password
                   </Button>
                 </form>
               )}

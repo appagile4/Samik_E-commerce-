@@ -33,7 +33,7 @@ import { Card, CardBody, CardHeader } from '@/components/ui/Card';
 import { DataTable } from '@/components/ui/DataTable';
 import { Input } from '@/components/ui/Input';
 import { PaginationBar } from '@/components/ui/PaginationBar';
-import { getStoredTokens } from '@/lib/api-client';
+import { downloadCsvReport } from '@/lib/api-client';
 import {
   useApproveAdminCampaignMutation,
   useArchiveAdminNotificationTemplateMutation,
@@ -395,28 +395,14 @@ export function AdminNotificationManagementSection({
 
   const handleExportDeliveriesCsv = async (campaignId: string) => {
     try {
-      const apiBase =
-        process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:3000/api/v1';
-      const tokens = getStoredTokens();
-      const resp = await fetch(
-        `${apiBase}/admin/notifications/campaigns/${campaignId}/deliveries/export`,
-        {
-          headers: tokens?.accessToken
-            ? { Authorization: `Bearer ${tokens.accessToken}` }
-            : {},
-        },
+      await downloadCsvReport(
+        `/admin/notifications/campaigns/${campaignId}/deliveries/export`,
+        `samik-campaign-${campaignId}-deliveries.csv`,
       );
-      const raw = await resp.json();
-      const csvText = raw?.data?.csv || raw?.csv || '';
-      const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `shopixo-campaign-${campaignId}-deliveries.csv`;
-      a.click();
-      URL.revokeObjectURL(url);
-    } catch {
-      setErrBanner('Failed to download delivery report CSV.');
+    } catch (err) {
+      setErrBanner(
+        err instanceof Error ? err.message : 'Failed to download delivery report CSV.',
+      );
     }
   };
 

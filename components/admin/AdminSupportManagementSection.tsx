@@ -44,6 +44,7 @@ import {
   useUpsertAdminSupportDepartmentMutation,
   useUpsertAdminSupportRoleMutation,
 } from '@/store/supportOpsApi';
+import { downloadCsvReport } from '@/lib/api-client';
 
 function generateSupportPassword(length = 12): string {
   const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -272,20 +273,14 @@ export function AdminSupportManagementSection() {
   };
 
   const handleDownloadCsv = async () => {
-    const tokens = window.localStorage.getItem('shopixo_auth_tokens');
-    const parsed = tokens ? (JSON.parse(tokens) as { accessToken?: string }) : null;
-    const base = process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:3000/api/v1';
-    const res = await fetch(`${base}/support-ops/admin/tickets/export/csv?departmentCode=${deptFilter}`, {
-      headers: parsed?.accessToken ? { Authorization: `Bearer ${parsed.accessToken}` } : {},
-    });
-    if (!res.ok) return;
-    const csv = await res.text();
-    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' }));
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `shopixo-support-tickets-${deptFilter.toLowerCase()}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    try {
+      await downloadCsvReport(
+        `/support-ops/admin/tickets/export/csv?departmentCode=${encodeURIComponent(deptFilter)}`,
+        `samik-support-tickets-${deptFilter.toLowerCase()}.csv`,
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'CSV export failed');
+    }
   };
 
   const ov = overviewQuery.data;

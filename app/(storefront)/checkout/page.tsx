@@ -84,21 +84,34 @@ function CheckoutPageContent() {
     enabled: Boolean(user),
   });
 
-  const quoteQuery = useQuery({
-    queryKey: ['checkout-quote', user?.id, quoteLat, quoteLng, quoteDistrict, appliedCoupon, paymentMethod],
-    queryFn: () =>
-      apiRequest<CheckoutQuoteResponse>('/checkout/quote', {
-        method: 'POST',
-        body: JSON.stringify({
-          customerLat: Number(quoteLat),
-          customerLng: Number(quoteLng),
-          deliveryZone: quoteDistrict,
-          couponCode: appliedCoupon || undefined,
-          paymentMethod: paymentMethod === 'COD' ? 'ESEWA' : paymentMethod,
-        }),
+  const fetchQuote = (method: string) =>
+    apiRequest<CheckoutQuoteResponse>('/checkout/quote', {
+      method: 'POST',
+      body: JSON.stringify({
+        customerLat: Number(quoteLat),
+        customerLng: Number(quoteLng),
+        deliveryZone: quoteDistrict,
+        couponCode: appliedCoupon || undefined,
+        paymentMethod: method,
       }),
+    });
+  const quoteKey = ['checkout-quote', user?.id, quoteLat, quoteLng, quoteDistrict, appliedCoupon];
+
+  // The server refuses a COD quote when COD is not allowed, so the first quote is an online one. It
+  // says whether COD is possible; only then is the COD price (with its fee) asked for.
+  const isCod = paymentMethod === 'COD';
+  const onlineQuoteQuery = useQuery({
+    queryKey: [...quoteKey, isCod ? 'ESEWA' : paymentMethod],
+    queryFn: () => fetchQuote(isCod ? 'ESEWA' : paymentMethod),
     enabled: Boolean(user),
   });
+  const codAllowed = onlineQuoteQuery.data?.codEligibility.codEligible ?? false;
+  const codQuoteQuery = useQuery({
+    queryKey: [...quoteKey, 'COD'],
+    queryFn: () => fetchQuote('COD'),
+    enabled: Boolean(user) && isCod && codAllowed,
+  });
+  const quoteQuery = isCod && codAllowed ? codQuoteQuery : onlineQuoteQuery;
 
   if (!user) {
     return (
@@ -114,7 +127,6 @@ function CheckoutPageContent() {
   }
 
   const quote = quoteQuery.data;
-  const codAllowed = quote?.codEligibility.codEligible ?? false;
 
   const handlePlaceOrder = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -361,6 +373,18 @@ function CheckoutPageContent() {
               >
                 Apply
               </Button>
+              {appliedCoupon && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  onClick={() => {
+                    setCouponCode('');
+                    setAppliedCoupon('');
+                  }}
+                >
+                  Remove
+                </Button>
+              )}
             </CardBody>
           </Card>
 
@@ -374,11 +398,24 @@ function CheckoutPageContent() {
               {quoteQuery.isLoading ? (
                 <Skeleton className="h-44 w-full" />
               ) : quoteQuery.isError ? (
-                <ErrorState
-                  title="Quote unavailable"
-                  message={(quoteQuery.error as Error).message}
-                  onRetry={() => void quoteQuery.refetch()}
-                />
+                <div className="space-y-3">
+                  <ErrorState
+                    title={appliedCoupon ? `Could not apply ${appliedCoupon}` : 'Quote unavailable'}
+                    message={(quoteQuery.error as Error).message}
+                    onRetry={() => void quoteQuery.refetch()}
+                  />
+                  {quoteQuery.error instanceof ApiClientError &&
+                    quoteQuery.error.errorCode === 'CART_ITEM_UNAVAILABLE' && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        fullWidth
+                        onClick={() => router.push('/cart')}
+                      >
+                        Go to Cart
+                      </Button>
+                    )}
+                </div>
               ) : quote ? (
                 <>
                   <div className="space-y-2 text-xs">
@@ -437,7 +474,14 @@ function CheckoutPageContent() {
                     </span>
                   </div>
 
-                  <Button variant="accent" type="submit" fullWidth size="lg" loading={placing}>
+                  <Button
+                    variant="accent"
+                    type="submit"
+                    fullWidth
+                    size="lg"
+                    loading={placing}
+                    disabled={isCod && !codAllowed}
+                  >
                     <Truck className="h-4 w-4" />
                     Place Order ({paymentMethod})
                   </Button>

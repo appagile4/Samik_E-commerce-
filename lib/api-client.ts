@@ -170,6 +170,8 @@ export class ApiClientError extends Error {
 }
 
 const TOKEN_STORAGE_KEY = 'shopixo_auth_tokens';
+/** Fired when the server ends the session, so the page stops showing a signed-in user. */
+export const SESSION_EXPIRED_EVENT = 'shopixo-session-expired';
 
 export interface StoredTokens {
   accessToken: string;
@@ -247,7 +249,7 @@ export async function refreshAuthSession<TUser = unknown>(rejectedAccessToken?: 
           if (latest && latest.refreshToken !== current.refreshToken) return latest;
           setStoredTokens(null);
           if (typeof window !== 'undefined') {
-            window.localStorage.removeItem('shopixo_auth_user');
+            window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
           }
         }
         return null;
@@ -286,9 +288,33 @@ async function refreshSessionTokens(rejectedAccessToken?: string): Promise<Store
   return refreshed ? { accessToken: refreshed.accessToken, refreshToken: refreshed.refreshToken } : null;
 }
 
+/** Downloads a CSV report through the normal signed-in request, so an old token is renewed first. */
+export async function downloadCsvReport(path: string, fileName: string): Promise<void> {
+  const result = await apiRequest<unknown>(path, { rawTextOnSuccess: true });
+  let csv = String(result ?? '');
+  if (csv.trimStart().startsWith('{')) {
+    const body = JSON.parse(csv) as { data?: string | { csv?: string }; csv?: string };
+    csv =
+      typeof body.data === 'string' ? body.data : (body.data?.csv ?? body.csv ?? '');
+  }
+  if (!csv.trim()) {
+    throw new ApiClientError('There is nothing to export yet.', 404, 'EMPTY_REPORT');
+  }
+  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = fileName;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
 export async function apiRequest<T>(
   path: string,
-  options: RequestInit & { skipAuth?: boolean; retryOn401?: boolean } = {},
+  options: RequestInit & {
+    skipAuth?: boolean;
+    retryOn401?: boolean;
+    rawTextOnSuccess?: boolean;
+  } = {},
 ): Promise<T> {
   const tokens = options.skipAuth ? null : getStoredTokens();
   const headers = new Headers(options.headers);
@@ -369,6 +395,8 @@ export async function apiRequest<T>(
       /We are having trouble reaching our servers/i.test(msg);
     throw new ApiClientError(msg, response.status, code, errs, isConnectivityFailure);
   }
+
+  if (options.rawTextOnSuccess) return rawText as T;
 
   if (parsed && typeof parsed === 'object' && 'data' in parsed && 'success' in parsed) {
     return parsed.data as T;

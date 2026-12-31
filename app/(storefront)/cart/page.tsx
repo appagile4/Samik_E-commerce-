@@ -1,9 +1,9 @@
 'use client';
 
-import React from 'react';
+import React, { useState } from 'react';
 import Link from 'next/link';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowRight, ShoppingBag, Store, Trash2 } from 'lucide-react';
+import { ArrowRight, Minus, Plus, ShoppingBag, Store, Trash2 } from 'lucide-react';
 import { RoleRouteGuard } from '@/components/auth/RoleRouteGuard';
 import { useAppContext } from '@/components/providers/AppProviders';
 import { Badge } from '@/components/ui/Badge';
@@ -12,13 +12,43 @@ import { Card, CardBody, CardHeader } from '@/components/ui/Card';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { ErrorState } from '@/components/ui/ErrorState';
 import { Skeleton } from '@/components/ui/Skeleton';
-import { apiRequest } from '@/lib/api-client';
-import type { CartResponse } from '@/lib/types';
+import { ApiClientError, apiRequest } from '@/lib/api-client';
+import type { CartGroupItem, CartResponse } from '@/lib/types';
 import { formatNpr } from '@/lib/utils';
 
 function CartPageContent() {
   const { user } = useAppContext();
   const queryClient = useQueryClient();
+
+  const [busy, setBusy] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const changeCart = async (path: string, init: RequestInit) => {
+    setBusy(true);
+    setActionError(null);
+    try {
+      await apiRequest(path, init);
+    } catch (err) {
+      setActionError(
+        err instanceof ApiClientError ? err.message : 'Unable to update your cart right now.',
+      );
+    } finally {
+      await queryClient.invalidateQueries({ queryKey: ['cart'] });
+      setBusy(false);
+    }
+  };
+
+  const setQuantity = (item: CartGroupItem, quantity: number) =>
+    changeCart(`/cart/items/${encodeURIComponent(item.variantId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ quantity, storeId: item.storeId }),
+    });
+
+  const removeItem = (item: CartGroupItem) =>
+    changeCart(
+      `/cart/items/${encodeURIComponent(item.variantId)}?storeId=${encodeURIComponent(item.storeId)}`,
+      { method: 'DELETE' },
+    );
 
   const cartQuery = useQuery({
     queryKey: ['cart', user?.id],
@@ -42,9 +72,10 @@ function CartPageContent() {
 
   const groups = cartQuery.data?.vendorGroups ?? [];
   const subtotal = groups.reduce(
-    (sum, g) => sum + g.items.reduce((s, i) => s + i.unitSellingPrice * i.quantity, 0),
+    (sum, g) => sum + g.items.reduce((s, i) => s + (i.unavailable ? 0 : i.unitSellingPrice * i.quantity), 0),
     0,
   );
+  const hasUnavailable = groups.some((g) => g.items.some((i) => i.unavailable));
 
   return (
     <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6 space-y-6">
@@ -59,16 +90,16 @@ function CartPageContent() {
           <Button
             variant="ghost"
             size="sm"
-            onClick={async () => {
-              await apiRequest('/cart', { method: 'DELETE' });
-              await queryClient.invalidateQueries({ queryKey: ['cart'] });
-            }}
+            disabled={busy}
+            onClick={() => void changeCart('/cart', { method: 'DELETE' })}
           >
             <Trash2 className="h-3.5 w-3.5" />
             Clear Cart
           </Button>
         )}
       </div>
+
+      {actionError && <ErrorState title="Could not update cart" message={actionError} />}
 
       {cartQuery.isLoading ? (
         <Skeleton className="h-56 w-full" />
@@ -112,12 +143,55 @@ function CartPageContent() {
                           {item.productTitle}
                         </p>
                         <p className="text-xs text-[var(--ink-secondary)]">
-                          {item.variantLabel} · SKU {item.sku} · Qty {item.quantity}
+                          {item.variantLabel} · SKU {item.sku}
                         </p>
+                        {item.unavailable && (
+                          <p className="mt-1 text-xs font-semibold text-[#b91c1c]">
+                            No longer available. Please remove it to check out.
+                          </p>
+                        )}
                       </div>
-                      <span className="text-sm font-bold tabular-nums">
-                        {formatNpr(item.unitSellingPrice * item.quantity)}
-                      </span>
+                      <div className="flex shrink-0 items-center gap-3">
+                        {!item.unavailable && (
+                          <div className="flex items-center rounded-md border border-[var(--border-hairline)]">
+                            <button
+                              type="button"
+                              aria-label={`Reduce quantity of ${item.productTitle}`}
+                              disabled={busy || item.quantity <= 1}
+                              onClick={() => void setQuantity(item, item.quantity - 1)}
+                              className="p-2 disabled:opacity-40"
+                            >
+                              <Minus className="h-3.5 w-3.5" />
+                            </button>
+                            <span className="min-w-6 text-center text-sm font-semibold tabular-nums">
+                              {item.quantity}
+                            </span>
+                            <button
+                              type="button"
+                              aria-label={`Increase quantity of ${item.productTitle}`}
+                              disabled={busy}
+                              onClick={() => void setQuantity(item, item.quantity + 1)}
+                              className="p-2 disabled:opacity-40"
+                            >
+                              <Plus className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        )}
+                        <span className="text-sm font-bold tabular-nums">
+                          {item.unavailable
+                            ? '—'
+                            : formatNpr(item.unitSellingPrice * item.quantity)}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label={`Remove ${item.productTitle} from cart`}
+                          disabled={busy}
+                          onClick={() => void removeItem(item)}
+                          className="p-2 text-[#b91c1c] disabled:opacity-40"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </CardBody>
@@ -136,12 +210,18 @@ function CartPageContent() {
                 <span>Fulfilment Shipments</span>
                 <span>{groups.length} vendor suborder(s)</span>
               </div>
-              <Link href="/checkout" className="block pt-2">
-                <Button variant="accent" fullWidth size="lg">
-                  Proceed to Checkout
-                  <ArrowRight className="h-4 w-4" />
-                </Button>
-              </Link>
+              {hasUnavailable ? (
+                <p className="pt-2 text-xs font-semibold text-[#b91c1c]">
+                  Remove the items that are no longer available to continue.
+                </p>
+              ) : (
+                <Link href="/checkout" className="block pt-2">
+                  <Button variant="accent" fullWidth size="lg">
+                    Proceed to Checkout
+                    <ArrowRight className="h-4 w-4" />
+                  </Button>
+                </Link>
+              )}
             </CardBody>
           </Card>
         </div>

@@ -244,6 +244,7 @@ function OrdersContent() {
   const [refundPreference, setRefundPreference] = useState<'ORIGINAL_METHOD' | 'WALLET'>('ORIGINAL_METHOD');
   const [targetVariantId, setTargetVariantId] = useState('');
   const [returnFeedback, setReturnFeedback] = useState<string | null>(null);
+  const [cancellingId, setCancellingId] = useState<string | null>(null);
 
   const ordersQuery = useQuery({
     queryKey: ['orders', user?.id],
@@ -437,15 +438,30 @@ function OrdersContent() {
                               <Button
                                 variant="outline"
                                 size="sm"
+                                loading={cancellingId === sub.id}
+                                disabled={cancellingId !== null}
                                 onClick={async () => {
-                                  await apiRequest(`/orders/${order.id}/cancel`, {
-                                    method: 'POST',
-                                    body: JSON.stringify({
-                                      suborderId: sub.id,
-                                      reason: 'Cancelled by customer',
-                                    }),
-                                  });
-                                  await queryClient.invalidateQueries({ queryKey: ['orders'] });
+                                  setCancellingId(sub.id);
+                                  setReturnFeedback(null);
+                                  try {
+                                    await apiRequest(`/orders/${order.id}/cancel`, {
+                                      method: 'POST',
+                                      body: JSON.stringify({
+                                        suborderId: sub.id,
+                                        reason: 'Cancelled by customer',
+                                      }),
+                                    });
+                                    setReturnFeedback('Your order has been cancelled.');
+                                  } catch (err) {
+                                    setReturnFeedback(
+                                      err instanceof ApiClientError
+                                        ? err.message
+                                        : 'Unable to cancel this order right now. Please try again.',
+                                    );
+                                  } finally {
+                                    setCancellingId(null);
+                                    await queryClient.invalidateQueries({ queryKey: ['orders'] });
+                                  }
                                 }}
                               >
                                 Cancel Order

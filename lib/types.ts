@@ -1,16 +1,28 @@
 export type UserRole =
   | 'SUPER_ADMIN'
+  | 'STAFF_ADMIN'
   | 'OPERATIONS_ADMIN'
   | 'FINANCE_ADMIN'
+  | 'FINANCE_MANAGER'
+  | 'FINANCE_EXECUTIVE'
   | 'VENDOR_VERIFICATION_ADMIN'
   | 'PRODUCT_MODERATION_ADMIN'
   | 'DELIVERY_OPS_ADMIN'
+  | 'DELIVERY_OPS_MANAGER'
+  | 'DELIVERY_SUPPORT_EXECUTIVE'
+  | 'RETURN_MANAGER'
+  | 'WAREHOUSE_MANAGER'
+  | 'WAREHOUSE_STAFF'
+  | 'ADVERTISEMENT_MANAGER'
   | 'SUPPORT_MANAGER'
   | 'SUPPORT_AGENT'
+  | 'CUSTOMER_SUPPORT'
+  | 'SELLER_SUPPORT'
   | 'MARKETING_ADMIN'
   | 'VENDOR'
   | 'DELIVERY_PARTNER'
-  | 'CUSTOMER';
+  | 'CUSTOMER'
+  | 'BLOGGER';
 
 export interface AuthUser {
   id: string;
@@ -145,6 +157,8 @@ export interface CartGroupItem {
   unitSellingPrice: number;
   storeLat: number;
   storeLng: number;
+  /** The shop no longer sells this item; it must be removed before checkout */
+  unavailable?: boolean;
 }
 
 export interface CartResponse {

@@ -79,9 +79,7 @@ self.addEventListener('notificationclick', (event) => {
             if ('focus' in client) {
               await client.focus();
             }
-            if ('navigate' in client) {
-              await client.navigate(targetFullUrl);
-            }
+            // The open page moves itself on this message; reloading it first would lose the message
             client.postMessage({
               type: 'SHOPIXO_NOTIFICATION_CLICK',
               notificationId: meta.notificationId,

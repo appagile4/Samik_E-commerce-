@@ -24,6 +24,12 @@ export default function DeliveryPartnerRegisterPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,64}$/.test(password)) {
+      setErrMsg(
+        'Password must be 8–64 characters and include uppercase, lowercase, a number, and a special character.',
+      );
+      return;
+    }
     setBusy(true);
     setErrMsg(null);
     try {
@@ -100,7 +106,10 @@ export default function DeliveryPartnerRegisterPage() {
                 label="Password"
                 type="password"
                 minLength={8}
-                placeholder="At least 8 characters"
+                maxLength={64}
+                enablePasswordToggle
+                placeholder="8–64 characters"
+                hint="Use uppercase, lowercase, a number and a special character."
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 required

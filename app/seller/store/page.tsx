@@ -5,6 +5,11 @@ import { Clock, MapPin, Plus, Store, Warehouse } from 'lucide-react';
 import { useAppContext } from '@/components/providers/AppProviders';
 import { SellerPortalShell } from '@/components/seller/SellerPortalShell';
 import { SellerStatusBadge, extractRtkError } from '@/components/seller/SellerUiHelpers';
+import {
+  ShopLocationPicker,
+  parseShopLocation,
+  type ShopLocation,
+} from '@/components/seller/ShopLocationPicker';
 import { Button } from '@/components/ui/Button';
 import { ImageUploadField } from '@/components/ui/ImageUploadField';
 import { Input } from '@/components/ui/Input';
@@ -51,6 +56,11 @@ export default function SellerStorePage() {
   const [street, setStreet] = useState('');
   const [landmark, setLandmark] = useState('');
   const [bannerUrl, setBannerUrl] = useState('');
+  const [location, setLocation] = useState<ShopLocation>({ latitude: '', longitude: '' });
+  const [branchLocation, setBranchLocation] = useState<ShopLocation>({
+    latitude: '',
+    longitude: '',
+  });
   const [isActive, setIsActive] = useState(true);
   const [codAllowed, setCodAllowed] = useState(true);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -65,8 +75,6 @@ export default function SellerStorePage() {
     wardNumber: 1,
     street: '',
     landmark: '',
-    latitude: 27.7172,
-    longitude: 85.324,
   });
 
   const [whModalOpen, setWhModalOpen] = useState(false);
@@ -92,6 +100,10 @@ export default function SellerStorePage() {
       setStreet(primaryStore.street || '');
       setLandmark(primaryStore.landmark || '');
       setBannerUrl(primaryStore.storeImages?.[0] || '');
+      setLocation({
+        latitude: String(primaryStore.latitude ?? ''),
+        longitude: String(primaryStore.longitude ?? ''),
+      });
       setIsActive(primaryStore.isActive ?? true);
       setCodAllowed(vendor?.codAllowed ?? true);
     }, 0);
@@ -102,6 +114,16 @@ export default function SellerStorePage() {
     e.preventDefault();
     setFeedback(null);
     setErrMsg(null);
+    const position = parseShopLocation(location);
+    if (typeof position === 'string') {
+      setErrMsg(position);
+      return;
+    }
+    // Sent only when changed, so saving other settings never moves the shop
+    const moved =
+      position &&
+      (position.latitude !== primaryStore?.latitude ||
+        position.longitude !== primaryStore?.longitude);
     try {
       await updateStore({
         storeId: primaryStore?._id,
@@ -110,6 +132,7 @@ export default function SellerStorePage() {
         closingTime,
         street: street.trim(),
         landmark: landmark.trim(),
+        ...(moved ? position : {}),
         storeImages: bannerUrl ? [bannerUrl] : primaryStore?.storeImages,
         isActive,
         codAllowed,
@@ -123,18 +146,23 @@ export default function SellerStorePage() {
   const handleCreateBranch = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrMsg(null);
+    const position = parseShopLocation(branchLocation);
+    if (typeof position === 'string') {
+      setErrMsg(position);
+      return;
+    }
     try {
       await createBranch({
         ...branchForm,
         wardNumber: Number(branchForm.wardNumber),
-        latitude: Number(branchForm.latitude),
-        longitude: Number(branchForm.longitude),
+        ...(position ?? {}),
         openingTime: '08:00',
         closingTime: '21:00',
         weeklyClosingDays: [],
         isPrimaryBranch: false,
       }).unwrap();
       setBranchModalOpen(false);
+      setBranchLocation({ latitude: '', longitude: '' });
       setFeedback('New store branch created successfully.');
     } catch (err) {
       setErrMsg(extractRtkError(err, 'Failed to add branch'));
@@ -229,6 +257,12 @@ export default function SellerStorePage() {
               value={landmark}
               onChange={(e) => setLandmark(e.target.value)}
               placeholder="e.g. Opposite Durbar Marg gate"
+            />
+
+            <ShopLocationPicker
+              value={location}
+              onChange={setLocation}
+              hint="Delivery fees, distance limits and rider pickup use this position. Stand at your shop and press the button."
             />
 
             <ImageUploadField
@@ -436,6 +470,16 @@ export default function SellerStorePage() {
             value={branchForm.street}
             onChange={(e) => setBranchForm((p) => ({ ...p, street: e.target.value }))}
           />
+          <ShopLocationPicker
+            value={branchLocation}
+            onChange={setBranchLocation}
+            hint="Left empty, the centre of the district is used."
+          />
+          {errMsg && (
+            <p role="alert" className="text-xs font-semibold text-[#B91C1C]">
+              {errMsg}
+            </p>
+          )}
           <Button type="submit" fullWidth loading={creatingBranch}>
             Create Store Branch
           </Button>

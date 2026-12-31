@@ -12,6 +12,7 @@ import {
   formatUserFriendlyErrorMessage,
   getStoredTokens,
   refreshAuthSession,
+  SESSION_EXPIRED_EVENT,
   setStoredTokens,
 } from '@/lib/api-client';
 import { resolveSafeNotificationRoute } from '@/lib/firebase/config';
@@ -127,17 +128,26 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
   }, [foregroundBanner]);
 
   const clearSession = useCallback(() => {
+    // A guest has nothing to sign out of, so their saved items stay
+    const wasSignedIn =
+      typeof window !== 'undefined' &&
+      Boolean(getStoredTokens() || window.localStorage.getItem(USER_STORAGE_KEY));
     setStoredTokens(null);
     if (typeof window !== 'undefined') {
       window.localStorage.removeItem(USER_STORAGE_KEY);
     }
-    clearSessionWishlistStorage();
+    if (wasSignedIn) clearSessionWishlistStorage();
     setNotifications([]);
     setForegroundBanner(null);
     setUser(null);
     queryClient.clear();
     dispatch(sellerApi.util.resetApiState());
   }, [dispatch, queryClient]);
+
+  useEffect(() => {
+    window.addEventListener(SESSION_EXPIRED_EVENT, clearSession);
+    return () => window.removeEventListener(SESSION_EXPIRED_EVENT, clearSession);
+  }, [clearSession]);
 
   const refreshUser = useCallback(async () => {
     const tokens = getStoredTokens();

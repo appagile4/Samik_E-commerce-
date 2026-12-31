@@ -7,7 +7,7 @@ import type { ProductItem } from './types';
 
 const LEGACY_WISHLIST_KEY = 'shopixo_wishlist_items';
 const GUEST_WISHLIST_KEY = 'shopixo_wishlist_guest';
-const USER_STORAGE_KEY = 'shopixo_user';
+const USER_STORAGE_KEY = 'shopixo_auth_user';
 export const WISHLIST_EVENT = 'shopixo-wishlist-updated';
 const EMPTY_LIST: ProductItem[] = [];
 
@@ -95,7 +95,27 @@ interface ServerWishlistResponse {
   items?: Array<{ productId: string; variantId?: string; addedAt?: string }>;
 }
 
+/** Items saved before signing in move to the account; any that fail stay for the next try. */
+async function moveGuestItemsToAccount(): Promise<void> {
+  const guestItems = readStoredList(GUEST_WISHLIST_KEY);
+  if (guestItems.length === 0) return;
+  const results = await Promise.allSettled(
+    guestItems.map((item) =>
+      apiRequest('/wishlist/items', {
+        method: 'POST',
+        body: JSON.stringify({ productId: item._id }),
+      }),
+    ),
+  );
+  writeStoredList(
+    GUEST_WISHLIST_KEY,
+    guestItems.filter((_, index) => results[index].status === 'rejected'),
+  );
+  window.dispatchEvent(new Event(WISHLIST_EVENT));
+}
+
 async function fetchHydratedUserWishlist(userId: string): Promise<ProductItem[]> {
+  await moveGuestItemsToAccount();
   const storageKey = getUserWishlistKey(userId);
   const cachedById = new Map(readStoredList(storageKey).map((p) => [p._id, p]));
 
@@ -145,6 +165,8 @@ export function useWishlist(isAuthenticated: boolean) {
     queryFn: () => fetchHydratedUserWishlist(userId!),
     enabled: Boolean(isAuthenticated && userId),
     staleTime: 60_000,
+    // The copy saved in the browser shows at once, then the account's real list replaces it
+    initialDataUpdatedAt: 0,
     initialData: () => {
       if (!isAuthenticated || !userId) return undefined;
       const local = readStoredList(getUserWishlistKey(userId));

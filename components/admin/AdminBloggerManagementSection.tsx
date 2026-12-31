@@ -35,6 +35,7 @@ import {
   useUpsertAdminBlogCategoryMutation,
   useUpsertAdminBloggerRoleMutation,
 } from '@/store/blogApi';
+import { downloadCsvReport } from '@/lib/api-client';
 
 type SubTab =
   | 'OVERVIEW'
@@ -162,20 +163,11 @@ export function AdminBloggerManagementSection() {
   };
 
   const handleExportCsv = async () => {
-    const tokens = window.localStorage.getItem('shopixo_auth_tokens');
-    const parsed = tokens ? (JSON.parse(tokens) as { accessToken?: string }) : null;
-    const base = process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:3000/api/v1';
-    const res = await fetch(`${base}/blog/admin/articles/export/csv`, {
-      headers: parsed?.accessToken ? { Authorization: `Bearer ${parsed.accessToken}` } : {},
-    });
-    if (!res.ok) return;
-    const csv = await res.text();
-    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' }));
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'shopixo-blog-articles-report.csv';
-    a.click();
-    URL.revokeObjectURL(url);
+    try {
+      await downloadCsvReport('/blog/admin/articles/export/csv', 'samik-blog-articles-report.csv');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'CSV export failed');
+    }
   };
 
   const ov = (overviewQuery.data ?? {}) as Record<string, unknown>;
