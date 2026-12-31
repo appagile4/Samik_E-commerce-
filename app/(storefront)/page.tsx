@@ -21,6 +21,8 @@ import { EmptyState } from '@/components/ui/EmptyState';
 import { ErrorState } from '@/components/ui/ErrorState';
 import { ProductCardSkeleton, Skeleton } from '@/components/ui/Skeleton';
 import { apiRequest } from '@/lib/api-client';
+import { useAppContext } from '@/components/providers/AppProviders';
+import { nearbyQuery } from '@/lib/utils';
 import { getProductPricing } from '@/lib/marketplace-meta';
 import type {
   BrandItem,
@@ -30,6 +32,8 @@ import type {
 } from '@/lib/types';
 
 export default function StorefrontHomePage() {
+  const { deliveryZone } = useAppContext();
+  const near = nearbyQuery(deliveryZone);
   const categoriesQuery = useQuery({
     queryKey: ['public-categories'],
     queryFn: () => apiRequest<CategoryItem[]>('/categories/public', { skipAuth: true }),
@@ -41,42 +45,42 @@ export default function StorefrontHomePage() {
   });
 
   const bannersQuery = useQuery({
-    queryKey: ['public-banners', 'WEBSITE'],
+    queryKey: ['public-banners', 'WEBSITE', near],
     queryFn: () =>
-      apiRequest<MarketplaceBannerItem[]>('/catalog/public/banners?platform=WEBSITE', {
+      apiRequest<MarketplaceBannerItem[]>(`/catalog/public/banners?platform=WEBSITE&${near}`, {
         skipAuth: true,
       }),
   });
 
   const popularQuery = useQuery({
-    queryKey: ['public-products-home-popular'],
+    queryKey: ['public-products-home-popular', near],
     queryFn: () =>
-      apiRequest<{ items: ProductItem[] }>('/products/public?limit=24&sort=popular', {
+      apiRequest<{ items: ProductItem[] }>(`/products/public?limit=24&sort=popular&${near}`, {
         skipAuth: true,
       }),
   });
 
   const topRatedQuery = useQuery({
-    queryKey: ['public-products-home-rating'],
+    queryKey: ['public-products-home-rating', near],
     queryFn: () =>
-      apiRequest<{ items: ProductItem[] }>('/products/public?limit=8&sort=rating', {
+      apiRequest<{ items: ProductItem[] }>(`/products/public?limit=8&sort=rating&${near}`, {
         skipAuth: true,
       }),
   });
 
   const newestQuery = useQuery({
-    queryKey: ['public-products-home-newest'],
+    queryKey: ['public-products-home-newest', near],
     queryFn: () =>
-      apiRequest<{ items: ProductItem[] }>('/products/public?limit=8&sort=newest', {
+      apiRequest<{ items: ProductItem[] }>(`/products/public?limit=8&sort=newest&${near}`, {
         skipAuth: true,
       }),
   });
 
   const budgetQuery = useQuery({
-    queryKey: ['public-products-home-budget'],
+    queryKey: ['public-products-home-budget', near],
     queryFn: () =>
       apiRequest<{ items: ProductItem[] }>(
-        '/products/public?limit=8&maxPrice=2500&sort=popular',
+        `/products/public?limit=8&maxPrice=2500&sort=popular&${near}`,
         { skipAuth: true },
       ),
   });
@@ -147,7 +151,7 @@ export default function StorefrontHomePage() {
         <section className="mx-auto max-w-7xl px-4 pt-8 sm:px-6">
           <EmptyState
             title="No deals available yet"
-            description="Approved products with special pricing will show up here."
+            description={`Showing shops that deliver to ${deliveryZone.name}. You can change your area at the top of the page.`}
           />
         </section>
       )}

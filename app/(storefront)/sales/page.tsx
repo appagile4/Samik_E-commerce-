@@ -7,41 +7,44 @@ import { ArrowRight, ChevronRight, Sparkles } from 'lucide-react';
 import { ProductCard } from '@/components/marketplace/ProductCard';
 import { ProductCardSkeleton } from '@/components/ui/Skeleton';
 import { apiRequest } from '@/lib/api-client';
+import { useAppContext } from '@/components/providers/AppProviders';
 import { getProductPricing } from '@/lib/marketplace-meta';
 import { SALE_COLLECTION_LIST } from '@/lib/sales-collections';
 import type { ProductItem } from '@/lib/types';
-import { formatNpr } from '@/lib/utils';
+import { formatNpr, nearbyQuery } from '@/lib/utils';
 
 export default function CuratedSalesHubPage() {
+  const { deliveryZone } = useAppContext();
+  const near = nearbyQuery(deliveryZone);
   const popularQuery = useQuery({
-    queryKey: ['public-sales-hub-popular'],
+    queryKey: ['public-sales-hub-popular', near],
     queryFn: () =>
-      apiRequest<{ items: ProductItem[] }>('/products/public?limit=24&sort=popular', {
+      apiRequest<{ items: ProductItem[] }>(`/products/public?limit=24&sort=popular&${near}`, {
         skipAuth: true,
       }),
   });
 
   const newestQuery = useQuery({
-    queryKey: ['public-sales-hub-newest'],
+    queryKey: ['public-sales-hub-newest', near],
     queryFn: () =>
-      apiRequest<{ items: ProductItem[] }>('/products/public?limit=4&sort=newest', {
+      apiRequest<{ items: ProductItem[] }>(`/products/public?limit=4&sort=newest&${near}`, {
         skipAuth: true,
       }),
   });
 
   const topRatedQuery = useQuery({
-    queryKey: ['public-sales-hub-rating'],
+    queryKey: ['public-sales-hub-rating', near],
     queryFn: () =>
-      apiRequest<{ items: ProductItem[] }>('/products/public?limit=4&sort=rating', {
+      apiRequest<{ items: ProductItem[] }>(`/products/public?limit=4&sort=rating&${near}`, {
         skipAuth: true,
       }),
   });
 
   const budgetQuery = useQuery({
-    queryKey: ['public-sales-hub-budget'],
+    queryKey: ['public-sales-hub-budget', near],
     queryFn: () =>
       apiRequest<{ items: ProductItem[] }>(
-        '/products/public?limit=4&maxPrice=2500&sort=popular',
+        `/products/public?limit=4&maxPrice=2500&sort=popular&${near}`,
         { skipAuth: true },
       ),
   });

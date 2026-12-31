@@ -31,7 +31,22 @@ export const NEPAL_DELIVERY_HUBS = [
   { name: 'Pokhara', province: 'Gandaki', district: 'Kaski', pinCode: '33700', lat: 28.2096, lng: 83.9856 },
   { name: 'Biratnagar', province: 'Koshi', district: 'Morang', pinCode: '56613', lat: 26.4525, lng: 87.2718 },
   { name: 'Chitwan (Bharatpur)', province: 'Bagmati', district: 'Chitwan', pinCode: '44200', lat: 27.6833, lng: 84.4333 },
+  { name: 'Birgunj', province: 'Madhesh', district: 'Parsa', pinCode: '44300', lat: 27.0104, lng: 84.8821 },
+  { name: 'Butwal', province: 'Lumbini', district: 'Rupandehi', pinCode: '32907', lat: 27.7006, lng: 83.4484 },
+  { name: 'Surkhet (Birendranagar)', province: 'Karnali', district: 'Surkhet', pinCode: '21700', lat: 28.6019, lng: 81.6339 },
+  { name: 'Dhangadhi', province: 'Sudurpashchim', district: 'Kailali', pinCode: '10900', lat: 28.7056, lng: 80.5889 },
 ] as const;
+
+/** Limits a product list to shops near the customer. Rounded to about 1 km: enough, and private. */
+export function nearbyQuery(zone: { lat: number; lng: number }): string {
+  return `lat=${zone.lat.toFixed(2)}&lng=${zone.lng.toFixed(2)}`;
+}
+
+export function nearestDeliveryHub(lat: number, lng: number) {
+  const gap = (h: { lat: number; lng: number }) =>
+    (h.lat - lat) ** 2 + ((h.lng - lng) * Math.cos((lat * Math.PI) / 180)) ** 2;
+  return NEPAL_DELIVERY_HUBS.reduce((best, h) => (gap(h) < gap(best) ? h : best));
+}
 
 export function resolveDeliveryHubFromPinCode(
   pinCode: string | undefined | null,

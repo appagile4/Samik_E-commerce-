@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import { UniversalNotificationBell } from '@/components/notifications/UniversalNotificationBell';
+import { DeliveryAreaPicker } from '@/components/layout/DeliveryAreaPicker';
 import { useAppContext } from '@/components/providers/AppProviders';
 import { apiRequest } from '@/lib/api-client';
 import { getCategoryVisual } from '@/lib/marketplace-meta';
@@ -95,6 +96,10 @@ export function StorefrontHeader() {
               className="h-10 w-auto object-contain sm:h-11"
             />
           </Link>
+        </div>
+
+        <div className="hidden md:block">
+          <DeliveryAreaPicker />
         </div>
 
         {/* Rounded Pill Search Bar */}
@@ -258,6 +263,10 @@ export function StorefrontHeader() {
             </span>
           </Link>
         </div>
+      </div>
+
+      <div className="border-t border-[#F1F5F9] px-4 py-1 md:hidden">
+        <DeliveryAreaPicker />
       </div>
 
       {/* Category Quick Strip Bar */}

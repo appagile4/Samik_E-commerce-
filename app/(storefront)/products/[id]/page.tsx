@@ -24,13 +24,15 @@ import { Skeleton } from '@/components/ui/Skeleton';
 import { apiRequest, ApiClientError } from '@/lib/api-client';
 import type { ProductItem, ProductVariantItem } from '@/lib/types';
 import { isCustomerRole } from '@/lib/rbac';
-import { formatNpr } from '@/lib/utils';
+import { formatNpr, nearbyQuery } from '@/lib/utils';
 
 function ProductDetailContent({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const router = useRouter();
   const queryClient = useQueryClient();
   const { user, deliveryZone } = useAppContext();
+
+  const near = nearbyQuery(deliveryZone);
 
   const [selectedVariantId, setSelectedVariantId] = useState<string | null>(null);
   const [activeImageIndex, setActiveImageIndex] = useState(0);
@@ -51,10 +53,14 @@ function ProductDetailContent({ params }: { params: Promise<{ id: string }> }) {
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
 
   const detailQuery = useQuery({
-    queryKey: ['product-detail', id],
+    queryKey: ['product-detail', id, near],
     queryFn: () =>
-      apiRequest<{ product: ProductItem; variants: ProductVariantItem[] }>(
-        `/products/public/${id}`,
+      apiRequest<{
+        product: ProductItem;
+        variants: ProductVariantItem[];
+        deliverable?: boolean;
+      }>(
+        `/products/public/${id}?${near}`,
         { skipAuth: true },
       ),
   });
@@ -187,6 +193,8 @@ function ProductDetailContent({ params }: { params: Promise<{ id: string }> }) {
     0;
 
   const originalPrice = selectedVariant?.originalPrice ?? product?.basePrice ?? 0;
+
+  const tooFar = detailQuery.data?.deliverable === false;
 
   const handleAddToCart = async () => {
     if (!product) return;
@@ -330,6 +338,12 @@ function ProductDetailContent({ params }: { params: Promise<{ id: string }> }) {
               Selected delivery zone: <strong>{deliveryZone.name}</strong> · Final COD eligibility
               checked at checkout
             </p>
+            {tooFar && (
+              <p role="alert" className="mt-2 text-sm font-semibold text-[#b91c1c]">
+                This shop does not deliver to {deliveryZone.name}. Change your area at the top of the
+                page if you live near the shop.
+              </p>
+            )}
           </div>
 
           {/* Dynamic Configurable Variants */}
@@ -388,7 +402,13 @@ function ProductDetailContent({ params }: { params: Promise<{ id: string }> }) {
               </button>
             </div>
 
-            <Button variant="accent" size="lg" loading={adding} onClick={() => void handleAddToCart()}>
+            <Button
+              variant="accent"
+              size="lg"
+              loading={adding}
+              disabled={tooFar}
+              onClick={() => void handleAddToCart()}
+            >
               <ShoppingBag className="h-4 w-4" />
               Add to Cart
             </Button>

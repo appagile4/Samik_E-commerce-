@@ -12,6 +12,8 @@ import { ErrorState } from '@/components/ui/ErrorState';
 import { PaginationBar, paginateSlice } from '@/components/ui/PaginationBar';
 import { ProductCardSkeleton } from '@/components/ui/Skeleton';
 import { apiRequest } from '@/lib/api-client';
+import { useAppContext } from '@/components/providers/AppProviders';
+import { nearbyQuery } from '@/lib/utils';
 import { getProductPricing } from '@/lib/marketplace-meta';
 import {
   SALE_COLLECTION_LIST,
@@ -43,6 +45,8 @@ const DISCOUNT_TIERS = [
 ];
 
 export function SaleCollectionScreen({ slug }: { slug: SaleCollectionSlug }) {
+  const { deliveryZone } = useAppContext();
+  const near = nearbyQuery(deliveryZone);
   const config = SALE_COLLECTIONS[slug];
   const Icon = config.icon;
 
@@ -54,6 +58,12 @@ export function SaleCollectionScreen({ slug }: { slug: SaleCollectionSlug }) {
   const [minRating, setMinRating] = useState<number>(0);
   const [minDiscountPct, setMinDiscountPct] = useState<number>(0);
   const [page, setPage] = useState<number>(1);
+  const [pagedArea, setPagedArea] = useState(near);
+  if (pagedArea !== near) {
+    // A new area has its own list, so start from its first page
+    setPagedArea(near);
+    setPage(1);
+  }
 
   const clientSideFilterActive =
     Boolean(config.discountedOnly) || minRating > 0 || minDiscountPct > 0;
@@ -76,11 +86,11 @@ export function SaleCollectionScreen({ slug }: { slug: SaleCollectionSlug }) {
   });
 
   const dealsBannersQuery = useQuery({
-    queryKey: ['public-banners', 'WEBSITE', 'DEALS_BANNER'],
+    queryKey: ['public-banners', 'WEBSITE', 'DEALS_BANNER', near],
     enabled: slug === 'flash-deals',
     queryFn: () =>
       apiRequest<MarketplaceBannerItem[]>(
-        '/catalog/public/banners?platform=WEBSITE&placement=DEALS_BANNER',
+        `/catalog/public/banners?platform=WEBSITE&placement=DEALS_BANNER&${near}`,
         { skipAuth: true },
       ),
   });
@@ -95,6 +105,7 @@ export function SaleCollectionScreen({ slug }: { slug: SaleCollectionSlug }) {
       sort,
       slug === 'budget-finds' ? budgetCap : null,
       clientSideFilterActive ? 'client-slice' : page,
+      near,
     ],
     queryFn: () => {
       const qs = new URLSearchParams();
@@ -108,7 +119,7 @@ export function SaleCollectionScreen({ slug }: { slug: SaleCollectionSlug }) {
       return apiRequest<{
         items: ProductItem[];
         meta: { page: number; limit: number; total: number; totalPages: number };
-      }>(`/products/public?${qs.toString()}`, { skipAuth: true });
+      }>(`/products/public?${qs.toString()}&${near}`, { skipAuth: true });
     },
   });
 
@@ -450,7 +461,7 @@ export function SaleCollectionScreen({ slug }: { slug: SaleCollectionSlug }) {
           <EmptyState
             icon={Tag}
             title={`No items match these filters in ${config.shortLabel}`}
-            description="Reset category, brand, or tier filters to view all qualifying products in this sale."
+            description={`Try resetting the filters. Showing shops that deliver to ${deliveryZone.name}. You can change your area at the top of the page.`}
             actionLabel="Reset Filters"
             onAction={resetAllFilters}
           />

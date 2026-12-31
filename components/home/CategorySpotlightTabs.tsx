@@ -7,10 +7,14 @@ import { ArrowRight, Layers } from 'lucide-react';
 import { ProductCard } from '@/components/marketplace/ProductCard';
 import { ProductCardSkeleton } from '@/components/ui/Skeleton';
 import { apiRequest } from '@/lib/api-client';
+import { useAppContext } from '@/components/providers/AppProviders';
+import { nearbyQuery } from '@/lib/utils';
 import { getCategoryVisual } from '@/lib/marketplace-meta';
 import type { CategoryItem, ProductItem } from '@/lib/types';
 
 export function CategorySpotlightTabs({ categories }: { categories: CategoryItem[] }) {
+  const { deliveryZone } = useAppContext();
+  const near = nearbyQuery(deliveryZone);
   const rootCategories = useMemo(
     () => categories.filter((c) => !c.parentCategoryId).slice(0, 8),
     [categories],
@@ -32,11 +36,11 @@ export function CategorySpotlightTabs({ categories }: { categories: CategoryItem
   );
 
   const categoryProductsQuery = useQuery({
-    queryKey: ['home-category-spotlight', activeCategoryId],
+    queryKey: ['home-category-spotlight', activeCategoryId, near],
     enabled: Boolean(activeCategoryId),
     queryFn: () =>
       apiRequest<{ items: ProductItem[] }>(
-        `/products/public?categoryId=${encodeURIComponent(activeCategoryId)}&limit=8&sort=popular`,
+        `/products/public?categoryId=${encodeURIComponent(activeCategoryId)}&limit=8&sort=popular&${near}`,
         { skipAuth: true },
       ),
   });

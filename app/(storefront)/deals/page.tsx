@@ -8,10 +8,14 @@ import { ProductCard } from '@/components/marketplace/ProductCard';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { ProductCardSkeleton } from '@/components/ui/Skeleton';
 import { apiRequest } from '@/lib/api-client';
+import { useAppContext } from '@/components/providers/AppProviders';
+import { nearbyQuery } from '@/lib/utils';
 import { getProductPricing } from '@/lib/marketplace-meta';
 import type { CategoryItem, MarketplaceBannerItem, ProductItem } from '@/lib/types';
 
 export default function DealsPage() {
+  const { deliveryZone } = useAppContext();
+  const near = nearbyQuery(deliveryZone);
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>('');
 
   const categoriesQuery = useQuery({
@@ -20,20 +24,20 @@ export default function DealsPage() {
   });
 
   const dealsBannersQuery = useQuery({
-    queryKey: ['public-banners', 'WEBSITE', 'DEALS_BANNER'],
+    queryKey: ['public-banners', 'WEBSITE', 'DEALS_BANNER', near],
     queryFn: () =>
       apiRequest<MarketplaceBannerItem[]>(
-        '/catalog/public/banners?platform=WEBSITE&placement=DEALS_BANNER',
+        `/catalog/public/banners?platform=WEBSITE&placement=DEALS_BANNER&${near}`,
         { skipAuth: true },
       ),
   });
 
   const productsQuery = useQuery({
-    queryKey: ['public-deals-products', selectedCategoryId],
+    queryKey: ['public-deals-products', selectedCategoryId, near],
     queryFn: () => {
       const qs = new URLSearchParams({ limit: '40', sort: 'popular' });
       if (selectedCategoryId) qs.set('categoryId', selectedCategoryId);
-      return apiRequest<{ items: ProductItem[] }>(`/products/public?${qs.toString()}`, {
+      return apiRequest<{ items: ProductItem[] }>(`/products/public?${qs.toString()}&${near}`, {
         skipAuth: true,
       });
     },
@@ -110,7 +114,7 @@ export default function DealsPage() {
           <EmptyState
             icon={Tag}
             title="No active discounted deals in this category"
-            description="Reset category filter or browse all marketplace products."
+            description={`Showing shops that deliver to ${deliveryZone.name}. You can change your area at the top of the page.`}
             actionLabel="Show All Deals"
             actionHref="/deals"
           />

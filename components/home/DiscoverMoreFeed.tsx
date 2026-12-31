@@ -7,6 +7,8 @@ import { ArrowRight, Loader2, Sparkles } from 'lucide-react';
 import { ProductCard } from '@/components/marketplace/ProductCard';
 import { ProductCardSkeleton } from '@/components/ui/Skeleton';
 import { apiRequest } from '@/lib/api-client';
+import { useAppContext } from '@/components/providers/AppProviders';
+import { nearbyQuery } from '@/lib/utils';
 import type { ProductItem } from '@/lib/types';
 
 interface PaginatedProductsResponse {
@@ -20,12 +22,14 @@ interface PaginatedProductsResponse {
 }
 
 export function DiscoverMoreFeed() {
+  const { deliveryZone } = useAppContext();
+  const near = nearbyQuery(deliveryZone);
   const feedQuery = useInfiniteQuery({
-    queryKey: ['home-discover-feed'],
+    queryKey: ['home-discover-feed', near],
     initialPageParam: 1,
     queryFn: ({ pageParam }) =>
       apiRequest<PaginatedProductsResponse>(
-        `/products/public?page=${pageParam}&limit=12&sort=popular`,
+        `/products/public?page=${pageParam}&limit=12&sort=popular&${near}`,
         { skipAuth: true },
       ),
     getNextPageParam: (lastPage) =>

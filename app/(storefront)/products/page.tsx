@@ -11,6 +11,8 @@ import { EmptyState } from '@/components/ui/EmptyState';
 import { ErrorState } from '@/components/ui/ErrorState';
 import { ProductCardSkeleton } from '@/components/ui/Skeleton';
 import { apiRequest } from '@/lib/api-client';
+import { useAppContext } from '@/components/providers/AppProviders';
+import { nearbyQuery } from '@/lib/utils';
 import { getProductPricing } from '@/lib/marketplace-meta';
 import type { BrandItem, CategoryItem, ProductItem } from '@/lib/types';
 
@@ -42,6 +44,8 @@ function FilterSection({
 }
 
 function ProductsBrowserContent() {
+  const { deliveryZone } = useAppContext();
+  const near = nearbyQuery(deliveryZone);
   const searchParams = useSearchParams();
 
   const [q, setQ] = useState(searchParams.get('q') || '');
@@ -68,6 +72,12 @@ function ProductsBrowserContent() {
     initialSort,
   );
   const [page, setPage] = useState(1);
+  const [pagedArea, setPagedArea] = useState(near);
+  if (pagedArea !== near) {
+    // A new area has its own list, so start from its first page
+    setPagedArea(near);
+    setPage(1);
+  }
 
   const categoriesQuery = useQuery({
     queryKey: ['public-categories'],
@@ -107,6 +117,7 @@ function ProductsBrowserContent() {
       maxPrice,
       sort,
       page,
+      near,
     ],
     queryFn: () => {
       const qs = new URLSearchParams();
@@ -123,7 +134,7 @@ function ProductsBrowserContent() {
       return apiRequest<{
         items: ProductItem[];
         meta: { page: number; totalPages: number; total: number };
-      }>(`/products/public?${qs.toString()}`, { skipAuth: true });
+      }>(`/products/public?${qs.toString()}&${near}`, { skipAuth: true });
     },
   });
 
@@ -509,7 +520,7 @@ function ProductsBrowserContent() {
             ) : filteredItems.length === 0 ? (
               <EmptyState
                 title="No matching products found"
-                description="Try clearing filters or adjusting your NPR price range."
+                description={`Try clearing filters. Showing shops that deliver to ${deliveryZone.name}. You can change your area at the top of the page.`}
                 actionLabel="Clear All Filters"
                 onAction={resetAllFilters}
               />

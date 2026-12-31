@@ -56,7 +56,7 @@ export function MarketplaceGuideAndFaqSection() {
               </h2>
               <p className="mt-1 text-xs leading-relaxed text-[#475569]">
                 Currently checking delivery estimates for{' '}
-                <strong className="text-[#00266B]">{deliveryZone.name}</strong> ({deliveryZone.district} District). Select a hub below to personalize delivery calculations across product pages and checkout.
+                <strong className="text-[#00266B]">{deliveryZone.name}</strong> ({deliveryZone.district} District). Select a hub below to see the shops that deliver to you.
               </p>
             </div>
 
